@@ -7,7 +7,7 @@ configured** — code signing and notarization are optional and only kick in whe
 the relevant secrets are present.
 
 Lantenna started as a **Mac OS X** application and now also ships for Linux, so
-the release matrix covers macOS (`.dmg`) and Ubuntu/Linux (`.deb` + `.AppImage` + `.flatpak`).
+the release matrix covers macOS (`.dmg`) and Linux (`.deb` + `.rpm` + `.AppImage` + `.flatpak`).
 Each platform has backend code the other never compiles — the AppKit accent and
 highlight colors on macOS (`objc2-app-kit`), and on Linux the GTK decoration-state
 tracking, the `ip neigh` neighbour reader and the iputils `ping` flag dialect — so
@@ -16,8 +16,8 @@ CI lints and tests on both runners to exercise both real targets.
 ## Workflows
 | Workflow | Trigger | Purpose |
 | --- | --- | --- |
-| `.github/workflows/ci.yml` | PRs + pushes to `main` | Type-check, test and build the SvelteKit frontend, then run `cargo fmt`/`clippy`/`test` on macOS and Ubuntu; build the macOS app, the Linux `.deb`/`.AppImage` and the Flatpak, and check that the license notices are inside them. |
-| `.github/workflows/release.yml` | Pushing a `v*.*.*` tag | Build the macOS Tauri `.dmg` bundles (Apple Silicon + Intel) and the Linux `.deb`/`.AppImage` bundles (x86_64), repack the `.deb` as a `.flatpak` bundle (`scripts/build-flatpak.sh`), and attach them to a GitHub Release. |
+| `.github/workflows/ci.yml` | PRs + pushes to `main` | Type-check, test and build the SvelteKit frontend, then run `cargo fmt`/`clippy`/`test` on macOS and Ubuntu; build the macOS app, the Linux `.deb`/`.AppImage`/`.rpm` and the Flatpak, and check that the license notices are inside them. |
+| `.github/workflows/release.yml` | Pushing a `v*.*.*` tag | Build the macOS Tauri `.dmg` bundles (Apple Silicon + Intel) and the Linux `.deb`/`.AppImage` bundles (x86_64), repack the `.deb` as an `.rpm` (`scripts/build-rpm.sh`) and a `.flatpak` bundle (`scripts/build-flatpak.sh`), and attach them to a GitHub Release. |
 
 ## Continuous integration (`ci.yml`)
 
@@ -45,7 +45,10 @@ The CI workflow has four parallel jobs:
   `scripts/appimage-notices.py` on the AppImage as the release does, and
   checks with `test -s` and `grep` that `Third-Party-Notices.txt`,
   `Rust-Licenses.html` and (on Linux) the Debian `copyright` file are inside
-  each package.
+  each package. The Ubuntu leg then repacks the `.deb` as an `.rpm` with
+  `scripts/build-rpm.sh`, whose file list in `rpm/lantenna.spec` includes the
+  notices, and `scripts/test-rpm.sh` installs it in clean Fedora and openSUSE
+  containers.
 - **Flatpak notices**: builds the `.deb` on Ubuntu 24.04 and repacks it with
   `scripts/build-flatpak.sh`, which fails unless the notices reach
   `/app/share/doc/lantenna/`.
@@ -109,13 +112,16 @@ The workflow:
    - macOS Apple Silicon (`aarch64-apple-darwin`) — `.dmg` / `.app`
    - macOS Intel (`x86_64-apple-darwin`) — `.dmg` / `.app`
    - Linux x86_64 (`x86_64-unknown-linux-gnu`, built on `ubuntu-22.04`) —
-     `.deb` / `.AppImage`
+     `.deb` / `.AppImage` / `.rpm`
 
    The `bundle.targets` in `src-tauri/tauri.conf.json` is `"all"`; on a macOS
    runner that resolves to the `.app` and `.dmg` formats. On Linux the
    platform-specific `src-tauri/tauri.linux.conf.json` overrides it to
-   `["deb", "appimage"]` (deliberately no `.rpm`) and declares the `iputils-ping`
-   and `iproute2` packages the scanner shells out to. The Linux leg builds on the
+   `["deb", "appimage"]` and declares the `iputils-ping` and `iproute2` packages
+   the scanner shells out to. The `.rpm` is not a Tauri target: Tauri writes one
+   set of dependency names, and `rpm/lantenna.spec` lets rpmbuild derive the
+   libraries, which Fedora and openSUSE package under different names. The Linux
+   leg builds on the
    oldest supported Ubuntu LTS runner so the binaries link against a glibc old
    enough for the systems users run.
    Tauri's `beforeBuildCommand` runs `scripts/notices.sh`, which generates the
@@ -124,7 +130,9 @@ The workflow:
    mounted `.dmg`; the Linux leg adds the Ubuntu libraries' and AppImage
    runtime's notices and source links to the AppImage
    (`scripts/appimage-notices.py`), checks the `.deb` and the AppImage, and
-   replaces the uploaded AppImage while the release is still a draft.
+   replaces the uploaded AppImage while the release is still a draft. It then
+   repacks the `.deb` as an `.rpm`, installs that on Fedora and openSUSE, and
+   uploads it.
 3. **Publishes the release** (flips it from draft to published) once all build
    jobs succeed. If a build fails, the release stays a draft so nothing
    half-built is published.

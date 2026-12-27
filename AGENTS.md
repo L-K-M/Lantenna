@@ -25,7 +25,7 @@ there is no Windows target.
 | Frontend build | `npm run build` (vite + scripts/check-built-html.mjs + npm license notices) |
 | Rust checks (CI parity) | `cargo fmt --all --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked`; all run from `src-tauri/` |
 | Verify + build the app | `scripts/build.sh [--clean] [--install] [--run]` |
-| Release | `scripts/release.sh X.Y.Z [--push]` → tag triggers release.yml (macOS .dmg ×2, Linux .deb + .AppImage) |
+| Release | `scripts/release.sh X.Y.Z [--push]` → tag triggers release.yml (macOS .dmg ×2, Linux .deb + .rpm + .AppImage + .flatpak) |
 
 `src-tauri/` is a single crate with no root `Cargo.toml`: run cargo commands
 from `src-tauri/` or pass `--manifest-path src-tauri/Cargo.toml`.

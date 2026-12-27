@@ -36,11 +36,12 @@ The release workflow builds Lantenna for:
 
 - macOS on Apple Silicon (`aarch64-apple-darwin`), as a `.dmg`
 - macOS on Intel (`x86_64-apple-darwin`), as a `.dmg`
-- Linux on x86_64 (`x86_64-unknown-linux-gnu`), as a `.deb`, an `.AppImage`, and a `.flatpak`
+- Linux on x86_64 (`x86_64-unknown-linux-gnu`), as a `.deb`, an `.rpm`, an `.AppImage`, and a `.flatpak`
 
 The `.deb` and `.AppImage` are built on Ubuntu 22.04, so they run on Ubuntu 22.04
 and later; the `.deb` targets Debian-family distributions, and the `.AppImage`
-should work on any distribution with a comparable glibc. The `.flatpak` runs
+should work on any distribution with a comparable glibc. The `.rpm` installs the
+`.deb`'s files on Fedora and openSUSE. The `.flatpak` runs
 against the GNOME runtime on any distribution with Flatpak, independent of the
 build host. Lantenna is not released for
 Windows.
@@ -62,9 +63,15 @@ install it (double-click it, or run
 `sudo apt install ./Lantenna_<version>_amd64.deb`), **or** download the
 `.AppImage`, mark it executable (`chmod +x`), and run it directly.
 
+On Fedora, download the `.rpm` and run
+`sudo dnf install ./lantenna-<version>-1.x86_64.rpm`; on openSUSE,
+`sudo zypper install --allow-unsigned-rpm ./lantenna-<version>-1.x86_64.rpm`.
+The package is not signed.
+
 Lantenna discovers hosts by shelling out to `ping` and, on Linux, reading the
 kernel's neighbour table with `ip neigh`, so the `.deb` depends on
-`iputils-ping` and `iproute2`. If `ip` is missing it falls back to `arp`, which
+`iputils-ping` and `iproute2`, and the `.rpm` on the same tools. If `ip` is
+missing it falls back to `arp`, which
 is why `net-tools` is deliberately not a dependency: `iproute2` carries Debian's
 `Priority: important`, so the fallback should never be needed on a
 Debian-family system. (macOS reads the table with `arp` directly.)
@@ -110,7 +117,8 @@ To work on the interface in a browser without the backend, run
 
 Bundles for the host architecture are written below
 `src-tauri/target/release/bundle/` — a `.dmg` on macOS; a `.deb` and an
-`.AppImage` on Linux.
+`.AppImage` on Linux. `scripts/build-rpm.sh` repacks the `.deb` as an `.rpm`
+(needs `rpmbuild`), and `scripts/build-flatpak.sh` as a `.flatpak`.
 
 ## License
 
@@ -120,7 +128,7 @@ their own licenses. Their notices ship inside every package as
 `Third-Party-Notices.txt` and `Rust-Licenses.html`:
 
 - macOS: `Lantenna.app/Contents/Resources/`
-- Linux `.deb` and `.AppImage`: `/usr/share/doc/lantenna/`, next to a Debian
+- Linux `.deb`, `.rpm` and `.AppImage`: `/usr/share/doc/lantenna/`, next to a Debian
   `copyright` file (Flatpak: `/app/share/doc/lantenna/`)
 
 The MPL-2.0 crate `option-ext` is used unmodified; the notices file gives the
