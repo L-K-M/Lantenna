@@ -6,17 +6,22 @@ are produced by pushing a version tag. Everything works with **no secrets
 configured** — code signing and notarization are optional and only kick in when
 the relevant secrets are present.
 
+**Mac jobs.** GitHub has few Mac machines, so the Mac jobs run only for releases and
+when started by hand (`gh workflow run ci.yml --ref <branch>`). On pull requests and
+pushes to `main` they are skipped.
+
 Lantenna started as a **Mac OS X** application and now also ships for Linux, so
 the release matrix covers macOS (`.dmg`) and Linux (`.deb` + `.rpm` + `.AppImage` + `.flatpak`).
 Each platform has backend code the other never compiles — the AppKit accent and
 highlight colors on macOS (`objc2-app-kit`), and on Linux the GTK decoration-state
 tracking, the `/proc/net/arp` neighbour reader and the iputils `ping` flag dialect — so
-CI lints and tests on both runners to exercise both real targets.
+CI lints and tests on both runners to exercise both real targets, on macOS only when
+started by hand.
 
 ## Workflows
 | Workflow | Trigger | Purpose |
 | --- | --- | --- |
-| `.github/workflows/ci.yml` | PRs + pushes to `main` | Type-check, test and build the SvelteKit frontend, then run `cargo fmt`/`clippy`/`test` on macOS and Ubuntu; build the macOS app, the Linux `.deb`/`.AppImage`/`.rpm` and the Flatpak, and check that the license notices are inside them. |
+| `.github/workflows/ci.yml` | PRs + pushes to `main` (without the Mac jobs), manual dispatch | Type-check, test and build the SvelteKit frontend, then run `cargo fmt`/`clippy`/`test` on macOS and Ubuntu; build the macOS app, the Linux `.deb`/`.AppImage`/`.rpm` and the Flatpak, and check that the license notices are inside them. |
 | `.github/workflows/release.yml` | Pushing a `v*.*.*` tag | Build the macOS Tauri `.dmg` bundles (Apple Silicon + Intel) and the Linux `.deb`/`.AppImage` bundles (x86_64), repack the `.deb` as an `.rpm` (`scripts/build-rpm.sh`) and a `.flatpak` bundle (`scripts/build-flatpak.sh`), and attach them to a GitHub Release. |
 
 ## Continuous integration (`ci.yml`)
