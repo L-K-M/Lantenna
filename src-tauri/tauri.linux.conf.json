@@ -6,7 +6,7 @@
     "longDescription": "Lantenna scans the local network and lists the hosts it\nfinds, with their host names, MAC vendors, inferred device types and open\nports, in a Mac OS 8 interface.",
     "linux": {
       "deb": {
-        "depends": ["iputils-ping", "iproute2"],
+        "depends": ["iputils-ping"],
         "section": "net",
         "files": {
           "/usr/share/doc/lantenna/copyright": "licenses/copyright",

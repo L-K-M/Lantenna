@@ -18,9 +18,10 @@ source pointers. This script:
   * writes usr/share/doc/<package>/SOURCES.txt with each source package's exact
     name, version and source link (Launchpad for Ubuntu, snapshot.debian.org
     for Debian);
-  * in "appimage" mode, also identifies the AppImage runtime (the ELF header
-    outside the squashfs, which statically links LGPL libfuse) and repacks the
-    AppImage with the same runtime, compression and block size.
+  * in "appimage" mode, first removes the libraries that have to come from the
+    system (SYSTEM_LIBRARIES), also identifies the AppImage runtime (the ELF
+    header outside the squashfs, which statically links LGPL libfuse) and
+    repacks the AppImage with the same runtime, compression and block size.
 
 Usage:
   appimage-notices.py appimage FILE.AppImage --package NAME --overrides FILE
@@ -54,6 +55,12 @@ THIN = "-" * 72
 COPYLEFT = re.compile(r"\b(A?L?GPL|GNU (Affero |Lesser |Library )?General Public License|"
                       r"MPL|Mozilla Public License|EPL|CDDL)\b")
 PLACEHOLDER = re.compile(r"\{([a-z_]+)\}")
+# From AppImage's list of libraries not to bundle, which the linuxdeploy that
+# Tauri runs does not follow here. Where the system's Mesa is newer than a
+# bundled libwayland-client, as on Fedora 45, the web view fails with "Could
+# not create default EGL display" and the window stays empty.
+# https://github.com/AppImageCommunity/pkg2appimage/blob/master/excludelist
+SYSTEM_LIBRARIES = ("libwayland-client.so.0",)
 
 
 def die(message):
@@ -715,6 +722,13 @@ def run(cmd, **kwargs):
         die(f"{' '.join(cmd)} failed:\n{error.stdout}{error.stderr}")
 
 
+def remove_system_libraries(root):
+    for directory, _, names in os.walk(root):
+        for name in set(names).intersection(SYSTEM_LIBRARIES):
+            os.remove(os.path.join(directory, name))
+            print(f"appimage-notices: removed {name}, which has to come from the system")
+
+
 def repack(path, args, overrides, base):
     info = runtime_info(path)
     if info["signed"]:
@@ -724,6 +738,7 @@ def repack(path, args, overrides, base):
     try:
         root = os.path.join(work, "squashfs-root")
         run(["unsquashfs", "-n", "-no-xattrs", "-d", root, "-o", str(info["offset"]), path])
+        remove_system_libraries(root)
         annotate(root, args.package, overrides, base, args.root, args.source_url, runtime=info, report=args.report)
         fs = os.path.join(work, "fs.squashfs")
         run(["mksquashfs", root, fs, "-root-owned", "-noappend", "-no-xattrs", "-no-progress",

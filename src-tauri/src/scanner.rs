@@ -13,6 +13,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+#[cfg(not(target_os = "linux"))]
 use std::process::Command as StdCommand;
 use std::str::FromStr;
 use std::sync::{
@@ -780,11 +781,45 @@ async fn ping_host(ip: Ipv4Addr, timeout_duration: Duration) -> bool {
     .await
     {
         Ok(Ok(status)) => status.success(),
+        // A Flatpak has no `ping`.
+        #[cfg(target_os = "linux")]
+        Ok(Err(error)) if error.kind() == ErrorKind::NotFound => {
+            ping_through_socket(ip, timeout_duration)
+                .await
+                .unwrap_or_else(|error| {
+                    log::debug!("icmp probe failed for {}: {}", ip, error);
+                    false
+                })
+        }
         Ok(Err(error)) => {
             log::debug!("icmp probe failed for {}: {}", ip, error);
             false
         }
         Err(_) => false,
+    }
+}
+
+/// Pings without the `ping` program, where the system lets ordinary users do
+/// so (`net.ipv4.ping_group_range`: Fedora does, Ubuntu 24.04 does not). The
+/// kernel sets the request's identifier and checksum, and gives the socket
+/// only the replies to its own request.
+#[cfg(target_os = "linux")]
+async fn ping_through_socket(ip: Ipv4Addr, timeout_duration: Duration) -> std::io::Result<bool> {
+    use socket2::{Domain, Protocol, Socket, Type};
+
+    const ECHO_REPLY: u8 = 0;
+    const ECHO_REQUEST: u8 = 8;
+
+    let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::ICMPV4))?;
+    socket.set_nonblocking(true)?;
+    let socket = UdpSocket::from_std(socket.into())?;
+    socket.connect((ip, 0)).await?;
+    socket.send(&[ECHO_REQUEST, 0, 0, 0, 0, 0, 0, 1]).await?;
+
+    let mut reply = [0u8; 64];
+    match timeout(timeout_duration, socket.recv(&mut reply)).await {
+        Ok(received) => Ok(received? > 0 && reply[0] == ECHO_REPLY),
+        Err(_) => Ok(false),
     }
 }
 
@@ -1438,6 +1473,7 @@ fn normalize_mac(mac: &str) -> Option<String> {
     Some(normalized_parts.join(":"))
 }
 
+#[cfg(any(not(target_os = "linux"), test))]
 fn extract_ipv4_from_arp_line(line: &str) -> Option<Ipv4Addr> {
     line.split_whitespace().find_map(|token| {
         let candidate = token.trim_matches(|ch: char| !(ch.is_ascii_digit() || ch == '.'));
@@ -1449,6 +1485,7 @@ fn extract_ipv4_from_arp_line(line: &str) -> Option<Ipv4Addr> {
     })
 }
 
+#[cfg(any(not(target_os = "linux"), test))]
 fn extract_mac_from_arp_line(line: &str) -> Option<String> {
     line.split_whitespace().find_map(|token| {
         if token.to_ascii_lowercase().contains("incomplete") {
@@ -1465,63 +1502,74 @@ fn extract_mac_from_arp_line(line: &str) -> Option<String> {
     })
 }
 
-// The commands that can print a neighbour table, in the order they are tried.
-//
-// Linux leads with `ip neigh`: `arp` lives in `net-tools`, which Ubuntu has not
-// installed by default for several releases, so a `.deb` install would
-// otherwise find no MAC addresses at all — losing vendor lookup, device-type
-// inference and Wake on LAN. `ip` ships in `iproute2`, which carries Debian's
-// `Priority: important`, so every standard install has it; `arp` stays as the
-// fallback for systems that ship it instead.
-#[cfg(target_os = "windows")]
-const NEIGHBOUR_COMMANDS: &[(&str, &str)] = &[("arp", "-a")];
-
+/// Reads the kernel's neighbour table: MAC addresses by IPv4 address. Losing it
+/// costs every MAC, and with it vendor lookup, device-type inference and Wake
+/// on LAN, so a failure is a warning.
+///
+/// Linux has the table as a file, so no package needs a program for it. That
+/// matters most for the Flatpak, whose sandbox has neither `ip` nor `arp`.
 #[cfg(target_os = "linux")]
-const NEIGHBOUR_COMMANDS: &[(&str, &str)] = &[("ip", "neigh"), ("arp", "-an")];
-
-#[cfg(not(any(target_os = "windows", target_os = "linux")))]
-const NEIGHBOUR_COMMANDS: &[(&str, &str)] = &[("arp", "-an")];
-
 async fn read_arp_table() -> HashMap<String, String> {
+    const TABLE: &str = "/proc/net/arp";
+
+    match tokio::fs::read_to_string(TABLE).await {
+        Ok(table) => parse_proc_net_arp(&table),
+        Err(error) => {
+            log::warn!("no neighbour table: {TABLE}: {error}");
+            HashMap::new()
+        }
+    }
+}
+
+/// Parses `/proc/net/arp`. An address that never answered is listed too, with
+/// zeros for its MAC and without the "complete" flag.
+#[cfg(any(target_os = "linux", test))]
+fn parse_proc_net_arp(table: &str) -> HashMap<String, String> {
+    const ATF_COM: u32 = 0x2;
+
+    table
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            let fields = line.split_whitespace().collect::<Vec<&str>>();
+            let ip = Ipv4Addr::from_str(fields.first()?).ok()?;
+            let flags = u32::from_str_radix(fields.get(2)?.strip_prefix("0x")?, 16).ok()?;
+            let mac = normalize_mac(fields.get(3)?)?;
+
+            (flags & ATF_COM != 0).then(|| (ip.to_string(), mac))
+        })
+        .collect()
+}
+
+/// Reads the kernel's neighbour table: MAC addresses by IPv4 address. Losing it
+/// costs every MAC, and with it vendor lookup, device-type inference and Wake
+/// on LAN, so a failure is a warning.
+#[cfg(not(target_os = "linux"))]
+async fn read_arp_table() -> HashMap<String, String> {
+    #[cfg(target_os = "windows")]
+    const ARGUMENT: &str = "-a";
+    #[cfg(not(target_os = "windows"))]
+    const ARGUMENT: &str = "-an";
+
     tokio::task::spawn_blocking(move || {
         let mut table = HashMap::new();
 
-        // Take the first command that exists and succeeds, keeping every
-        // failure's cause: the warning below is the only one anybody sees, so
-        // it has to carry them itself.
-        let mut failures = Vec::new();
-        let output = NEIGHBOUR_COMMANDS.iter().find_map(|(program, argument)| {
-            match StdCommand::new(program).arg(argument).output() {
-                Ok(output) if output.status.success() => Some(output),
-                Ok(output) => {
-                    failures.push(format!(
-                        "`{program} {argument}` exited with {}: {}",
-                        output.status,
-                        String::from_utf8_lossy(&output.stderr).trim()
-                    ));
-                    None
-                }
-                // A missing binary surfaces here rather than as a status.
-                Err(error) => {
-                    failures.push(format!("`{program} {argument}` did not run: {error}"));
-                    None
-                }
+        let output = match StdCommand::new("arp").arg(ARGUMENT).output() {
+            Ok(output) if output.status.success() => output,
+            Ok(output) => {
+                log::warn!(
+                    "no neighbour table: `arp {ARGUMENT}` exited with {}: {}",
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr).trim()
+                );
+                return table;
             }
-        });
-
-        let Some(output) = output else {
-            // Losing the neighbour table costs every MAC, and with it vendor
-            // lookup, device-type inference and Wake on LAN.
-            log::warn!(
-                "no neighbour table command succeeded: {}",
-                failures.join("; ")
-            );
-            return table;
+            // A missing binary surfaces here rather than as a status.
+            Err(error) => {
+                log::warn!("no neighbour table: `arp {ARGUMENT}` did not run: {error}");
+                return table;
+            }
         };
-
-        if !failures.is_empty() {
-            log::debug!("neighbour table read after {}", failures.join("; "));
-        }
 
         let content = String::from_utf8_lossy(&output.stdout);
         for line in content.lines() {
@@ -2997,9 +3045,8 @@ mod tests {
     }
 
     #[test]
-    fn extract_parses_ip_neigh_lines() {
-        // `ip neigh` on Linux, where `arp` is usually absent.
-        let line = "192.0.2.1 dev eth0 lladdr 02:fc:00:00:00:05 REACHABLE";
+    fn extract_parses_macos_arp_lines() {
+        let line = "? (192.0.2.1) at 2:fc:0:0:0:5 on en0 ifscope [ethernet]";
         assert_eq!(
             extract_ipv4_from_arp_line(line),
             Some(Ipv4Addr::new(192, 0, 2, 1))
@@ -3011,19 +3058,31 @@ mod tests {
     }
 
     #[test]
-    fn extract_mac_ignores_ip_neigh_lines_without_lladdr() {
-        // A neighbour that never answered has no lladdr to extract.
-        let line = "192.0.2.55 dev eth0 FAILED";
-        assert_eq!(extract_mac_from_arp_line(line), None);
+    fn linux_neighbour_table_lists_only_hosts_that_answered() {
+        let table = "IP address       HW type     Flags       HW address            Mask     Device
+192.0.2.1        0x1         0x2         02:fc:00:00:00:05     *        eth0
+192.0.2.55       0x1         0x0         00:00:00:00:00:00     *        eth0
+192.0.2.56       0x1         0x0         02:fc:00:00:00:56     *        eth0
+192.0.2.99       0x1         0x6         02:fc:00:00:00:99     *        wlan0
+";
+
+        assert_eq!(
+            parse_proc_net_arp(table),
+            HashMap::from([
+                ("192.0.2.1".to_string(), "02:FC:00:00:00:05".to_string()),
+                ("192.0.2.99".to_string(), "02:FC:00:00:00:99".to_string()),
+            ])
+        );
     }
 
-    #[test]
-    fn extract_ignores_ipv6_neigh_lines() {
-        // `ip neigh` lists IPv6 neighbours too — link-local ones are on every
-        // Linux box — and the hosts table is keyed by IPv4. Rejecting the
-        // address is what keeps the line out; its lladdr looks like any other.
-        let line = "fe80::1 dev eth0 lladdr 02:fc:00:00:00:05 STALE";
-        assert_eq!(extract_ipv4_from_arp_line(line), None);
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn pings_without_the_ping_program() {
+        match ping_through_socket(Ipv4Addr::LOCALHOST, Duration::from_secs(2)).await {
+            Ok(answered) => assert!(answered),
+            // `net.ipv4.ping_group_range` leaves this user out.
+            Err(error) => assert_eq!(error.kind(), ErrorKind::PermissionDenied),
+        }
     }
 
     #[test]

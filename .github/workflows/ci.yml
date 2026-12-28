@@ -61,7 +61,7 @@ jobs:
     name: Rust (fmt, clippy, test — ${{ matrix.platform }})
     # Lantenna ships for macOS and Linux, and each OS has code the other never
     # compiles (`#[cfg(target_os = ...)]`: the AppKit accent colors on macOS;
-    # the ICMP flag dialect and the `ip neigh` ARP reader on Linux) — so lint
+    # the ICMP flag dialect and the `/proc/net/arp` reader on Linux) — so lint
     # and test on both real targets.
     strategy:
       fail-fast: false
@@ -135,8 +135,9 @@ jobs:
         run: cargo test --locked
 
   # Build the packages users download and check that the license notices are
-  # inside them: the macOS app, and the Linux .deb and AppImage (the release
-  # workflow builds the same bundles; the Flatpak job below repacks the .deb).
+  # inside them: the macOS app, and the Linux .deb, AppImage and .rpm (the
+  # release workflow builds the same bundles; the Flatpak job below repacks
+  # the .deb).
   bundles:
     name: Bundle notices (${{ matrix.platform }})
     strategy:
@@ -152,14 +153,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # As in release.yml; squashfs-tools for scripts/appimage-notices.py.
+      # As in release.yml; squashfs-tools for scripts/appimage-notices.py, rpm
+      # for scripts/build-rpm.sh.
       - name: Install Tauri system dependencies (Linux)
         if: startsWith(matrix.platform, 'ubuntu')
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file \
             libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils \
-            squashfs-tools
+            squashfs-tools rpm
 
       - name: Set up Node
         uses: actions/setup-node@v7
@@ -202,6 +204,14 @@ jobs:
             src-tauri/target/release/bundle/deb/*.deb \
             src-tauri/target/release/bundle/appimage/*.AppImage
 
+      # The .deb's files as an .rpm, installed in clean Fedora and openSUSE
+      # containers. The scanner needs ping and ip.
+      - name: Build and test the RPM package
+        if: startsWith(matrix.platform, 'ubuntu')
+        run: |
+          scripts/build-rpm.sh src-tauri/target/release/bundle/deb/*.deb dist
+          scripts/test-rpm.sh dist/lantenna-*.rpm sh -euc 'command -v lantenna; command -v ping'
+
   # The release's Flatpak repacks a .deb built on Ubuntu 24.04;
   # scripts/build-flatpak.sh fails unless the notices reach /app/share/doc.
   flatpak:
@@ -216,7 +226,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file \
             libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils \
-            flatpak flatpak-builder elfutils
+            flatpak flatpak-builder elfutils xvfb xauth xdotool dbus
           # As in release.yml: let bubblewrap create user namespaces.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
 
@@ -242,3 +252,6 @@ jobs:
         run: |
           npm run tauri -- build --bundles deb
           ./scripts/build-flatpak.sh src-tauri/target/release/bundle/deb/*.deb
+
+      - name: Start the Flatpak
+        run: scripts/test-flatpak.sh dist/*.flatpak ch.lkmc.lantenna

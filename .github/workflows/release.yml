@@ -50,7 +50,8 @@ jobs:
   # ---------------------------------------------------------------------------
   # Desktop bundles: macOS .dmg on Apple Silicon and Intel, plus Ubuntu/Linux
   # .deb and .AppImage on x86_64 (the Linux bundle targets live in
-  # src-tauri/tauri.linux.conf.json). The Linux leg builds on the oldest
+  # src-tauri/tauri.linux.conf.json), and the .deb's files as an .rpm for
+  # Fedora and openSUSE. The Linux leg builds on the oldest
   # supported Ubuntu LTS runner so the binaries link against a glibc old enough
   # for the systems users actually run.
   # ---------------------------------------------------------------------------
@@ -80,14 +81,15 @@ jobs:
       # everything out of the box. patchelf and xdg-utils follow Tauri's GitHub
       # Actions guide, but the AppImage builds without them: linuxdeploy ships
       # its own patchelf, and its GTK plugin never calls xdg-open.
-      # squashfs-tools is for scripts/appimage-notices.py.
+      # squashfs-tools is for scripts/appimage-notices.py, rpm for
+      # scripts/build-rpm.sh.
       - name: Install Tauri system dependencies (Linux)
         if: startsWith(matrix.platform, 'ubuntu')
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file \
             libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils \
-            squashfs-tools
+            squashfs-tools rpm
 
       - name: Set up Node
         uses: actions/setup-node@v7
@@ -181,6 +183,17 @@ jobs:
           # TAURI_SIGNING_PRIVATE_KEY is exported on the macOS legs only. If
           # updater signing ever reaches this leg, re-sign before the upload.
           gh release upload "$GITHUB_REF_NAME" "$appimage" --clobber
+
+      # Fedora and openSUSE install the .rpm in clean containers before it is
+      # attached.
+      - name: Build, test and attach the RPM package
+        if: startsWith(matrix.platform, 'ubuntu')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          scripts/build-rpm.sh src-tauri/target/release/bundle/deb/*.deb dist
+          scripts/test-rpm.sh dist/lantenna-*.rpm sh -euc 'command -v lantenna; command -v ping'
+          gh release upload "$GITHUB_REF_NAME" dist/lantenna-*.rpm --clobber
 
   # ---------------------------------------------------------------------------
   # Linux Flatpak: repacks a freshly built .deb under the flatpak /app prefix,

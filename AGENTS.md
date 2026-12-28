@@ -25,7 +25,7 @@ there is no Windows target.
 | Frontend build | `npm run build` (vite + scripts/check-built-html.mjs + npm license notices) |
 | Rust checks (CI parity) | `cargo fmt --all --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked`; all run from `src-tauri/` |
 | Verify + build the app | `scripts/build.sh [--clean] [--install] [--run]` |
-| Release | `scripts/release.sh X.Y.Z [--push]` → tag triggers release.yml (macOS .dmg ×2, Linux .deb + .AppImage) |
+| Release | `scripts/release.sh X.Y.Z [--push]` → tag triggers release.yml (macOS .dmg ×2, Linux .deb + .rpm + .AppImage + .flatpak) |
 
 `src-tauri/` is a single crate with no root `Cargo.toml`: run cargo commands
 from `src-tauri/` or pass `--manifest-path src-tauri/Cargo.toml`.
@@ -41,7 +41,7 @@ from `src-tauri/` or pass `--manifest-path src-tauri/Cargo.toml`.
   `package.json` and `package-lock.json`.
 - **Bundle targets differ per OS.** `src-tauri/tauri.linux.conf.json` overrides
   `targets: "all"` to `["deb", "appimage"]` (deliberately no .rpm) and declares
-  the `iputils-ping`/`iproute2` packages the scanner shells out to; the Tauri
+  the `iputils-ping` package the scanner shells out to; the Tauri
   CLI merges it automatically on Linux.
 - **The version lives in three files** (`package.json`,
   `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`) plus the README marker.

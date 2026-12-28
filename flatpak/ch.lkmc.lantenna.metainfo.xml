@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- AppStream metadata for software centers. scripts/build-flatpak.sh fills in
+     the version and the date and adds the file to the Flatpak. -->
+<component type="desktop-application">
+  <id>ch.lkmc.lantenna</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LicenseRef-proprietary</project_license>
+  <name>Lantenna</name>
+  <summary>See which devices are on your network</summary>
+  <description>
+    <p>
+      Lantenna scans the local network and lists the devices it finds,
+      with their addresses, names, vendors and open ports. Double-click a
+      device to open its web page, file server or remote login.
+    </p>
+    <p>
+      It looks and works like a Mac OS 8 utility.
+    </p>
+  </description>
+  <developer id="ch.lkmc">
+    <name>L-K-M</name>
+  </developer>
+  <!-- Tauri writes an empty Categories= line to the desktop file, and
+       AppStream compose rejects an application without a category. -->
+  <categories>
+    <category>Network</category>
+  </categories>
+  <url type="homepage">https://github.com/L-K-M/Lantenna</url>
+  <url type="bugtracker">https://github.com/L-K-M/Lantenna/issues</url>
+  <launchable type="desktop-id">ch.lkmc.lantenna.desktop</launchable>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="@VERSION@" date="@DATE@"/>
+  </releases>
+</component>
