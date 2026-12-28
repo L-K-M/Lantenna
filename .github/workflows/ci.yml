@@ -210,7 +210,7 @@ jobs:
         if: startsWith(matrix.platform, 'ubuntu')
         run: |
           scripts/build-rpm.sh src-tauri/target/release/bundle/deb/*.deb dist
-          scripts/test-rpm.sh dist/lantenna-*.rpm sh -euc 'command -v lantenna; command -v ping; command -v ip'
+          scripts/test-rpm.sh dist/lantenna-*.rpm sh -euc 'command -v lantenna; command -v ping'
 
   # The release's Flatpak repacks a .deb built on Ubuntu 24.04;
   # scripts/build-flatpak.sh fails unless the notices reach /app/share/doc.

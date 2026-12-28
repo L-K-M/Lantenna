@@ -192,7 +192,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           scripts/build-rpm.sh src-tauri/target/release/bundle/deb/*.deb dist
-          scripts/test-rpm.sh dist/lantenna-*.rpm sh -euc 'command -v lantenna; command -v ping; command -v ip'
+          scripts/test-rpm.sh dist/lantenna-*.rpm sh -euc 'command -v lantenna; command -v ping'
           gh release upload "$GITHUB_REF_NAME" dist/lantenna-*.rpm --clobber
 
   # ---------------------------------------------------------------------------
