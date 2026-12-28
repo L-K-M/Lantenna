@@ -1,4 +1,4 @@
-import type { Host } from '$lib/types';
+import type { Host } from '#lib/types.ts';
 
 function searchableText(host: Host, customName: string): string {
   const fp = host.fingerprint;

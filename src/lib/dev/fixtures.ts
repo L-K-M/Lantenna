@@ -22,8 +22,8 @@ import type {
   ScanApproach,
   ScanOptions,
   ScanResult
-} from '$lib/types';
-import type { Platform } from '$lib/app/platform';
+} from '#lib/types.ts';
+import type { Platform } from '#lib/app/platform.ts';
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;

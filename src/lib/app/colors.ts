@@ -22,8 +22,8 @@ import {
   type HighlightChoice,
   type Variation85
 } from 'osmium-ui';
-import { TauriService } from '$lib/tauri';
-import type { SystemColors } from '$lib/types';
+import { TauriService } from '#lib/tauri.ts';
+import type { SystemColors } from '#lib/types.ts';
 
 /** The 8.5 highlight that goes with each variation (spec 6). */
 export const HIGHLIGHT_FOR_VARIATION: Readonly<Record<Variation85, Highlight85>> = {

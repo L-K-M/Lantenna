@@ -1,8 +1,8 @@
 // Owner: unit D (spec 8.4). Spec: 5.2 (every row), 5.6 (announce).
 import { describe, expect, it } from 'vitest';
-import type { Host, NetworkInterface, ScanProgress } from '$lib/types';
-import { formatClock } from '$lib/util/format';
-import type { ScanProgressState, ScanStoreState } from '$lib/util/scanStore';
+import type { Host, NetworkInterface, ScanProgress } from '#lib/types.ts';
+import { formatClock } from '#lib/util/format.ts';
+import type { ScanProgressState, ScanStoreState } from '#lib/util/scanStore.ts';
 import { headerState, type HeaderInput } from './headerText';
 import type { HostModel, HostRow } from './hostModel';
 

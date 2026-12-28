@@ -30,18 +30,18 @@
     type OsmiumListView,
     type SortDirection
   } from 'osmium-ui';
-  import { openHost } from '$lib/app/actions';
-  import { columnBalloon, HOST_LIST_BALLOON, SORT_ORDER_BALLOON } from '$lib/app/balloonTexts';
-  import type { ColumnId } from '$lib/app/columns';
-  import { installControlClick, keyMenuWait, openHostMenu, openViewMenu } from '$lib/app/contextMenus';
-  import { hostModel, type HostModel, type HostRow } from '$lib/app/hostModel';
-  import { LIST_ROW_H } from '$lib/app/layout';
-  import { ui } from '$lib/app/ui';
-  import { activeView, type HostViewApi } from '$lib/app/views';
-  import { AREA_TIP, pressOnceOnReturn } from '$lib/osm/actions';
-  import { STAR } from '$lib/osm/sprites';
-  import { formatRelativeTime, normalizeSpaces } from '$lib/util/format';
-  import { scanStore } from '$lib/util/scanStore';
+  import { openHost } from '#lib/app/actions.ts';
+  import { columnBalloon, HOST_LIST_BALLOON, SORT_ORDER_BALLOON } from '#lib/app/balloonTexts.ts';
+  import type { ColumnId } from '#lib/app/columns.ts';
+  import { installControlClick, keyMenuWait, openHostMenu, openViewMenu } from '#lib/app/contextMenus.ts';
+  import { hostModel, type HostModel, type HostRow } from '#lib/app/hostModel.ts';
+  import { LIST_ROW_H } from '#lib/app/layout.ts';
+  import { ui } from '#lib/app/ui.ts';
+  import { activeView, type HostViewApi } from '#lib/app/views.ts';
+  import { AREA_TIP, pressOnceOnReturn } from '#lib/osm/actions.ts';
+  import { STAR } from '#lib/osm/sprites.ts';
+  import { formatRelativeTime, normalizeSpaces } from '#lib/util/format.ts';
+  import { scanStore } from '#lib/util/scanStore.ts';
 
   interface ColumnSpec {
     readonly id: ColumnId;

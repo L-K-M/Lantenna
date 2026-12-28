@@ -4,18 +4,18 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/svelte';
 import { flushSync } from 'svelte';
 import type { Writable } from 'svelte/store';
-import type { ScanProgressState } from '$lib/util/scanStore';
+import type { ScanProgressState } from '#lib/util/scanStore.ts';
 import { host, hostRow } from './hostRow.fixture';
 import InfoPorts, { portCaption, portRows, sortPortRows } from './InfoPorts.svelte';
 
-vi.mock('$lib/app/actions', () => ({ openUrl: vi.fn(async () => {}) }));
-vi.mock('$lib/util/scanStore', async () => {
+vi.mock('#lib/app/actions.ts', () => ({ openUrl: vi.fn(async () => {}) }));
+vi.mock('#lib/util/scanStore.ts', async () => {
   const { writable } = await import('svelte/store');
   return { scanProgress: writable({ progress: null, hostScanProgress: null }) };
 });
 
-const { openUrl } = await import('$lib/app/actions');
-const { scanProgress } = await import('$lib/util/scanStore');
+const { openUrl } = await import('#lib/app/actions.ts');
+const { scanProgress } = await import('#lib/util/scanStore.ts');
 
 const nas = host({
   ip: '192.168.1.50',

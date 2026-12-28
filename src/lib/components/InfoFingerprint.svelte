@@ -10,7 +10,7 @@
 <svelte:options runes={true} />
 
 <script module lang="ts">
-  import type { DeviceFingerprint } from '$lib/types';
+  import type { DeviceFingerprint } from '#lib/types.ts';
 
   /** The notes view's text: "Sources: a, b, c", a blank line, one note
    * per line; "Not identified yet." without a fingerprint (or with
@@ -35,9 +35,9 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
   import { centerText, mountTextView, type OsmiumTextView } from 'osmium-ui';
-  import { NOTES_BALLOON } from '$lib/app/balloonTexts';
-  import type { HostRow } from '$lib/app/hostModel';
-  import { areaBalloon } from '$lib/osm/actions';
+  import { NOTES_BALLOON } from '#lib/app/balloonTexts.ts';
+  import type { HostRow } from '#lib/app/hostModel.ts';
+  import { areaBalloon } from '#lib/osm/actions.ts';
 
   let { row }: { row: HostRow | null } = $props();
 

@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import { readString, writeString } from '$lib/util/storage';
+import { readString, writeString } from '#lib/util/storage.ts';
 
 /**
  * Lightweight in-app update check. Asks the Rust `check_self_update` command (which

@@ -5,10 +5,10 @@
 import { render } from '@testing-library/svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Writable } from 'svelte/store';
-import type { HostModel, HostRow } from '$lib/app/hostModel';
-import type { NetworkInterface, ScanProgress } from '$lib/types';
-import type { ScanProgressState, ScanStoreState } from '$lib/util/scanStore';
-import { formatClock } from '$lib/util/format';
+import type { HostModel, HostRow } from '#lib/app/hostModel.ts';
+import type { NetworkInterface, ScanProgress } from '#lib/types.ts';
+import type { ScanProgressState, ScanStoreState } from '#lib/util/scanStore.ts';
+import { formatClock } from '#lib/util/format.ts';
 
 const fake = vi.hoisted(() => ({
   store: null as unknown as Writable<ScanStoreState>,
@@ -16,15 +16,15 @@ const fake = vi.hoisted(() => ({
   model: null as unknown as Writable<HostModel>
 }));
 
-vi.mock('$lib/util/scanStore', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('$lib/util/scanStore')>();
+vi.mock('#lib/util/scanStore.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('#lib/util/scanStore.ts')>();
   const { get, writable } = await import('svelte/store');
   fake.store = writable(get(actual.scanStore));
   fake.progress = writable<ScanProgressState>({ progress: null, hostScanProgress: null });
   return { ...actual, scanStore: { subscribe: fake.store.subscribe }, scanProgress: fake.progress };
 });
 
-vi.mock('$lib/app/hostModel', async () => {
+vi.mock('#lib/app/hostModel.ts', async () => {
   const { writable } = await import('svelte/store');
   fake.model = writable<HostModel>({
     rows: [],
@@ -39,13 +39,13 @@ vi.mock('$lib/app/hostModel', async () => {
   return { hostModel: fake.model };
 });
 
-vi.mock('$lib/app/feedback', async () => {
+vi.mock('#lib/app/feedback.ts', async () => {
   const { readable } = await import('svelte/store');
   return { lastError: readable(null) };
 });
 
 import WindowHeader from './WindowHeader.svelte';
-import { ui } from '$lib/app/ui';
+import { ui } from '#lib/app/ui.ts';
 
 const EN0: NetworkInterface = {
   name: 'en0',

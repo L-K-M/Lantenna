@@ -2,8 +2,8 @@
 // backend rules they copy, and the coverage the verification plan needs.
 
 import { describe, expect, it } from 'vitest';
-import type { HostIconKind } from '$lib/osm/sprites';
-import { getHostIcon } from '$lib/util/hostIcons';
+import type { HostIconKind } from '#lib/osm/sprites.ts';
+import { getHostIcon } from '#lib/util/hostIcons.ts';
 import {
   CUSTOM_NAMES,
   DISCOVERY_PORTS,

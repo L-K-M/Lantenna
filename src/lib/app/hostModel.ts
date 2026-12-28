@@ -20,14 +20,14 @@
 
 import { readable, type Readable } from 'svelte/store';
 import type { ListViewSort } from 'osmium-ui';
-import { SMALL_ICON, type HostIconKind } from '$lib/osm/sprites';
-import type { Host } from '$lib/types';
-import { EMPTY_VALUE, formatCount, normalizeDisplayText, shortVendorName } from '$lib/util/format';
-import { getHostIcon } from '$lib/util/hostIcons';
-import { hostMatchesQuery } from '$lib/util/hostSearch';
-import { isPrivateMac } from '$lib/util/mac';
-import { getPortTarget, primaryPortTarget, type PortTarget } from '$lib/util/portTargets';
-import { scanStore, type ScanStoreState } from '$lib/util/scanStore';
+import { SMALL_ICON, type HostIconKind } from '#lib/osm/sprites.ts';
+import type { Host } from '#lib/types.ts';
+import { EMPTY_VALUE, formatCount, normalizeDisplayText, shortVendorName } from '#lib/util/format.ts';
+import { getHostIcon } from '#lib/util/hostIcons.ts';
+import { hostMatchesQuery } from '#lib/util/hostSearch.ts';
+import { isPrivateMac } from '#lib/util/mac.ts';
+import { getPortTarget, primaryPortTarget, type PortTarget } from '#lib/util/portTargets.ts';
+import { scanStore, type ScanStoreState } from '#lib/util/scanStore.ts';
 import { customNameFor, iconName, listName } from './hostNames';
 import { ipOrder, sortRows } from './hostSort';
 import { ui, type ShowScope } from './ui';

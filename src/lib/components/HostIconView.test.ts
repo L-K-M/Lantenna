@@ -9,7 +9,7 @@ import { fireEvent, render } from '@testing-library/svelte';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { tick } from 'svelte';
 import { get } from 'svelte/store';
-import type { NetworkInterface, ScanResult } from '$lib/types';
+import type { NetworkInterface, ScanResult } from '#lib/types.ts';
 
 const native = vi.hoisted(() => {
   localStorage.setItem('lantenna.favoriteIps', JSON.stringify(['10.0.0.3', '10.0.0.50']));
@@ -39,22 +39,22 @@ const spies = vi.hoisted(() => ({
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: native.invoke }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: native.listen }));
-vi.mock('$lib/app/actions', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('$lib/app/actions')>()),
+vi.mock('#lib/app/actions.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('#lib/app/actions.ts')>()),
   openHost: spies.openHost
 }));
-vi.mock('$lib/app/contextMenus', async (importOriginal) => ({
-  installControlClick: (await importOriginal<typeof import('$lib/app/contextMenus')>()).installControlClick,
-  keyMenuWait: (await importOriginal<typeof import('$lib/app/contextMenus')>()).keyMenuWait,
+vi.mock('#lib/app/contextMenus.ts', async (importOriginal) => ({
+  installControlClick: (await importOriginal<typeof import('#lib/app/contextMenus.ts')>()).installControlClick,
+  keyMenuWait: (await importOriginal<typeof import('#lib/app/contextMenus.ts')>()).keyMenuWait,
   openHostMenu: spies.openHostMenu,
   openViewMenu: spies.openViewMenu,
   installContextMenuGuard: () => () => {}
 }));
 
 import HostIconView, { wrapLabel } from './HostIconView.svelte';
-import { ui } from '$lib/app/ui';
-import { activeView, type HostViewApi } from '$lib/app/views';
-import { scanStore } from '$lib/util/scanStore';
+import { ui } from '#lib/app/ui.ts';
+import { activeView, type HostViewApi } from '#lib/app/views.ts';
+import { scanStore } from '#lib/util/scanStore.ts';
 import { makeFingerprint, makeHost, makePorts } from '../../test/hosts';
 
 const SEEN = '2026-09-27T12:00:00Z';

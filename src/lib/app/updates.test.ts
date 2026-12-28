@@ -52,7 +52,7 @@ async function invokeImpl(command: string): Promise<unknown> {
 async function load() {
   vi.resetModules();
   const updates = await import('./updates');
-  const { scanStore } = await import('$lib/util/scanStore');
+  const { scanStore } = await import('#lib/util/scanStore.ts');
   const { ui } = await import('./ui');
   const osmium = await import('osmium-ui');
   return { ...updates, scanStore, ui, osmium };

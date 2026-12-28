@@ -17,13 +17,13 @@
 // exists.
 
 import { get, writable, type Readable } from 'svelte/store';
-import { TauriService } from '$lib/tauri';
-import type { Host } from '$lib/types';
-import { errorMessage } from '$lib/util/errors';
-import { formatClock, formatRelativeTime } from '$lib/util/format';
-import { hostMatchesQuery } from '$lib/util/hostSearch';
-import { primaryPortTarget } from '$lib/util/portTargets';
-import { scanStore } from '$lib/util/scanStore';
+import { TauriService } from '#lib/tauri.ts';
+import type { Host } from '#lib/types.ts';
+import { errorMessage } from '#lib/util/errors.ts';
+import { formatClock, formatRelativeTime } from '#lib/util/format.ts';
+import { hostMatchesQuery } from '#lib/util/hostSearch.ts';
+import { primaryPortTarget } from '#lib/util/portTargets.ts';
+import { scanStore } from '#lib/util/scanStore.ts';
 import { explainError } from './errorText';
 import { clearHostNote, noteAlert, setHostNote, stopAlert } from './feedback';
 import { hostModel, type HostRow } from './hostModel';

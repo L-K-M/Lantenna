@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getAppearance, HIGHLIGHTS_85, setAppearance, VARIATIONS_85 } from 'osmium-ui';
 import { appearanceFor, applySystemColors, HIGHLIGHT_FOR_VARIATION } from './colors';
-import type { SystemColors } from '$lib/types';
+import type { SystemColors } from '#lib/types.ts';
 
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock('@tauri-apps/api/core', () => ({ invoke }));

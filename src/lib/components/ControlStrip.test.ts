@@ -7,11 +7,11 @@
 import { fireEvent, render } from '@testing-library/svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { get, type Writable } from 'svelte/store';
-import type { CommandContext, CommandRef } from '$lib/app/commands';
-import type { HostModel, HostRow } from '$lib/app/hostModel';
-import type { HostViewApi } from '$lib/app/views';
-import type { NetworkInterface, ScanApproach } from '$lib/types';
-import type { ScanStoreState } from '$lib/util/scanStore';
+import type { CommandContext, CommandRef } from '#lib/app/commands.ts';
+import type { HostModel, HostRow } from '#lib/app/hostModel.ts';
+import type { HostViewApi } from '#lib/app/views.ts';
+import type { NetworkInterface, ScanApproach } from '#lib/types.ts';
+import type { ScanStoreState } from '#lib/util/scanStore.ts';
 
 const fake = vi.hoisted(() => ({
   store: null as unknown as Writable<ScanStoreState>,
@@ -23,8 +23,8 @@ const fake = vi.hoisted(() => ({
   describe: vi.fn()
 }));
 
-vi.mock('$lib/util/scanStore', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('$lib/util/scanStore')>();
+vi.mock('#lib/util/scanStore.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('#lib/util/scanStore.ts')>();
   const { writable } = await import('svelte/store');
   const store = writable<ScanStoreState>(get(actual.scanStore));
   fake.store = store;
@@ -42,7 +42,7 @@ vi.mock('$lib/util/scanStore', async (importOriginal) => {
   };
 });
 
-vi.mock('$lib/app/hostModel', async () => {
+vi.mock('#lib/app/hostModel.ts', async () => {
   const { writable } = await import('svelte/store');
   fake.model = writable<HostModel>({
     rows: [],
@@ -57,18 +57,18 @@ vi.mock('$lib/app/hostModel', async () => {
   return { hostModel: fake.model };
 });
 
-vi.mock('$lib/app/commands', async () => {
+vi.mock('#lib/app/commands.ts', async () => {
   const { derived, writable } = await import('svelte/store');
-  const { scanStore } = await import('$lib/util/scanStore');
+  const { scanStore } = await import('#lib/util/scanStore.ts');
   fake.modal = writable(false);
   const commandContext = derived([scanStore, fake.modal], ([store, modal]) => ({ store, modal }));
   return { commandContext, describe: fake.describe, run: fake.run };
 });
 
 import ControlStrip from './ControlStrip.svelte';
-import { scanStore } from '$lib/util/scanStore';
-import { ui } from '$lib/app/ui';
-import { activeView } from '$lib/app/views';
+import { scanStore } from '#lib/util/scanStore.ts';
+import { ui } from '#lib/app/ui.ts';
+import { activeView } from '#lib/app/views.ts';
 
 const EN0: NetworkInterface = {
   name: 'en0',

@@ -4,7 +4,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { get } from 'svelte/store';
 import type { ListViewSort } from 'osmium-ui';
-import printerSvg from '$lib/assets/host-icons/printer.svg';
+import printerSvg from '#lib/assets/host-icons/printer.svg';
 import { makeFingerprint, makeHost, makePorts, makeState } from '../../test/hosts';
 import { buildHostModel, hostModel } from './hostModel';
 import { ui } from './ui';

@@ -14,7 +14,7 @@ vi.mock('./commands', () => ({
   run: vi.fn()
 }));
 
-vi.mock('$lib/util/selection', () => ({ hasTextSelection: () => state.selection }));
+vi.mock('#lib/util/selection.ts', () => ({ hasTextSelection: () => state.selection }));
 
 const { run } = await import('./commands');
 const { installPageKeys } = await import('./keys');

@@ -27,7 +27,7 @@
 // menu, or the browser, does what it does with it.
 
 import { get } from 'svelte/store';
-import { hasTextSelection } from '$lib/util/selection';
+import { hasTextSelection } from '#lib/util/selection.ts';
 import { commandContext, describe, run, type CommandRef } from './commands';
 import { classifyFocus } from './focus';
 import { isMac } from './platform';

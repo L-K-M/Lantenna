@@ -1,10 +1,10 @@
 // Owner: unit C (spec 8.4). Test support for the info pane's tests: Host
 // and HostRow values as unit B's model would build them. Not app code.
 
-import type { HostRow } from '$lib/app/hostModel';
-import { ipOrder } from '$lib/app/hostSort';
-import type { DeviceFingerprint, Host } from '$lib/types';
-import { getPortTarget, primaryPortTarget, type PortTarget } from '$lib/util/portTargets';
+import type { HostRow } from '#lib/app/hostModel.ts';
+import { ipOrder } from '#lib/app/hostSort.ts';
+import type { DeviceFingerprint, Host } from '#lib/types.ts';
+import { getPortTarget, primaryPortTarget, type PortTarget } from '#lib/util/portTargets.ts';
 
 export function fingerprint(overrides: Partial<DeviceFingerprint> = {}): DeviceFingerprint {
   return {

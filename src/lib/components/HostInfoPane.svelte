@@ -17,8 +17,8 @@
 <svelte:options runes={true} />
 
 <script module lang="ts">
-  import type { ScanProgress } from '$lib/types';
-  import { formatCount, plural } from '$lib/util/format';
+  import type { ScanProgress } from '#lib/types.ts';
+  import { formatCount, plural } from '#lib/util/format.ts';
 
   export interface HostStatus {
     readonly text: string;
@@ -57,15 +57,15 @@
   import { flushSync, onMount, untrack } from 'svelte';
   import { get } from 'svelte/store';
   import { bindDialogKeys, mountTabs, type OsmiumTabs } from 'osmium-ui';
-  import { wakingIp } from '$lib/app/actions';
-  import { STATUS_BALLOON, TAB_BALLOON, deepScanBalloon, openBalloon, wakeBalloon } from '$lib/app/balloonTexts';
-  import { commandContext, describe, run, type CommandContext } from '$lib/app/commands';
-  import { hostNote } from '$lib/app/feedback';
-  import { hostModel } from '$lib/app/hostModel';
-  import { ui, type InfoTab } from '$lib/app/ui';
-  import { infoPaneApi } from '$lib/app/views';
-  import { balloon, dimmable, osmButton } from '$lib/osm/actions';
-  import { scanProgress } from '$lib/util/scanStore';
+  import { wakingIp } from '#lib/app/actions.ts';
+  import { STATUS_BALLOON, TAB_BALLOON, deepScanBalloon, openBalloon, wakeBalloon } from '#lib/app/balloonTexts.ts';
+  import { commandContext, describe, run, type CommandContext } from '#lib/app/commands.ts';
+  import { hostNote } from '#lib/app/feedback.ts';
+  import { hostModel } from '#lib/app/hostModel.ts';
+  import { ui, type InfoTab } from '#lib/app/ui.ts';
+  import { infoPaneApi } from '#lib/app/views.ts';
+  import { balloon, dimmable, osmButton } from '#lib/osm/actions.ts';
+  import { scanProgress } from '#lib/util/scanStore.ts';
   import InfoFingerprint from './InfoFingerprint.svelte';
   import InfoGeneral from './InfoGeneral.svelte';
   import InfoPorts from './InfoPorts.svelte';

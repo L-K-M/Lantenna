@@ -6,7 +6,7 @@
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { get } from 'svelte/store';
-import type { Host } from '$lib/types';
+import type { Host } from '#lib/types.ts';
 
 const SCENARIO = '?scenario=idle&platform=mac&speed=0';
 const SEEDED_IFACE = 'en0|192.168.1.23';
@@ -30,7 +30,7 @@ function leaveOtherScenarioData(): void {
  * first, then the mock. */
 async function load() {
   vi.resetModules();
-  const { scanStore } = await import('$lib/util/scanStore');
+  const { scanStore } = await import('#lib/util/scanStore.ts');
   const { installMockBackend, parseScenario } = await import('./mockBackend');
   installMockBackend(parseScenario(SCENARIO, 'mac'));
   // drive() compares the store with the seed after one dynamic import.

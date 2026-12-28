@@ -17,7 +17,7 @@ vi.mock('./hostModel', async () => {
 
 const { closeContextMenu, installContextMenuGuard, keyMenuWait, openHostMenu, openViewMenu } = await import('./contextMenus');
 const { EMPTY_MODEL, host, row } = await import('./commands.fixture');
-const { scanStore } = await import('$lib/util/scanStore');
+const { scanStore } = await import('#lib/util/scanStore.ts');
 const { ui } = await import('./ui');
 
 const printer = row(host('192.168.1.31', { name: 'BRN30055C.local', ports: [80, 445] }), {

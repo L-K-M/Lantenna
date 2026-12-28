@@ -16,8 +16,8 @@
   import { onMount } from 'svelte';
   import { get } from 'svelte/store';
   import { mountMenuBar, type Menu } from 'osmium-ui';
-  import { commandContext, menuBarSpec, osmiumMenuEntries, type CommandContext } from '$lib/app/commands';
-  import { classifyFocus, type FocusKind } from '$lib/app/focus';
+  import { commandContext, menuBarSpec, osmiumMenuEntries, type CommandContext } from '#lib/app/commands.ts';
+  import { classifyFocus, type FocusKind } from '#lib/app/focus.ts';
 
   let bar: HTMLDivElement;
 

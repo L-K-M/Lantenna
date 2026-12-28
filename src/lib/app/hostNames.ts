@@ -6,7 +6,7 @@
 // Favorites menu (E), which also names favorites that are not listed,
 // agree. Take the custom name from customNameFor(store.customNames, ip).
 
-import type { Host } from '$lib/types';
+import type { Host } from '#lib/types.ts';
 
 /** `ip`'s custom name, trimmed; null when it has none. */
 export function customNameFor(customNames: Readonly<Record<string, string>>, ip: string): string | null {

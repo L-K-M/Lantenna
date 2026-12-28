@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { get, writable } from 'svelte/store';
 import { balloonHelp, setBalloonHelp, showAlert, type HostedWindow } from 'osmium-ui';
-import type { ScanProgressState, ScanStoreState } from '$lib/util/scanStore';
+import type { ScanProgressState, ScanStoreState } from '#lib/util/scanStore.ts';
 import { commandContext, osmiumMenuEntries, run, viewMenuSpec, type CommandRef } from './commands';
 import { EMPTY_MODEL, IDLE_STORE, host, row } from './commands.fixture';
 import type { HostModel } from './hostModel';
@@ -16,8 +16,8 @@ const fake = vi.hoisted(() => ({
   waking: null as unknown as import('svelte/store').Writable<string | null>
 }));
 
-vi.mock('$lib/util/scanStore', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('$lib/util/scanStore')>();
+vi.mock('#lib/util/scanStore.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('#lib/util/scanStore.ts')>();
   const { IDLE_STORE: idle } = await import('./commands.fixture');
   fake.store = writable(idle);
   return {
@@ -69,13 +69,13 @@ vi.mock('./updates', () => ({ checkForUpdatesNow: vi.fn(async () => {}) }));
 
 vi.mock('@tauri-apps/api/app', () => ({ getVersion: vi.fn(async () => '1.0.1') }));
 
-vi.mock('$lib/windowManager', () => ({ windowManager: { apply: vi.fn() } }));
+vi.mock('#lib/windowManager.ts', () => ({ windowManager: { apply: vi.fn() } }));
 
 const actions = await import('./actions');
 const feedback = await import('./feedback');
 const updates = await import('./updates');
-const { scanStore } = await import('$lib/util/scanStore');
-const { windowManager } = await import('$lib/windowManager');
+const { scanStore } = await import('#lib/util/scanStore.ts');
+const { windowManager } = await import('#lib/windowManager.ts');
 const { ui } = await import('./ui');
 
 const printer = host('192.168.1.31', { name: 'BRN30055C.local', ports: [80, 445], mac: '30:05:5C:12:34:56' });

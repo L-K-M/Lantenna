@@ -6,7 +6,7 @@ const storage = vi.hoisted(() => ({
   writes: [] as [string, unknown][]
 }));
 
-vi.mock('$lib/util/storage', () => ({
+vi.mock('#lib/util/storage.ts', () => ({
   readString: (key: string) => storage.values.get(key) ?? null,
   writeString: (key: string, value: string | null) => storage.writes.push([key, value]),
   readJson: <T>(key: string, guard: (v: unknown) => v is T): T | null => {

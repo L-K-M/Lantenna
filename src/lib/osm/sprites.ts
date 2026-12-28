@@ -236,7 +236,7 @@ const ROUTER = [
   '..0000000000000.'
 ];
 
-/** "Server / storage" (server.svg): three rack units, each with a red
+/** "Server / storage" (server-storage.svg): three rack units, each with a red
  * light at the left of its slot. */
 const SERVER = [
   '................',

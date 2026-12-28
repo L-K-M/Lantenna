@@ -1,6 +1,6 @@
 // Owner: unit C (spec 8.4): the name field's commit rule (2.7).
 import { describe, expect, it } from 'vitest';
-import type { Host } from '$lib/types';
+import type { Host } from '#lib/types.ts';
 import { commitName, detectedDisplayName, nameFieldValue } from './nameCommit';
 
 function host(name: string | null): Host {

@@ -15,8 +15,8 @@
   import { untrack } from 'svelte';
   import { get } from 'svelte/store';
   import { setButtonTitle } from 'osmium-ui';
-  import type { PopupParams } from '$lib/osm/actions';
-  import { balloon, checkboxBalloon, dimmable, fieldBalloon, highlight, osmButton, popup } from '$lib/osm/actions';
+  import type { PopupParams } from '#lib/osm/actions.ts';
+  import { balloon, checkboxBalloon, dimmable, fieldBalloon, highlight, osmButton, popup } from '#lib/osm/actions.ts';
   import {
     DEPTH_BALLOON,
     FIND_BALLOON,
@@ -25,14 +25,14 @@
     scanBalloon,
     showHiddenBalloon,
     type ScanButtonState
-  } from '$lib/app/balloonTexts';
-  import { DEPTHS, SCOPES } from '$lib/app/choices';
-  import { commandContext, describe, run, type CommandContext, type CommandRef } from '$lib/app/commands';
-  import { hostModel } from '$lib/app/hostModel';
-  import { ui } from '$lib/app/ui';
-  import { activeView, FIND_FIELD_ID } from '$lib/app/views';
-  import { isImeKey } from '$lib/util/keyboard';
-  import { findInterfaceByKey, interfaceKey, scanStore } from '$lib/util/scanStore';
+  } from '#lib/app/balloonTexts.ts';
+  import { DEPTHS, SCOPES } from '#lib/app/choices.ts';
+  import { commandContext, describe, run, type CommandContext, type CommandRef } from '#lib/app/commands.ts';
+  import { hostModel } from '#lib/app/hostModel.ts';
+  import { ui } from '#lib/app/ui.ts';
+  import { activeView, FIND_FIELD_ID } from '#lib/app/views.ts';
+  import { isImeKey } from '#lib/util/keyboard.ts';
+  import { findInterfaceByKey, interfaceKey, scanStore } from '#lib/util/scanStore.ts';
 
   const SCAN_TITLES: Readonly<Record<ScanButtonState, string>> = {
     idle: 'Scan',

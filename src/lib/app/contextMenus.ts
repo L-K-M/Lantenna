@@ -19,7 +19,7 @@
 
 import { get } from 'svelte/store';
 import { showContextMenu, type OsmiumContextMenu } from 'osmium-ui';
-import { scanStore } from '$lib/util/scanStore';
+import { scanStore } from '#lib/util/scanStore.ts';
 import { commandContext, hostMenuSpec, osmiumMenuEntries, rowName, viewMenuSpec } from './commands';
 import { platform } from './platform';
 

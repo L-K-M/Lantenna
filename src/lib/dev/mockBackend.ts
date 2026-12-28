@@ -29,9 +29,9 @@ import { get, type Readable } from 'svelte/store';
 
 import capability from '../../../src-tauri/capabilities/default.json';
 import tauriConf from '../../../src-tauri/tauri.conf.json';
-import { platform as pagePlatform, type Platform } from '$lib/app/platform';
-import { ui, type InfoTab } from '$lib/app/ui';
-import { hostedWindow } from '$lib/app/views';
+import { platform as pagePlatform, type Platform } from '#lib/app/platform.ts';
+import { ui, type InfoTab } from '#lib/app/ui.ts';
+import { hostedWindow } from '#lib/app/views.ts';
 import type {
   Host,
   HostViewMode,
@@ -40,7 +40,7 @@ import type {
   ScanOptions,
   ScanProgress,
   ScanResult
-} from '$lib/types';
+} from '#lib/types.ts';
 import {
   DISCOVERY_PORTS,
   HOME_HOSTS,
@@ -1525,7 +1525,7 @@ export function installMockBackend(scenario: Scenario): MockHandle {
   };
   window.__lantennaMock = handle;
 
-  void import('$lib/util/scanStore').then(({ scanStore, scanProgress }) => {
+  void import('#lib/util/scanStore.ts').then(({ scanStore, scanProgress }) => {
     stores = { store: scanStore, progress: scanProgress };
   });
 
@@ -1556,7 +1556,7 @@ interface Seed {
 
 /** Act like the user until the scenario's picture is on screen. */
 async function drive(backend: MockBackend, scenario: Scenario, seed: Seed): Promise<'ready' | 'reloading'> {
-  const { scanStore, scanProgress } = await import('$lib/util/scanStore');
+  const { scanStore, scanProgress } = await import('#lib/util/scanStore.ts');
 
   if (scenario.seed && !storeMatchesSeed(get(scanStore), seed.data, seed.iface)) {
     if (seed.reloaded) {
@@ -1613,7 +1613,7 @@ async function drive(backend: MockBackend, scenario: Scenario, seed: Seed): Prom
       // If no scan_host_ports call follows within a quarter second, the
       // action is still a stub: ask the store directly.
       const ip = scenario.select ?? '192.168.1.31';
-      const { deepScan } = await import('$lib/app/actions');
+      const { deepScan } = await import('#lib/app/actions.ts');
       void deepScan(ip);
       const asked = Date.now();
       while (backend.calls('scan_host_ports').length === 0 && Date.now() - asked < 250) await nextFrame();

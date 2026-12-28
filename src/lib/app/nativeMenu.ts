@@ -54,7 +54,7 @@ import {
   type SpecEntry
 } from './commands';
 import { closeContextMenu } from './contextMenus';
-import { closePopupMenus } from '$lib/osm/actions';
+import { closePopupMenus } from '#lib/osm/actions.ts';
 
 type NativeItem = MenuItem | CheckMenuItem | PredefinedMenuItem;
 type Handle = { close(): Promise<void> };

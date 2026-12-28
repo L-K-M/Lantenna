@@ -1,17 +1,17 @@
-import type { HostIconKind } from '$lib/osm/sprites';
-import type { Host } from '$lib/types';
-import cameraIcon from '$lib/assets/host-icons/camera.svg';
-import iotIcon from '$lib/assets/host-icons/iot.svg';
-import kvmIcon from '$lib/assets/host-icons/kvm.svg';
-import mediaIcon from '$lib/assets/host-icons/media.svg';
-import mobileIcon from '$lib/assets/host-icons/mobile.svg';
-import pcGenericIcon from '$lib/assets/host-icons/pc-generic.svg';
-import pcLinuxIcon from '$lib/assets/host-icons/pc-linux.svg';
-import pcMacIcon from '$lib/assets/host-icons/pc-mac.svg';
-import pcWindowsIcon from '$lib/assets/host-icons/pc-windows.svg';
-import printerIcon from '$lib/assets/host-icons/printer.svg';
-import routerIcon from '$lib/assets/host-icons/router.svg';
-import serverIcon from '$lib/assets/host-icons/server.svg';
+import type { HostIconKind } from '#lib/osm/sprites.ts';
+import type { Host } from '#lib/types.ts';
+import cameraIcon from '#lib/assets/host-icons/camera.svg';
+import iotIcon from '#lib/assets/host-icons/iot.svg';
+import kvmIcon from '#lib/assets/host-icons/kvm.svg';
+import mediaIcon from '#lib/assets/host-icons/media.svg';
+import mobileIcon from '#lib/assets/host-icons/mobile.svg';
+import pcGenericIcon from '#lib/assets/host-icons/pc-generic.svg';
+import pcLinuxIcon from '#lib/assets/host-icons/pc-linux.svg';
+import pcMacIcon from '#lib/assets/host-icons/pc-mac.svg';
+import pcWindowsIcon from '#lib/assets/host-icons/pc-windows.svg';
+import printerIcon from '#lib/assets/host-icons/printer.svg';
+import routerIcon from '#lib/assets/host-icons/router.svg';
+import serverIcon from '#lib/assets/host-icons/server-storage.svg';
 
 export interface IconInfo {
   src: string;
