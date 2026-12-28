@@ -2,8 +2,8 @@
 // before the port unchanged; the window ops of spec 2.10 follow them.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LogicalPosition, LogicalSize, type Monitor } from '@tauri-apps/api/window';
-import { ui } from '$lib/app/ui';
-import { activeView, type HostViewApi } from '$lib/app/views';
+import { ui } from '#lib/app/ui.ts';
+import { activeView, type HostViewApi } from '#lib/app/views.ts';
 import { WindowManager } from './windowManager';
 
 const native = vi.hoisted(() => ({
@@ -40,7 +40,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: native.invoke }));
 
 /** The host platform, Linux unless a test says otherwise. */
 const host = vi.hoisted(() => ({ isMac: false }));
-vi.mock('$lib/app/platform', () => ({
+vi.mock('#lib/app/platform.ts', () => ({
   get platform() { return host.isMac ? 'mac' : 'linux'; },
   get isMac() { return host.isMac; },
   get cmdName() { return host.isMac ? 'Command' : 'Control'; }

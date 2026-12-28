@@ -5,7 +5,7 @@
 // for the menus (commands.ts) and the strip's pop-ups (ControlStrip), so
 // they can't disagree. A leaf module (types only), which both can import.
 
-import type { ScanApproach } from '$lib/types';
+import type { ScanApproach } from '#lib/types.ts';
 import type { ShowScope } from './ui';
 
 export const DEPTHS: readonly (readonly [ScanApproach, string])[] = [

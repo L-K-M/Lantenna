@@ -1,6 +1,6 @@
 import { writable } from 'svelte/store';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import { TauriService } from '$lib/tauri';
+import { TauriService } from '#lib/tauri.ts';
 import type {
   DiscoveryMode,
   Host,
@@ -10,7 +10,7 @@ import type {
   ScanErrorPayload,
   ScanProgress,
   ScanResult
-} from '$lib/types';
+} from '#lib/types.ts';
 import { errorMessage } from './errors';
 import { MAX_SCAN_HOSTS } from './scanLimits';
 import { scanEvents } from './scanEvents';

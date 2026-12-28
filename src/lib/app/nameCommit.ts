@@ -6,7 +6,7 @@
 // commit (Return, focusout, a selection change) and applies the result
 // with scanStore.setCustomName.
 
-import type { Host } from '$lib/types';
+import type { Host } from '#lib/types.ts';
 
 /** What committing the name field does to the custom name. */
 export type NameCommit =

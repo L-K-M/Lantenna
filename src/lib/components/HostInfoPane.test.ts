@@ -5,14 +5,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/svelte';
 import { flushSync } from 'svelte';
 import { get, type Writable } from 'svelte/store';
-import type { HostRow } from '$lib/app/hostModel';
-import type { ScanProgress } from '$lib/types';
+import type { HostRow } from '#lib/app/hostModel.ts';
+import type { ScanProgress } from '#lib/types.ts';
 import { host, hostRow } from './hostRow.fixture';
 import HostInfoPane, { hostStatus } from './HostInfoPane.svelte';
 
 const commands = vi.hoisted(() => ({ enabled: new Set<string>(), run: vi.fn() }));
 
-vi.mock('$lib/app/commands', async () => {
+vi.mock('#lib/app/commands.ts', async () => {
   const { writable } = await import('svelte/store');
   return {
     commandContext: writable({}),
@@ -24,19 +24,19 @@ vi.mock('$lib/app/commands', async () => {
     run: commands.run
   };
 });
-vi.mock('$lib/app/hostModel', async () => {
+vi.mock('#lib/app/hostModel.ts', async () => {
   const { writable } = await import('svelte/store');
   return { hostModel: writable({ selected: null }) };
 });
-vi.mock('$lib/app/feedback', async () => {
+vi.mock('#lib/app/feedback.ts', async () => {
   const { writable } = await import('svelte/store');
   return { hostNote: writable(null) };
 });
-vi.mock('$lib/app/actions', async () => {
+vi.mock('#lib/app/actions.ts', async () => {
   const { writable } = await import('svelte/store');
   return { wakingIp: writable(null), openUrl: vi.fn() };
 });
-vi.mock('$lib/util/scanStore', async () => {
+vi.mock('#lib/util/scanStore.ts', async () => {
   const { writable } = await import('svelte/store');
   return {
     scanProgress: writable({ progress: null, hostScanProgress: null }),
@@ -44,14 +44,14 @@ vi.mock('$lib/util/scanStore', async () => {
   };
 });
 
-const { commandContext } = await import('$lib/app/commands');
-const { hostModel } = await import('$lib/app/hostModel');
+const { commandContext } = await import('#lib/app/commands.ts');
+const { hostModel } = await import('#lib/app/hostModel.ts');
 const model = hostModel as unknown as Writable<{ selected: HostRow | null }>;
-const { hostNote } = await import('$lib/app/feedback');
-const { wakingIp } = await import('$lib/app/actions');
-const { scanProgress } = await import('$lib/util/scanStore');
-const { ui } = await import('$lib/app/ui');
-const { infoPaneApi } = await import('$lib/app/views');
+const { hostNote } = await import('#lib/app/feedback.ts');
+const { wakingIp } = await import('#lib/app/actions.ts');
+const { scanProgress } = await import('#lib/util/scanStore.ts');
+const { ui } = await import('#lib/app/ui.ts');
+const { infoPaneApi } = await import('#lib/app/views.ts');
 
 const printer = hostRow();
 

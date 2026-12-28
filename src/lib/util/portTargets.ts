@@ -1,4 +1,4 @@
-import type { Host } from '$lib/types';
+import type { Host } from '#lib/types.ts';
 
 export interface PortTarget {
   label: 'HTTP' | 'HTTPS' | 'SMB' | 'SSH' | 'FTP' | 'VNC' | 'Telnet' | 'RTSP';

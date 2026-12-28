@@ -4,10 +4,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { get, type Writable } from 'svelte/store';
 import type { HostedWindow } from 'osmium-ui';
-import { host, hostRow } from '$lib/components/hostRow.fixture';
-import type { Host } from '$lib/types';
-import { formatClock } from '$lib/util/format';
-import type { ScanStoreState } from '$lib/util/scanStore';
+import { host, hostRow } from '#lib/components/hostRow.fixture.ts';
+import type { Host } from '#lib/types.ts';
+import { formatClock } from '#lib/util/format.ts';
+import type { ScanStoreState } from '#lib/util/scanStore.ts';
 import type { HostModel } from './hostModel';
 
 const native = vi.hoisted(() => ({ invoke: vi.fn(async (_cmd: string, _args?: unknown): Promise<unknown> => null) }));
@@ -28,7 +28,7 @@ vi.mock('./errorText', () => ({ explainError: (raw: string) => `explained(${raw}
 
 // The store's actions are spies over a plain writable, so each test sets
 // exactly the hosts, names, query and hidden state it needs.
-vi.mock('$lib/util/scanStore', async () => {
+vi.mock('#lib/util/scanStore.ts', async () => {
   const { writable } = await import('svelte/store');
   const state = writable({} as ScanStoreState);
   const patch = (p: Partial<ScanStoreState>) => state.update((s) => ({ ...s, ...p }));
@@ -50,7 +50,7 @@ vi.mock('./hostModel', async () => {
   return { hostModel: writable({ rows: [] }) };
 });
 
-const { scanStore } = await import('$lib/util/scanStore');
+const { scanStore } = await import('#lib/util/scanStore.ts');
 const { hostModel } = await import('./hostModel');
 const feedback = await import('./feedback');
 const { ui } = await import('./ui');

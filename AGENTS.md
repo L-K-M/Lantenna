@@ -8,7 +8,7 @@ there is no Windows target.
 
 ## Toolchain
 
-- **Node 20** (what CI pins) + npm; `npm ci` to install.
+- **Node 22** (what CI pins) + npm; `npm ci` to install.
 - **Rust stable** (rustup) for the desktop app. On Debian/Ubuntu the Tauri v2
   system packages are required; see the README's `apt install` line
   (`libwebkit2gtk-4.1-dev`, `libxdo-dev`, `libssl-dev`,

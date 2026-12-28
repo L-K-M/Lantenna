@@ -4,7 +4,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/svelte';
 import { tick } from 'svelte';
-import { formatLongDate } from '$lib/util/format';
+import { formatLongDate } from '#lib/util/format.ts';
 import { fingerprint, host, hostRow } from './hostRow.fixture';
 import InfoGeneral from './InfoGeneral.svelte';
 
@@ -13,7 +13,7 @@ const store = vi.hoisted(() => ({
   toggleFavorite: vi.fn(),
   toggleHidden: vi.fn()
 }));
-vi.mock('$lib/util/scanStore', () => ({ scanStore: store }));
+vi.mock('#lib/util/scanStore.ts', () => ({ scanStore: store }));
 
 const printer = hostRow();
 const router = hostRow(host({ ip: '192.168.1.1', name: 'router', fingerprint: null, open_ports: [] }));

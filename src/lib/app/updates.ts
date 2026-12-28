@@ -25,9 +25,9 @@ import {
   openReleasePage,
   skipVersion,
   type UpdateInfo
-} from '$lib/updateChecker';
-import { errorMessage } from '$lib/util/errors';
-import { scanStore } from '$lib/util/scanStore';
+} from '#lib/updateChecker.ts';
+import { errorMessage } from '#lib/util/errors.ts';
+import { scanStore } from '#lib/util/scanStore.ts';
 import { explainError } from './errorText';
 import { noteAlert, stopAlert } from './feedback';
 import { ui } from './ui';

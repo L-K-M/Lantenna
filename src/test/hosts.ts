@@ -1,8 +1,8 @@
 // Owner: unit B (spec 8.4, 8.5). Test support: hosts, fingerprints and
 // store states for the host model, sort and view tests.
 
-import type { ScanStoreState } from '$lib/util/scanStore';
-import type { DeviceFingerprint, Host, PortInfo } from '$lib/types';
+import type { ScanStoreState } from '#lib/util/scanStore.ts';
+import type { DeviceFingerprint, Host, PortInfo } from '#lib/types.ts';
 
 export function makeFingerprint(over: Partial<DeviceFingerprint> = {}): DeviceFingerprint {
   return {

@@ -2,7 +2,7 @@
 // right events; 3.5: its storage goes through storage.ts).
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { get } from 'svelte/store';
-import type { Host, NetworkInterface, ScanResult } from '$lib/types';
+import type { Host, NetworkInterface, ScanResult } from '#lib/types.ts';
 import type { ScanEvent } from './scanEvents';
 import { refuseStorage } from './storage.fixture';
 

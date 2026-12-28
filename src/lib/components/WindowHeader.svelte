@@ -14,13 +14,13 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
   import { centerText, mountChasingArrows, type OsmiumChasingArrows } from 'osmium-ui';
-  import { HEADER_BALLOON, PROGRESS_BALLOON } from '$lib/app/balloonTexts';
-  import { lastError } from '$lib/app/feedback';
-  import { headerState } from '$lib/app/headerText';
-  import { hostModel } from '$lib/app/hostModel';
-  import { ui } from '$lib/app/ui';
-  import { areaBalloon, balloon } from '$lib/osm/actions';
-  import { findInterfaceByKey, scanProgress, scanStore } from '$lib/util/scanStore';
+  import { HEADER_BALLOON, PROGRESS_BALLOON } from '#lib/app/balloonTexts.ts';
+  import { lastError } from '#lib/app/feedback.ts';
+  import { headerState } from '#lib/app/headerText.ts';
+  import { hostModel } from '#lib/app/hostModel.ts';
+  import { ui } from '#lib/app/ui.ts';
+  import { areaBalloon, balloon } from '#lib/osm/actions.ts';
+  import { findInterfaceByKey, scanProgress, scanStore } from '#lib/util/scanStore.ts';
 
   /** "today" becomes "yesterday" at midnight without any store change. */
   const CLOCK_TICK_MS = 60_000;

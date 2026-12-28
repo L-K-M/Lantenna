@@ -13,7 +13,7 @@
 
 import { get, readable, type Readable } from 'svelte/store';
 import { isModal, onModalChange } from 'osmium-ui';
-import { hasTextSelection } from '$lib/util/selection';
+import { hasTextSelection } from '#lib/util/selection.ts';
 import { activeView } from './views';
 
 export type FocusKind = 'list' | 'icons' | 'text' | 'readonly-text' | 'other';

@@ -70,15 +70,15 @@
   import { flushSync, onMount, tick, untrack } from 'svelte';
   import { get } from 'svelte/store';
   import { attachScrollbar, centerText, installOsmium, type MenuPoint } from 'osmium-ui';
-  import { openHost } from '$lib/app/actions';
-  import { HOST_LIST_BALLOON } from '$lib/app/balloonTexts';
-  import { installControlClick, keyMenuWait, openHostMenu, openViewMenu } from '$lib/app/contextMenus';
-  import { hostModel, type HostModel, type HostRow } from '$lib/app/hostModel';
-  import { ui } from '$lib/app/ui';
-  import { activeView, type HostViewApi } from '$lib/app/views';
-  import { areaBalloon } from '$lib/osm/actions';
-  import { STAR } from '$lib/osm/sprites';
-  import { scanStore } from '$lib/util/scanStore';
+  import { openHost } from '#lib/app/actions.ts';
+  import { HOST_LIST_BALLOON } from '#lib/app/balloonTexts.ts';
+  import { installControlClick, keyMenuWait, openHostMenu, openViewMenu } from '#lib/app/contextMenus.ts';
+  import { hostModel, type HostModel, type HostRow } from '#lib/app/hostModel.ts';
+  import { ui } from '#lib/app/ui.ts';
+  import { activeView, type HostViewApi } from '#lib/app/views.ts';
+  import { areaBalloon } from '#lib/osm/actions.ts';
+  import { STAR } from '#lib/osm/sprites.ts';
+  import { scanStore } from '#lib/util/scanStore.ts';
 
   // The grid (2.8): 112px columns as before the port (Finder 8's pitch
   // is not measured), 6px apart; tiles 72px tall (a 32px icon, two

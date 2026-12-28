@@ -3,6 +3,13 @@
   "version": "1.0.1",
   "description": "Mac OS 8 LAN scanner for macOS and Linux",
   "type": "module",
+  "engines": {
+    "node": "^22.17.0 || >=24.0.0"
+  },
+  "imports": {
+    "#lib": "./src/lib",
+    "#lib/*": "./src/lib/*"
+  },
   "scripts": {
     "dev": "vite dev",
     "build": "vite build && node scripts/check-built-html.mjs && npm run --silent notices:web",
@@ -20,20 +27,16 @@
     "osmium-ui": "github:L-K-M/osmium-ui#38da138e37efab8377b6b30ad0b4a47854de0748"
   },
   "devDependencies": {
-    "@sveltejs/adapter-static": "^3.0.6",
-    "@sveltejs/kit": "^2.9.0",
-    "@sveltejs/vite-plugin-svelte": "^7.3.1",
+    "@sveltejs/adapter-static": "^4.0.2",
+    "@sveltejs/kit": "^3.7.0",
+    "@sveltejs/vite-plugin-svelte": "^7.4.0",
     "@tauri-apps/cli": "^2",
     "@testing-library/svelte": "^5.4.2",
     "happy-dom": "^21.0.3",
-    "svelte": "^5.57.2",
-    "svelte-check": "^4.7.6",
-    "typescript": "~5.6.2",
-    "vite": "^8.3.0",
+    "svelte": "^5.63.0",
+    "svelte-check": "^4.8.2",
+    "typescript": "~6.0.3",
+    "vite": "^8.4.6",
     "vitest": "^5.0.4"
-  },
-  "overrides": {
-    "cookie": "0.7.2",
-    "devalue": "5.6.4"
   }
 }

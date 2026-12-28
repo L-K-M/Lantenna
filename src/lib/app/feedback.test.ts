@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { get } from 'svelte/store';
 import type { AlertOptions, AlertResult, HostedWindow, OsmiumAlert, OsmiumWindow } from 'osmium-ui';
-import { formatClock } from '$lib/util/format';
+import { formatClock } from '#lib/util/format.ts';
 
 interface FakeAlert extends OsmiumAlert {
   options: AlertOptions;
@@ -65,8 +65,8 @@ function fakeWindow(shaded = false) {
 async function load() {
   vi.resetModules();
   const feedback = await import('./feedback');
-  const { scanEvents } = await import('$lib/util/scanEvents');
-  const { scanProgress, scanStore } = await import('$lib/util/scanStore');
+  const { scanEvents } = await import('#lib/util/scanEvents.ts');
+  const { scanProgress, scanStore } = await import('#lib/util/scanStore.ts');
   return { ...feedback, scanEvents, scanProgress, scanStore };
 }
 

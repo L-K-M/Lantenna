@@ -12,10 +12,10 @@
 // nothing, while hiding a host is heard.
 
 import type { BalloonHelpState } from 'osmium-ui';
-import type { NetworkInterface, ScanProgress } from '$lib/types';
-import type { ScanProgressState, ScanStoreState } from '$lib/util/scanStore';
-import { formatCount, formatWhen, plural } from '$lib/util/format';
-import { MAX_SCAN_HOSTS } from '$lib/util/scanLimits';
+import type { NetworkInterface, ScanProgress } from '#lib/types.ts';
+import type { ScanProgressState, ScanStoreState } from '#lib/util/scanStore.ts';
+import { formatCount, formatWhen, plural } from '#lib/util/format.ts';
+import { MAX_SCAN_HOSTS } from '#lib/util/scanLimits.ts';
 import { explainError } from './errorText';
 import type { HostModel } from './hostModel';
 

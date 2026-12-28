@@ -12,8 +12,8 @@
 
 import { writable, type Readable } from 'svelte/store';
 import type { BalloonHelpState, ListViewSort } from 'osmium-ui';
-import type { HostViewMode } from '$lib/types';
-import { readJson, readString, writeJson, writeString } from '$lib/util/storage';
+import type { HostViewMode } from '#lib/types.ts';
+import { readJson, readString, writeJson, writeString } from '#lib/util/storage.ts';
 import { COLUMN_IDS } from './columns';
 
 export type ShowScope = 'all' | 'favorites' | 'new';

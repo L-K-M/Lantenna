@@ -9,5 +9,5 @@
 // dropped from the bundle.
 
 export async function init(): Promise<void> {
-  if (import.meta.env.MODE === 'mock') await import('$lib/dev/mockBackend');
+  if (import.meta.env.MODE === 'mock') await import('#lib/dev/mockBackend.ts');
 }

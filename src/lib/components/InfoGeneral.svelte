@@ -13,13 +13,13 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { centerText } from 'osmium-ui';
-  import { FAVORITE_BALLOON, HIDDEN_BALLOON, NAME_BALLOON } from '$lib/app/balloonTexts';
-  import type { HostRow } from '$lib/app/hostModel';
-  import { commitName, nameFieldValue } from '$lib/app/nameCommit';
-  import { balloon, checkboxBalloon, highlight } from '$lib/osm/actions';
-  import { formatLongDate } from '$lib/util/format';
-  import { isImeKey } from '$lib/util/keyboard';
-  import { scanStore } from '$lib/util/scanStore';
+  import { FAVORITE_BALLOON, HIDDEN_BALLOON, NAME_BALLOON } from '#lib/app/balloonTexts.ts';
+  import type { HostRow } from '#lib/app/hostModel.ts';
+  import { commitName, nameFieldValue } from '#lib/app/nameCommit.ts';
+  import { balloon, checkboxBalloon, highlight } from '#lib/osm/actions.ts';
+  import { formatLongDate } from '#lib/util/format.ts';
+  import { isImeKey } from '#lib/util/keyboard.ts';
+  import { scanStore } from '#lib/util/scanStore.ts';
 
   let { row }: { row: HostRow | null } = $props();
 

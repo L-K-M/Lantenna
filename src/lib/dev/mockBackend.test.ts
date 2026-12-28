@@ -7,8 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearMocks, mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 import { emit, emitTo, listen } from '@tauri-apps/api/event';
 import { CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu } from '@tauri-apps/api/menu';
-import type { Platform } from '$lib/app/platform';
-import type { Host, ScanOptions, ScanProgress, ScanResult } from '$lib/types';
+import type { Platform } from '#lib/app/platform.ts';
+import type { Host, ScanOptions, ScanProgress, ScanResult } from '#lib/types.ts';
 import { DISCOVERY_PORTS, HOME_HOSTS, interfacesFor, userData } from './fixtures';
 import {
   MockBackend,

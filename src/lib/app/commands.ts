@@ -25,8 +25,8 @@ import {
   type MenuEntry,
   type MenuItem
 } from 'osmium-ui';
-import type { HostViewMode, ScanApproach } from '$lib/types';
-import { ANTENNA } from '$lib/osm/sprites';
+import type { HostViewMode, ScanApproach } from '#lib/types.ts';
+import { ANTENNA } from '#lib/osm/sprites.ts';
 import {
   findInterfaceByKey,
   interfaceKey,
@@ -34,9 +34,9 @@ import {
   scanStore,
   type ScanProgressState,
   type ScanStoreState
-} from '$lib/util/scanStore';
-import { hasTextSelection, textSelection } from '$lib/util/selection';
-import { windowManager } from '$lib/windowManager';
+} from '#lib/util/scanStore.ts';
+import { hasTextSelection, textSelection } from '#lib/util/selection.ts';
+import { windowManager } from '#lib/windowManager.ts';
 import {
   beginRename,
   copyHostList,

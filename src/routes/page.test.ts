@@ -7,10 +7,10 @@ import { getAppearance, setAppearance } from 'osmium-ui';
 import { flushSync } from 'svelte';
 import { get } from 'svelte/store';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { ui } from '$lib/app/ui';
-import { activeView, type HostViewApi } from '$lib/app/views';
-import type { SystemColors } from '$lib/types';
-import { windowManager } from '$lib/windowManager';
+import { ui } from '#lib/app/ui.ts';
+import { activeView, type HostViewApi } from '#lib/app/views.ts';
+import type { SystemColors } from '#lib/types.ts';
+import { windowManager } from '#lib/windowManager.ts';
 import Page from './+page.svelte';
 
 const DEFAULT_APPEARANCE = getAppearance();

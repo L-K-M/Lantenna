@@ -29,10 +29,10 @@ import type {
   HostedWindow,
   OsmiumAlert
 } from 'osmium-ui';
-import { formatClock, plural } from '$lib/util/format';
-import type { ScanEvent } from '$lib/util/scanEvents';
-import { scanEvents } from '$lib/util/scanEvents';
-import { scanStore } from '$lib/util/scanStore';
+import { formatClock, plural } from '#lib/util/format.ts';
+import type { ScanEvent } from '#lib/util/scanEvents.ts';
+import { scanEvents } from '#lib/util/scanEvents.ts';
+import { scanStore } from '#lib/util/scanStore.ts';
 import { explainError } from './errorText';
 
 // ---- alerts --------------------------------------------------------------

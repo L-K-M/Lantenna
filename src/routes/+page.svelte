@@ -19,27 +19,27 @@
     type WindowOp
   } from 'osmium-ui';
 
-  import ControlStrip from '$lib/components/ControlStrip.svelte';
-  import HostIconView from '$lib/components/HostIconView.svelte';
-  import HostInfoPane from '$lib/components/HostInfoPane.svelte';
-  import HostList from '$lib/components/HostList.svelte';
-  import MenuBar from '$lib/components/MenuBar.svelte';
-  import WindowHeader from '$lib/components/WindowHeader.svelte';
+  import ControlStrip from '#lib/components/ControlStrip.svelte';
+  import HostIconView from '#lib/components/HostIconView.svelte';
+  import HostInfoPane from '#lib/components/HostInfoPane.svelte';
+  import HostList from '#lib/components/HostList.svelte';
+  import MenuBar from '#lib/components/MenuBar.svelte';
+  import WindowHeader from '#lib/components/WindowHeader.svelte';
 
-  import { applySystemColors } from '$lib/app/colors';
-  import { installContextMenuGuard } from '$lib/app/contextMenus';
-  import { bindWindow, installFeedback } from '$lib/app/feedback';
-  import { installKeyboardHome } from '$lib/app/focus';
-  import { installPageKeys } from '$lib/app/keys';
-  import { MIN_H, MIN_W } from '$lib/app/layout';
-  import { installNativeMenu } from '$lib/app/nativeMenu';
-  import { isMac } from '$lib/app/platform';
-  import { ui } from '$lib/app/ui';
-  import { scheduleUpdateCheck } from '$lib/app/updates';
-  import { hostedWindow } from '$lib/app/views';
-  import { registerAppSprites } from '$lib/osm/sprites';
-  import { scanStore } from '$lib/util/scanStore';
-  import { windowManager } from '$lib/windowManager';
+  import { applySystemColors } from '#lib/app/colors.ts';
+  import { installContextMenuGuard } from '#lib/app/contextMenus.ts';
+  import { bindWindow, installFeedback } from '#lib/app/feedback.ts';
+  import { installKeyboardHome } from '#lib/app/focus.ts';
+  import { installPageKeys } from '#lib/app/keys.ts';
+  import { MIN_H, MIN_W } from '#lib/app/layout.ts';
+  import { installNativeMenu } from '#lib/app/nativeMenu.ts';
+  import { isMac } from '#lib/app/platform.ts';
+  import { ui } from '#lib/app/ui.ts';
+  import { scheduleUpdateCheck } from '#lib/app/updates.ts';
+  import { hostedWindow } from '#lib/app/views.ts';
+  import { registerAppSprites } from '#lib/osm/sprites.ts';
+  import { scanStore } from '#lib/util/scanStore.ts';
+  import { windowManager } from '#lib/windowManager.ts';
 
   let frame: HTMLDivElement;
 

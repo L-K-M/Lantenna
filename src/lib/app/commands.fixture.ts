@@ -1,9 +1,9 @@
 // Owner: unit E (spec 8.4, tests). Builders for the unit E tests: hosts,
 // rows and whole CommandContexts in any state, without the stores.
 
-import type { Host, NetworkInterface } from '$lib/types';
-import type { ScanProgressState, ScanStoreState } from '$lib/util/scanStore';
-import { getPortTarget, primaryPortTarget } from '$lib/util/portTargets';
+import type { Host, NetworkInterface } from '#lib/types.ts';
+import type { ScanProgressState, ScanStoreState } from '#lib/util/scanStore.ts';
+import { getPortTarget, primaryPortTarget } from '#lib/util/portTargets.ts';
 import type { CommandContext } from './commands';
 import type { FocusKind } from './focus';
 import type { HostModel, HostRow } from './hostModel';

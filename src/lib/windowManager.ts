@@ -34,11 +34,11 @@ import { invoke } from '@tauri-apps/api/core';
 import type { UnlistenFn } from '@tauri-apps/api/event';
 import type { WindowOp } from 'osmium-ui';
 import { get } from 'svelte/store';
-import { MIN_H, MIN_W, SHADED_H } from '$lib/app/layout';
-import { isMac } from '$lib/app/platform';
-import { ui } from '$lib/app/ui';
-import { activeView } from '$lib/app/views';
-import { idealSize, zoomTarget, type Frame, type Size } from '$lib/app/zoom';
+import { MIN_H, MIN_W, SHADED_H } from '#lib/app/layout.ts';
+import { isMac } from '#lib/app/platform.ts';
+import { ui } from '#lib/app/ui.ts';
+import { activeView } from '#lib/app/views.ts';
+import { idealSize, zoomTarget, type Frame, type Size } from '#lib/app/zoom.ts';
 
 // Must match ACTIVITY_CHANGED in src-tauri/src/window_activity.rs; nothing
 // checks this at build time.

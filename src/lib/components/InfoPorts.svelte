@@ -12,8 +12,8 @@
 
 <script module lang="ts">
   import type { ListViewSort } from 'osmium-ui';
-  import type { Host } from '$lib/types';
-  import { getPortTarget, type PortTarget } from '$lib/util/portTargets';
+  import type { Host } from '#lib/types.ts';
+  import { getPortTarget, type PortTarget } from '#lib/util/portTargets.ts';
 
   /** One list row; immutable, cached per Host so an unchanged host keeps
    * its row objects (the list skips rows that are ===). */
@@ -78,11 +78,11 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
   import { attachBalloon, centerText, mountListView, type ListViewColumn, type OsmiumListView } from 'osmium-ui';
-  import { openUrl } from '$lib/app/actions';
-  import { PORTS_BALLOON } from '$lib/app/balloonTexts';
-  import { AREA_TIP, pressOnceOnReturn } from '$lib/osm/actions';
-  import type { HostRow } from '$lib/app/hostModel';
-  import { scanProgress } from '$lib/util/scanStore';
+  import { openUrl } from '#lib/app/actions.ts';
+  import { PORTS_BALLOON } from '#lib/app/balloonTexts.ts';
+  import { AREA_TIP, pressOnceOnReturn } from '#lib/osm/actions.ts';
+  import type { HostRow } from '#lib/app/hostModel.ts';
+  import { scanProgress } from '#lib/util/scanStore.ts';
 
   let { row }: { row: HostRow | null } = $props();
 

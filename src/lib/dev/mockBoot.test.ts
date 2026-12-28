@@ -7,7 +7,7 @@
 import { afterAll, expect, it, vi } from 'vitest';
 import { cleanup, render } from '@testing-library/svelte';
 import { get } from 'svelte/store';
-import { ui } from '$lib/app/ui';
+import { ui } from '#lib/app/ui.ts';
 import { installMockBackend, parseScenario } from './mockBackend';
 
 afterAll(() => cleanup());
@@ -39,7 +39,7 @@ it('boots the page and drives a rescan without console errors', async () => {
 
   // ... and the rescan leaves the picture the fixtures promise: two new
   // hosts, the sleeping favorite stale, the departed guest gone.
-  const { store } = mock.state() as { store: import('$lib/util/scanStore').ScanStoreState; progress: unknown };
+  const { store } = mock.state() as { store: import('#lib/util/scanStore.ts').ScanStoreState; progress: unknown };
   expect(store.loading).toBe(false);
   expect(store.scanning).toBe(false);
   expect(store.selectedInterface).toBe('wlp2s0|192.168.1.23');

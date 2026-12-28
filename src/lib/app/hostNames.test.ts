@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import type { Host } from '$lib/types';
+import type { Host } from '#lib/types.ts';
 import { customNameFor, iconName, knownName, listName } from './hostNames';
 
 function host(name: string | null): Host {
