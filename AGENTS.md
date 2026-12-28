@@ -41,7 +41,7 @@ from `src-tauri/` or pass `--manifest-path src-tauri/Cargo.toml`.
   `package.json` and `package-lock.json`.
 - **Bundle targets differ per OS.** `src-tauri/tauri.linux.conf.json` overrides
   `targets: "all"` to `["deb", "appimage"]` (deliberately no .rpm) and declares
-  the `iputils-ping`/`iproute2` packages the scanner shells out to; the Tauri
+  the `iputils-ping` package the scanner shells out to; the Tauri
   CLI merges it automatically on Linux.
 - **The version lives in three files** (`package.json`,
   `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`) plus the README marker.

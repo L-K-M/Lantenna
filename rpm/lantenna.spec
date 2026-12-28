@@ -7,9 +7,8 @@ Summary:        Local network scanner with a Mac OS 8 interface
 # Lantenna's own code has no published license yet; see the copyright file.
 License:        LicenseRef-Lantenna AND LicenseRef-Bundled-Crates AND LicenseRef-Bundled-Frontend AND (MIT OR Apache-2.0)
 URL:            https://github.com/L-K-M/Lantenna
-# The scanner runs ping and ip.
+# The scanner runs ping.
 Requires:       iputils
-Requires:       iproute
 
 %description
 Lantenna scans the local network and lists the hosts it finds, with their

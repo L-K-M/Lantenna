@@ -61,7 +61,7 @@ jobs:
     name: Rust (fmt, clippy, test — ${{ matrix.platform }})
     # Lantenna ships for macOS and Linux, and each OS has code the other never
     # compiles (`#[cfg(target_os = ...)]`: the AppKit accent colors on macOS;
-    # the ICMP flag dialect and the `ip neigh` ARP reader on Linux) — so lint
+    # the ICMP flag dialect and the `/proc/net/arp` reader on Linux) — so lint
     # and test on both real targets.
     strategy:
       fail-fast: false

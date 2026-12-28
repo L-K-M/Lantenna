@@ -68,13 +68,16 @@ On Fedora, download the `.rpm` and run
 `sudo zypper install --allow-unsigned-rpm ./lantenna-<version>-1.x86_64.rpm`.
 The package is not signed.
 
-Lantenna discovers hosts by shelling out to `ping` and, on Linux, reading the
-kernel's neighbour table with `ip neigh`, so the `.deb` depends on
-`iputils-ping` and `iproute2`, and the `.rpm` on the same tools. If `ip` is
-missing it falls back to `arp`, which
-is why `net-tools` is deliberately not a dependency: `iproute2` carries Debian's
-`Priority: important`, so the fallback should never be needed on a
-Debian-family system. (macOS reads the table with `arp` directly.)
+Any distribution with [Flathub](https://flathub.org/setup) set up can use the
+`.flatpak` instead: `flatpak install ./Lantenna-<version>-linux.flatpak`.
+
+Lantenna finds hosts by connecting to a few TCP ports, reading the kernel's
+neighbour table (`/proc/net/arp` on Linux, `arp` on macOS) and pinging the
+addresses that stayed quiet. For that it runs `ping`, so the `.deb` depends on
+`iputils-ping` and the `.rpm` on `iputils`. The Flatpak has no `ping` and sends
+the pings itself, which works only where the system lets ordinary users do that:
+Fedora does, Ubuntu 24.04 does not. Hosts on your own network still turn up
+there through the neighbour table.
 
 ## Installation
 

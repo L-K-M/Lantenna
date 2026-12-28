@@ -24,9 +24,8 @@
 - macOS follows the system accent color; Linux uses Mac OS 8.5's default
   Lavender.
 - Linux builds: a `.deb`, an `.rpm` for Fedora and openSUSE, an `.AppImage`
-  and a `.flatpak` next to the macOS `.dmg`. On Linux the neighbour table is
-  read with `ip neigh` (falling back to `arp`), and the title bar tracks GTK's
-  own active state while dragging.
+  and a `.flatpak` next to the macOS `.dmg`. On Linux the title bar tracks
+  GTK's own active state while dragging.
 - Warnings are logged by default (`RUST_LOG` still overrides), so an
   unreadable neighbour table is visible.
 - Scans run in two phases: live hosts are found first, then only those are
