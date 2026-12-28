@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.0 - 2026-12-28
 
 - The app packages ship the third-party license notices: the Rust crates,
   the Rust standard library and the npm packages the app bundles, in
