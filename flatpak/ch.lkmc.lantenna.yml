@@ -12,8 +12,7 @@ finish-args:
   - --socket=fallback-x11
   # WebKit's GPU rendering.
   - --device=dri
-  # File open/save dialogs go through the GTK portal; the app's LLM calls
-  # need outbound HTTPS.
+  # The scanner needs the computer's own network and its neighbour table.
   - --share=network
 modules:
   - name: lantenna

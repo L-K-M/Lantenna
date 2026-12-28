@@ -10,7 +10,7 @@ Lantenna started as a **Mac OS X** application and now also ships for Linux, so
 the release matrix covers macOS (`.dmg`) and Linux (`.deb` + `.rpm` + `.AppImage` + `.flatpak`).
 Each platform has backend code the other never compiles — the AppKit accent and
 highlight colors on macOS (`objc2-app-kit`), and on Linux the GTK decoration-state
-tracking, the `ip neigh` neighbour reader and the iputils `ping` flag dialect — so
+tracking, the `/proc/net/arp` neighbour reader and the iputils `ping` flag dialect — so
 CI lints and tests on both runners to exercise both real targets.
 
 ## Workflows
@@ -36,7 +36,7 @@ The CI workflow has four parallel jobs:
   and `cargo test --locked`. `Swatinem/rust-cache` caches the cargo build between
   runs. The job is a matrix over `macos-latest` and `ubuntu-22.04`: each platform's
   `#[cfg(target_os = ...)]` code (AppKit system colors on macOS; GTK
-  decoration-state tracking and the `ip neigh` neighbour reader on Linux) only
+  decoration-state tracking and the `/proc/net/arp` neighbour reader on Linux) only
   compiles on its own OS, so both real targets are exercised. The Ubuntu leg
   also runs `scripts/rust-notices.py --check` for all three release targets,
   which fails when a linked crate has no license text.
@@ -117,8 +117,8 @@ The workflow:
    The `bundle.targets` in `src-tauri/tauri.conf.json` is `"all"`; on a macOS
    runner that resolves to the `.app` and `.dmg` formats. On Linux the
    platform-specific `src-tauri/tauri.linux.conf.json` overrides it to
-   `["deb", "appimage"]` and declares the `iputils-ping` and `iproute2` packages
-   the scanner shells out to. The `.rpm` is not a Tauri target: Tauri writes one
+   `["deb", "appimage"]` and declares the `iputils-ping` package the scanner
+   shells out to. The `.rpm` is not a Tauri target: Tauri writes one
    set of dependency names, and `rpm/lantenna.spec` lets rpmbuild derive the
    libraries, which Fedora and openSUSE package under different names. The Linux
    leg builds on the
