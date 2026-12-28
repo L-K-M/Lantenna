@@ -51,7 +51,8 @@ The CI workflow has four parallel jobs:
   containers.
 - **Flatpak notices**: builds the `.deb` on Ubuntu 24.04 and repacks it with
   `scripts/build-flatpak.sh`, which fails unless the notices reach
-  `/app/share/doc/lantenna/`.
+  `/app/share/doc/lantenna/`. `scripts/test-flatpak.sh` then installs the
+  bundle and starts it: it must open a window and stay up.
 
 Lantenna's `src-tauri` is a single crate (not a Cargo workspace), so the cargo
 commands run without `--workspace`. There is no `Cargo.toml` at the repository
