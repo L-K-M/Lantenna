@@ -1244,7 +1244,7 @@ export class MockBackend {
     }
 
     if (this.scenario.fail.has('deep')) {
-      this.progress('host-scan-progress', { phase: 'ports', scanned: 0, total: 1, found: 0, running: false, current_ip: ip });
+      this.progress('host-scan-progress', { phase: 'ports', scanned: 0, total, found: 0, running: false, current_ip: ip });
       throw 'Too many open files (os error 24)';
     }
 
@@ -1259,8 +1259,8 @@ export class MockBackend {
         : { ip, name: null, reachable: false, open_ports: [], last_seen: seen, fingerprint: null };
     this.progress('host-scan-progress', {
       phase: 'ports',
-      scanned: 1,
-      total: 1,
+      scanned: total,
+      total,
       found: result.open_ports.length,
       running: false,
       current_ip: ip

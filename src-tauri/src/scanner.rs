@@ -2282,7 +2282,7 @@ const DEEP_RANGE_END: u16 = 2048;
 
 /// Port list for a profile. Each profile probes everything the lighter ones
 /// do, so a deeper scan never loses a service a lighter one found.
-fn ports_for_profile(profile: &PortProfile) -> Vec<u16> {
+pub(crate) fn ports_for_profile(profile: &PortProfile) -> Vec<u16> {
     let mut ports = SIGNATURE_PORTS.to_vec();
     ports.extend_from_slice(&QUICK_EXTRA_PORTS);
 

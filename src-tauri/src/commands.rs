@@ -203,6 +203,7 @@ pub async fn scan_host_ports(
         PortProfile::Standard => 280,
         PortProfile::Deep => 320,
     };
+    let total_ports = scanner::ports_for_profile(&profile).len();
 
     let target_ip = ip.clone();
     let mut last_emitted_scanned = 0usize;
@@ -250,7 +251,7 @@ pub async fn scan_host_ports(
                 ScanProgress {
                     phase: ScanPhase::Ports,
                     scanned: 0,
-                    total: 1,
+                    total: total_ports,
                     found: 0,
                     running: false,
                     current_ip: Some(target_ip),
@@ -267,8 +268,8 @@ pub async fn scan_host_ports(
         "host-scan-progress",
         ScanProgress {
             phase: ScanPhase::Ports,
-            scanned: 1,
-            total: 1,
+            scanned: total_ports,
+            total: total_ports,
             found: host.open_ports.len(),
             running: false,
             current_ip: Some(host.ip.clone()),

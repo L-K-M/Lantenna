@@ -650,7 +650,7 @@ describe('scripted deep scan', () => {
     const progress = of<ScanProgress>('host-scan-progress');
     expect(progress[0]).toEqual({ phase: 'ports', scanned: 0, total: 2087, found: 0, running: true, current_ip: '192.168.1.31' });
     expect(progress.at(-2)).toMatchObject({ scanned: 2087, found: 5, running: true });
-    expect(progress.at(-1)).toEqual({ phase: 'ports', scanned: 1, total: 1, found: 5, running: false, current_ip: '192.168.1.31' });
+    expect(progress.at(-1)).toEqual({ phase: 'ports', scanned: 2087, total: 2087, found: 5, running: false, current_ip: '192.168.1.31' });
     expect(host.open_ports.map((port) => port.port)).toEqual([80, 443, 515, 631, 9100]);
     expect(host.fingerprint?.mac_address).toBe('30:05:5C:12:34:56');
   });
