@@ -190,6 +190,15 @@
     box-shadow: inset 1px 0 #fff;
   }
 
+  /* At narrow window widths the inspector narrows to 252px: the host
+     list gets 48px more room, and the 228px tab control keeps its 12px
+     side margins (2.3, VIS-1). */
+  @media (max-width: 1000px) {
+    .lan-main > :global(.lan-pane) {
+      width: 252px;
+    }
+  }
+
   .lan-main > :global(.lan-pane[hidden]) {
     display: none;
   }
