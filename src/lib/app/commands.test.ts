@@ -102,6 +102,13 @@ group('describe', () => {
     expect(describe(ref('scan.interface', 'en0|192.168.1.23'), scanning).enabled).toBe(false);
     expect(describe(ref('scan.depth', 'fast'), scanning).enabled).toBe(false);
 
+    expect(describe(ref('scan.sound'), context())).toEqual({
+      title: 'Sound Effects',
+      enabled: true,
+      checked: false
+    });
+    expect(describe(ref('scan.sound'), context({ ui: { sound: true } })).checked).toBe(true);
+
     const none = context({ store: { interfaces: [], selectedInterface: null } });
     expect(menuBarSpec(none)[3]!.entries.slice(0, 4)).toEqual([
       { id: 'scan.toggle' },
@@ -119,7 +126,9 @@ group('describe', () => {
       'separator',
       { id: 'scan.depth', arg: 'fast' },
       { id: 'scan.depth', arg: 'balanced' },
-      { id: 'scan.depth', arg: 'thorough' }
+      { id: 'scan.depth', arg: 'thorough' },
+      'separator',
+      { id: 'scan.sound' }
     ]);
   });
 
@@ -349,7 +358,9 @@ group('menu specs', () => {
         '-',
         'Fast',
         'Balanced ✓',
-        'Thorough'
+        'Thorough',
+        '-',
+        'Sound Effects'
       ],
       Host: [
         'Open ⌘O',

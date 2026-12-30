@@ -39,6 +39,7 @@ it('starts from the defaults of spec 3.5', async () => {
     listSort: { column: 'favorite', order: 'normal' },
     columnWidths: null,
     balloons: 'hidden',
+    sound: false,
     active: true,
     shaded: false
   });
@@ -51,6 +52,7 @@ it('restores remembered settings and ignores malformed ones', async () => {
   storage.values.set('lantenna.listSort', JSON.stringify({ column: 'ip', order: 'reversed' }));
   storage.values.set('lantenna.listColumns', JSON.stringify({ name: 240 }));
   storage.values.set('lantenna.balloonHelp', 'shown');
+  storage.values.set('lantenna.sound', 'on');
   let ui = await freshUi();
 
   expect(get(ui)).toMatchObject({
@@ -59,18 +61,21 @@ it('restores remembered settings and ignores malformed ones', async () => {
     infoTab: 'ports',
     listSort: { column: 'ip', order: 'reversed' },
     columnWidths: { name: 240 },
-    balloons: 'shown'
+    balloons: 'shown',
+    sound: true
   });
 
   storage.values.set('lantenna.infoTab', 'banner');
   storage.values.set('lantenna.listSort', JSON.stringify({ column: 'size', order: 'normal' }));
   storage.values.set('lantenna.listColumns', JSON.stringify({ name: -1 }));
+  storage.values.set('lantenna.sound', 'yes please');
   ui = await freshUi();
 
   expect(get(ui)).toMatchObject({
     infoTab: 'general',
     listSort: { column: 'favorite', order: 'normal' },
-    columnWidths: null
+    columnWidths: null,
+    sound: false
   });
 });
 
@@ -88,6 +93,8 @@ it('remembers settings on change only, and never the session state', async () =>
   ui.setColumnWidths({ name: 260, ip: 100 });
   ui.setColumnWidths({ name: 260, ip: 100 });
   ui.setBalloons('shown');
+  ui.setSound(true);
+  ui.setSound(true);
   ui.setScope('new');
   ui.setActive(false);
   ui.setShaded(true);
@@ -99,11 +106,12 @@ it('remembers settings on change only, and never the session state', async () =>
     ['lantenna.infoTab', 'fingerprint'],
     ['lantenna.listSort', { column: 'name', order: 'normal' }],
     ['lantenna.listColumns', { name: 260, ip: 100 }],
-    ['lantenna.balloonHelp', 'shown']
+    ['lantenna.balloonHelp', 'shown'],
+    ['lantenna.sound', 'on']
   ]);
   // The initial value plus one update per real change.
-  expect(updates).toHaveBeenCalledTimes(10);
-  expect(get(ui)).toMatchObject({ scope: 'new', active: false, shaded: true });
+  expect(updates).toHaveBeenCalledTimes(11);
+  expect(get(ui)).toMatchObject({ scope: 'new', active: false, shaded: true, sound: true });
 });
 
 it('stores all column widths at once and rejects unknown columns', async () => {

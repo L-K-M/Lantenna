@@ -31,6 +31,8 @@ page, file server, remote login or screen sharing.
 - Edit > Copy Host List copies the listed hosts as tab-separated text, CSV or
   JSON. File > Save Network Survey (⌘S) writes a printable HTML report to
   your Downloads folder.
+- Scan > Sound Effects plays a short ping when a new host appears during a
+  scan and a chime when the scan finishes (off by default).
 - Help > Show Balloons explains every control.
 - View > as Icons shows the hosts as icons; View > as Map shows a 16 x 16
   grid of the local /24 with one cell per address. View > Hide Host
