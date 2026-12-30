@@ -62,12 +62,14 @@ it('restores remembered settings and ignores malformed ones', async () => {
     balloons: 'shown'
   });
 
+  storage.values.set('lantenna.viewMode', 'table');
   storage.values.set('lantenna.infoTab', 'banner');
   storage.values.set('lantenna.listSort', JSON.stringify({ column: 'size', order: 'normal' }));
   storage.values.set('lantenna.listColumns', JSON.stringify({ name: -1 }));
   ui = await freshUi();
 
   expect(get(ui)).toMatchObject({
+    viewMode: 'list',
     infoTab: 'general',
     listSort: { column: 'favorite', order: 'normal' },
     columnWidths: null

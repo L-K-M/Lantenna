@@ -179,7 +179,49 @@ describe('map', () => {
     expect(cellOf(container, '192.168.1.31').getAttribute('aria-label')).toContain('printer.local');
     expect(cellOf(container, '192.168.1.31').querySelector('.lan-map-icon')).not.toBeNull();
     expect(container.querySelector('.lan-map-grid')?.getAttribute('aria-label')).toBe('Subnet map of 192.168.1.0/24');
+    expect([...container.querySelectorAll('.lan-map-rows span')].map((s) => s.textContent)).toEqual(
+      Array.from({ length: 16 }, (_, row) => `.${row * 16}`)
+    );
+    expect(cellOf(container, '192.168.1.99').getAttribute('aria-label')).toBe('192.168.1.99: no host found');
+    expect(container.querySelector('.lan-map-caption')?.hasAttribute('role')).toBe(false);
     unmount();
+  });
+
+  it('marks filtered-out hosts as taken, without an icon, and names the address', async () => {
+    setStore({ hosts: [host({ ip: '192.168.1.57' })], selectedHostIp: '192.168.1.10' });
+    const { container } = render(HostSubnetMap);
+    const cell = cellOf(container, '192.168.1.57');
+    expect(cell.classList.contains('lan-map-taken')).toBe(true);
+    expect(cell.classList.contains('lan-map-host')).toBe(false);
+    expect(cell.querySelector('.lan-map-icon')).toBeNull();
+    expect(cell.hasAttribute('data-host')).toBe(false);
+    expect(cell.getAttribute('aria-label')).toBe('192.168.1.57: a host that is not shown');
+
+    await fireEvent.pointerOver(cell);
+    await tick();
+    expect(container.querySelector('.lan-map-caption')?.textContent).toBe('192.168.1.57: a host that is not shown');
+    await fireEvent.pointerLeave(container.querySelector('.lan-map-grid')!);
+    await fireEvent.pointerDown(cell, { button: 0 });
+    await tick();
+    expect(fake.setSelectedHost).toHaveBeenCalledWith(null);
+    expect(container.querySelector('.lan-map-caption')?.textContent).toBe('192.168.1.57: a host that is not shown');
+  });
+
+  it('counts hosts outside the shown /24', async () => {
+    setStore({
+      hosts: [
+        host({ ip: '192.168.1.10' }),
+        host({ ip: '10.0.0.1' }),
+        host({ ip: '10.0.0.2' }),
+        host({ ip: '10.0.0.3' })
+      ]
+    });
+    const { container } = render(HostSubnetMap);
+    expect(container.textContent).toContain('3 hosts are outside this block.');
+
+    setStore({ hosts: [host({ ip: '10.0.0.1' })] });
+    await tick();
+    expect(container.textContent).toContain('1 host is outside this block.');
   });
 
   it('explains the containing /24 when the interface subnet is larger', () => {
@@ -234,6 +276,22 @@ describe('selection and pointer', () => {
     expect(container.querySelector('.lan-map-caption')?.textContent).toBe('docker.lan — 192.168.1.91');
   });
 
+  it('names an empty cell on hover or selection', async () => {
+    setStore({ selectedHostIp: '192.168.1.10' });
+    const { container } = render(HostSubnetMap);
+    const empty = cellOf(container, '192.168.1.99');
+
+    await fireEvent.pointerOver(empty);
+    await tick();
+    expect(container.querySelector('.lan-map-caption')?.textContent).toBe('192.168.1.99: no host found');
+    await fireEvent.pointerLeave(container.querySelector('.lan-map-grid')!);
+    await fireEvent.pointerDown(empty, { button: 0 });
+    await tick();
+    expect(fake.setSelectedHost).toHaveBeenCalledWith(null);
+    expect(empty.classList.contains('lan-map-selected')).toBe(true);
+    expect(container.querySelector('.lan-map-caption')?.textContent).toBe('192.168.1.99: no host found');
+  });
+
   it('opens host and empty-cell contextual menus', async () => {
     const { container } = render(HostSubnetMap);
     await fireEvent.contextMenu(cellOf(container, '192.168.1.10'), { clientX: 20, clientY: 30 });
@@ -268,6 +326,8 @@ describe('keyboard', () => {
 
     await fireEvent.keyDown(document.activeElement!, { key: 'Enter' });
     expect(fake.openHost).toHaveBeenCalledWith('192.168.1.91');
+    await fireEvent.keyDown(document.activeElement!, { key: ' ', repeat: true });
+    expect(fake.toggleFavorite).not.toHaveBeenCalled();
     await fireEvent.keyDown(document.activeElement!, { key: ' ' });
     expect(fake.toggleFavorite).toHaveBeenCalledWith('192.168.1.91');
 

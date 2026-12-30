@@ -2,8 +2,10 @@
   View > as Map: a 16 x 16 subnet map, one cell per address of the /24
   around the selected interface. Hosts show their 16 x 16 icon; the
   computer itself is marked; empty cells are addresses where no host was
-  found. Selection, order and contextual menus follow the list and icon
-  views, and the arrow keys move between hosts spatially.
+  found, and hosts that a filter keeps out are marked as taken without
+  their icon. Row labels mark every 16 addresses. Selection, order and
+  contextual menus follow the list and icon views, and the arrow keys move
+  between hosts spatially.
 -->
 <svelte:options runes={true} />
 
@@ -22,6 +24,7 @@
   import { addressAt, hostIndex, subnetBlockFor } from '#lib/util/subnetMap.ts';
 
   const NAV_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End']);
+  const ROW_LABELS = Array.from({ length: 16 }, (_, row) => `.${row * 16}`);
 
   let host: HTMLDivElement;
   let grid: HTMLDivElement | undefined = $state();
@@ -32,6 +35,16 @@
   const block = $derived(subnetBlockFor(iface));
   const rows = $derived(model.rows);
   const byIp = $derived(new Map(rows.map((row) => [row.ip, row] as const)));
+  const knownIps = $derived(new Set(store.hosts.map((h) => h.ip)));
+  const outsideCount = $derived.by(() => {
+    const b = block;
+    if (!b) return 0;
+    let count = 0;
+    for (const host of store.hosts) {
+      if (hostIndex(b, host.ip) === null) count++;
+    }
+    return count;
+  });
   const hostRows = $derived.by(() => {
     const b = block;
     if (!b) return [];
@@ -46,7 +59,8 @@
     if (!b) return [];
     return Array.from({ length: 256 }, (_, index) => {
       const address = addressAt(b, index);
-      return { index, address, row: byIp.get(address) ?? null };
+      const row = byIp.get(address) ?? null;
+      return { index, address, row, hostHidden: row === null && knownIps.has(address) };
     });
   });
   const selectedRow = $derived(
@@ -61,11 +75,17 @@
   });
 
   let hoveredIp = $state<string | null>(null);
-  const hoveredRow = $derived(hoveredIp !== null ? (byIp.get(hoveredIp) ?? null) : null);
+  let activeIp = $state<string | null>(null);
   const caption = $derived.by(() => {
-    const row = hoveredRow ?? selectedRow;
-    if (row) return `${row.listName} — ${row.ip}${row.status ? ` (${row.status})` : ''}`;
     if (!block) return '';
+    const ip = hoveredIp ?? activeIp;
+    if (ip !== null) {
+      const row = byIp.get(ip);
+      if (row) return `${row.listName} — ${row.ip}${row.status ? ` (${row.status})` : ''}`;
+      if (knownIps.has(ip)) return `${ip}: a host that is not shown`;
+      return `${ip}: no host found`;
+    }
+    if (selectedRow) return `${selectedRow.listName} — ${selectedRow.ip}${selectedRow.status ? ` (${selectedRow.status})` : ''}`;
     if (hostRows.length === 0) return model.loading ? model.loadingText : model.emptyText;
     return `${hostRows.length} ${hostRows.length === 1 ? 'host' : 'hosts'} on this map.`;
   });
@@ -76,7 +96,12 @@
   }
 
   function cellOf(target: EventTarget | null): HTMLElement | null {
-    return target instanceof Element ? target.closest<HTMLElement>('.lan-map-cell[data-host]') : null;
+    return target instanceof Element ? target.closest<HTMLElement>('.lan-map-cell') : null;
+  }
+
+  function hostCellOf(target: EventTarget | null): HTMLElement | null {
+    const cell = cellOf(target);
+    return cell?.hasAttribute('data-host') ? cell : null;
   }
 
   function cellElement(ip: string): HTMLElement | null {
@@ -84,9 +109,15 @@
   }
 
   function selectAndFocus(ip: string): void {
+    activeIp = ip;
     if (get(scanStore).selectedHostIp !== ip) scanStore.setSelectedHost(ip);
     cellElement(ip)?.focus({ preventScroll: true });
   }
+
+  $effect(() => {
+    const selected = store.selectedHostIp;
+    if (selected !== null && selected !== activeIp) activeIp = selected;
+  });
 
   /** Nearest host cell in a direction, or Home/End's first/last host. */
   function nextIndex(from: number, key: string): number | null {
@@ -135,7 +166,9 @@
 
   function keyboardMenu(target: EventTarget | null): void {
     keyMenu.keyPressed();
-    const el = cellOf(target) ?? (tabStop !== null ? cellElement(tabStop) : null);
+    const el =
+      hostCellOf(target) ??
+      (target === grid && tabStop !== null ? cellElement(tabStop) : null);
     const ip = el?.dataset.ip ?? null;
     if (el && ip) {
       if (get(scanStore).selectedHostIp !== ip) scanStore.setSelectedHost(ip);
@@ -164,8 +197,8 @@
       return;
     }
 
-    const cell = cellOf(e.target);
-    const ip = cell?.dataset.ip ?? null;
+    const hostCell = hostCellOf(e.target);
+    const ip = hostCell?.dataset.ip ?? null;
     if (e.key === 'Enter') {
       if (!ip || e.repeat) return;
       e.preventDefault();
@@ -174,7 +207,7 @@
     }
 
     if (e.key === ' ') {
-      if (!ip) return;
+      if (!ip || e.repeat) return;
       e.preventDefault();
       scanStore.toggleFavorite(ip);
     }
@@ -186,18 +219,26 @@
     const el = cellOf(e.target);
     const ip = el?.dataset.ip;
     if (!el || !ip) return;
-    if (get(scanStore).selectedHostIp !== ip) scanStore.setSelectedHost(ip);
+    activeIp = ip;
+    if (el.hasAttribute('data-host')) {
+      if (get(scanStore).selectedHostIp !== ip) scanStore.setSelectedHost(ip);
+    } else if (get(scanStore).selectedHostIp !== null) {
+      scanStore.setSelectedHost(null);
+    }
     el.focus({ preventScroll: true });
   }
 
   function onDblclick(e: MouseEvent): void {
-    const ip = cellOf(e.target)?.dataset.ip;
+    const ip = hostCellOf(e.target)?.dataset.ip;
     if (ip && ip === get(scanStore).selectedHostIp) void openHost(ip);
   }
 
   function onFocusin(e: FocusEvent): void {
-    const ip = cellOf(e.target)?.dataset.ip;
-    if (ip && ip !== get(scanStore).selectedHostIp) scanStore.setSelectedHost(ip);
+    const cell = cellOf(e.target);
+    const ip = cell?.dataset.ip;
+    if (!cell || !ip) return;
+    activeIp = ip;
+    if (cell.hasAttribute('data-host') && ip !== get(scanStore).selectedHostIp) scanStore.setSelectedHost(ip);
   }
 
   function onPointerOver(e: PointerEvent): void {
@@ -208,7 +249,7 @@
     e.preventDefault();
     if (keyMenu.takeKeyEvent()) return;
 
-    const el = cellOf(e.target);
+    const el = hostCellOf(e.target);
     const ip = el?.dataset.ip;
     if (el && ip) {
       if (get(scanStore).selectedHostIp !== ip) scanStore.setSelectedHost(ip);
@@ -277,9 +318,19 @@
         <span class="lan-map-title">{block.label}</span>
         {#if block.note}<span class="lan-map-sub">showing this /24 of {block.note}</span>{/if}
         <span class="lan-map-sub">This computer: {block.localIp}</span>
+        {#if outsideCount > 0}
+          <span class="lan-map-outside">
+            {outsideCount} {outsideCount === 1 ? 'host is' : 'hosts are'} outside this block.
+          </span>
+        {/if}
       </div>
 
       <div class="lan-map-frame">
+        <div class="lan-map-rows" aria-hidden="true">
+          {#each ROW_LABELS as label (label)}
+            <span>{label}</span>
+          {/each}
+        </div>
         <div
           class="lan-map-grid"
           role="listbox"
@@ -300,17 +351,26 @@
             <div
               class="lan-map-cell"
               class:lan-map-host={cell.row !== null}
+              class:lan-map-taken={cell.hostHidden}
               class:lan-map-self={block.localIp === cell.address}
-              class:lan-map-selected={cell.row !== null && cell.address === store.selectedHostIp}
+              class:lan-map-selected={cell.row !== null
+                ? cell.address === store.selectedHostIp
+                : cell.address === activeIp}
               class:lan-map-new={cell.row?.isNew === true}
               class:lan-map-dim={cell.row !== null && (cell.row.pending || cell.row.stale || cell.row.hidden)}
-              role={cell.row ? 'option' : undefined}
-              aria-selected={cell.row ? cell.address === store.selectedHostIp : undefined}
-              aria-label={cell.row ? cellLabel(cell.row) : undefined}
-              aria-hidden={cell.row ? undefined : 'true'}
+              role="option"
+              aria-selected={cell.row !== null
+                ? cell.address === store.selectedHostIp
+                : cell.address === activeIp}
+              aria-label={cell.row
+                ? cellLabel(cell.row)
+                : cell.hostHidden
+                  ? `${cell.address}: a host that is not shown`
+                  : `${cell.address}: no host found`}
               tabindex={cell.row && cell.address === tabStop ? 0 : -1}
               data-ip={cell.address}
               data-host={cell.row ? '1' : undefined}
+              data-taken={cell.hostHidden ? '1' : undefined}
             >
               {#if cell.row}
                 <span class="lan-map-icon" style:background-image={cell.row.icon.small}></span>
@@ -323,7 +383,7 @@
         </div>
       </div>
 
-      <div class="lan-map-caption" role="status">{caption}</div>
+      <div class="lan-map-caption">{caption}</div>
     </div>
   {:else}
     <div class="lan-map-none" role="status">
@@ -370,13 +430,30 @@
     color: #555;
   }
 
+  .lan-map-outside {
+    color: #555;
+  }
+
   .lan-map-frame {
+    display: flex;
+    align-items: flex-start;
     width: max-content;
     margin: 0 auto;
     padding: 7px;
     border: 1px solid #000;
     background: #fff;
     box-shadow: inset 1px 1px #fff, 1px 1px 0 #888;
+  }
+
+  .lan-map-rows {
+    display: grid;
+    grid-template-rows: repeat(16, 20px);
+    gap: 2px;
+    padding-right: 4px;
+    color: #555;
+    font: var(--osm-font-caption);
+    line-height: 20px;
+    text-align: right;
   }
 
   .lan-map-grid {
@@ -401,6 +478,15 @@
   }
 
   .lan-map-cell.lan-map-host:hover {
+    border-color: #000;
+  }
+
+  .lan-map-cell.lan-map-taken {
+    border-color: #555;
+    background: #f0f0f0;
+  }
+
+  .lan-map-cell.lan-map-taken:hover {
     border-color: #000;
   }
 
