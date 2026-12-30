@@ -27,7 +27,7 @@ page, file server, remote login or screen sharing.
   (Control-Backspace on Linux) hides or shows it.
 - Click a star to make a host a favorite; the Favorites menu jumps to it.
 - Edit > Copy Host List copies the listed hosts as tab-separated text, CSV or
-  JSON. File > Save Network Survey… (⌘S) writes a printable HTML report to
+  JSON. File > Save Network Survey (⌘S) writes a printable HTML report to
   your Downloads folder.
 - Help > Show Balloons explains every control.
 - View > as Icons shows the hosts as icons; View > Hide Host Information

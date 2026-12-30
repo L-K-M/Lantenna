@@ -221,7 +221,7 @@ function describeIgnoringModal(ref: CommandRef, ctx: CommandContext, place: Comm
     case 'file.close':
       return { title: 'Close Window', enabled: true, key: 'W' };
     case 'file.saveReport':
-      return { title: 'Save Network Survey…', enabled: ctx.model.rows.length > 0, key: 'S' };
+      return { title: 'Save Network Survey', enabled: ctx.model.rows.length > 0, key: 'S' };
 
     case 'edit.undo':
       return { title: 'Undo', enabled: ctx.focus === 'text', key: 'Z' };

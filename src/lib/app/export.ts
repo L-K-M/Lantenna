@@ -1,5 +1,5 @@
 import type { HostRow } from './hostModel';
-import { formatRelativeTime, normalizeSpaces } from '#lib/util/format.ts';
+import { formatRelativeTime, normalizeDisplayText, normalizeSpaces } from '#lib/util/format.ts';
 
 const HOST_LIST_HEADER = ['Name', 'IP Address', 'Status', 'Kind', 'Vendor', 'Ports', 'Last Seen'];
 
@@ -7,6 +7,15 @@ const HOST_LIST_HEADER = ['Name', 'IP Address', 'Status', 'Kind', 'Vendor', 'Por
  * break the table's shape, and device names are untrusted. */
 function oneLine(text: string): string {
   return text.replace(/[\t\r\n]+/g, ' ');
+}
+
+/** A cell a spreadsheet would otherwise evaluate as a formula (a device
+ * can name itself `=HYPERLINK(...)`): an apostrophe makes it text.
+ * "No value" (`--`) is left alone. */
+function spreadsheetText(text: string): string {
+  const value = oneLine(text);
+  if (value === '--') return value;
+  return /^[=+\-@]/.test(value) ? `'${value}` : value;
 }
 
 /** Every open port number, ascending and unique: unlike the list's
@@ -25,7 +34,7 @@ function tsvCells(row: HostRow, now: number): string[] {
     row.vendor,
     fullPorts(row),
     normalizeSpaces(formatRelativeTime(row.host.last_seen, now))
-  ].map(oneLine);
+  ].map(spreadsheetText);
 }
 
 /** Edit > Copy Host List: the listed rows in display order as
@@ -37,7 +46,7 @@ export function hostListTsv(rows: readonly HostRow[], now: number): string {
 }
 
 function csvCell(value: string): string {
-  const text = oneLine(value);
+  const text = spreadsheetText(value);
   return /[",]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
 }
 
@@ -67,13 +76,30 @@ export function hostListCsv(rows: readonly HostRow[]): string {
 /** Edit > Copy Host List as JSON: a readable snapshot with the fields
  * the list shows plus the MAC address and each port's service and
  * banner, so scripts and spreadsheets need not parse the text view. */
+function jsonName(row: HostRow): string | null {
+  const name = row.customName ?? row.host.name ?? '';
+  return name.trim() === '' ? null : name;
+}
+
+function jsonKind(row: HostRow): string | null {
+  const fp = row.host.fingerprint;
+  if (!fp) return null;
+  return normalizeDisplayText(fp.device_type || fp.os_guess || fp.model_guess || '') || null;
+}
+
+function jsonVendor(row: HostRow): string | null {
+  const fp = row.host.fingerprint;
+  const raw = fp?.vendor || fp?.manufacturer || '';
+  return normalizeDisplayText(raw) || null;
+}
+
 export function hostListJson(rows: readonly HostRow[], now: number): string {
   const hosts = rows.map((row) => ({
-    name: row.listName,
+    name: jsonName(row),
     ip: row.ip,
     status: row.status || null,
-    kind: row.kind,
-    vendor: row.vendor,
+    kind: jsonKind(row),
+    vendor: jsonVendor(row),
     mac: row.host.fingerprint?.mac_address ?? null,
     ports: row.host.open_ports.map((port) => ({
       port: port.port,

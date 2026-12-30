@@ -173,7 +173,7 @@ group('describe', () => {
     }
     expect(describe(ref('edit.copyHostListCsv'), ctx).enabled).toBe(true);
     expect(describe(ref('edit.copyHostListJson'), ctx).enabled).toBe(true);
-    expect(describe(ref('file.saveReport'), ctx)).toEqual({ title: 'Save Network Survey…', enabled: true, key: 'S' });
+    expect(describe(ref('file.saveReport'), ctx)).toEqual({ title: 'Save Network Survey', enabled: true, key: 'S' });
     expect(describe(ref('host.open'), ctx).key).toBe('O');
     expect(describe(ref('host.getInfo'), ctx).key).toBe('I');
     expect(describe(ref('host.deepScan'), ctx).key).toBe('D');
@@ -321,7 +321,7 @@ group('menu specs', () => {
     ]);
     expect(Object.fromEntries(menus.map((m) => [m.title, dump(m.entries, ctx)]))).toEqual({
       Lantenna: ['About Lantenna…', '-', 'Check for Updates…'],
-      File: ['Close Window ⌘W', '-', 'Save Network Survey… ⌘S', '-', 'Quit ⌘Q'],
+      File: ['Close Window ⌘W', '-', 'Save Network Survey ⌘S', '-', 'Quit ⌘Q'],
       Edit: [
         '[Undo] ⌘Z',
         '-',
@@ -411,7 +411,7 @@ group('menu specs', () => {
       '-',
       '<quit>'
     ]);
-    expect(dump(menus[1]!.entries, mac)).toEqual(['Close Window ⌘W', '-', 'Save Network Survey… ⌘S']);
+    expect(dump(menus[1]!.entries, mac)).toEqual(['Close Window ⌘W', '-', 'Save Network Survey ⌘S']);
     expect(dump(menus[2]!.entries, mac)).toEqual([
       '<undo>',
       '<redo>',

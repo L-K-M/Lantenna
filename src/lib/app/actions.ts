@@ -189,7 +189,7 @@ function surveyMeta(): SurveyMeta {
   };
 }
 
-/** File > Save Network Survey…: writes a printable HTML report to the
+/** File > Save Network Survey: writes a printable HTML report to the
  * Downloads folder and tells the reader where it went. */
 export async function saveNetworkSurvey(): Promise<void> {
   const rows = exportRows();

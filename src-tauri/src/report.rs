@@ -30,6 +30,16 @@ fn validate_size(html: &str) -> Result<()> {
 }
 
 fn write_report(dir: &Path, html: &str, stamp: &str) -> Result<PathBuf> {
+    write_report_with(dir, html, stamp, |file, bytes| {
+        use std::io::Write;
+        file.write_all(bytes)
+    })
+}
+
+fn write_report_with<F>(dir: &Path, html: &str, stamp: &str, write: F) -> Result<PathBuf>
+where
+    F: Fn(&mut fs::File, &[u8]) -> std::io::Result<()>,
+{
     fs::create_dir_all(dir).with_context(|| format!("Failed to create {}", dir.display()))?;
 
     for suffix in 1.. {
@@ -45,9 +55,15 @@ fn write_report(dir: &Path, html: &str, stamp: &str) -> Result<PathBuf> {
             .open(&path)
         {
             Ok(mut file) => {
-                use std::io::Write;
-                file.write_all(html.as_bytes())
-                    .with_context(|| format!("Failed to write {}", path.display()))?;
+                let result = write(&mut file, html.as_bytes());
+                drop(file);
+                if let Err(error) = result {
+                    // A report that failed half way must not stay in
+                    // Downloads looking like a complete file.
+                    let _ = fs::remove_file(&path);
+                    return Err(error)
+                        .with_context(|| format!("Failed to write {}", path.display()));
+                }
                 return Ok(path);
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -95,6 +111,25 @@ mod tests {
         assert_eq!(fs::read_to_string(&first).unwrap(), html);
         assert_eq!(fs::read_to_string(&second).unwrap(), html);
 
+        fs::remove_dir_all(&dir).expect("temp dir removed");
+    }
+
+    #[test]
+    fn removes_a_partial_report_when_writing_fails() {
+        let dir = temp_dir();
+        let html = "<!doctype html><title>Lantenna</title>";
+        let result = write_report_with(&dir, html, "2026-12-30-0653", |file, bytes| {
+            use std::io::Write;
+            file.write_all(&bytes[..bytes.len() / 2])?;
+            Err(std::io::Error::other("disk full"))
+        });
+
+        assert!(result.is_err());
+        assert_eq!(
+            fs::read_dir(&dir).expect("temp dir exists").count(),
+            0,
+            "no partial report may stay behind"
+        );
         fs::remove_dir_all(&dir).expect("temp dir removed");
     }
 

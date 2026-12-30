@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { host, hostRow } from '#lib/components/hostRow.fixture.ts';
+import { fingerprint, host, hostRow } from '#lib/components/hostRow.fixture.ts';
 import { makePorts } from '../../test/hosts';
 import { escapeHtml, hostListCsv, hostListJson, hostListTsv, networkSurveyHtml } from './export';
 
@@ -10,18 +10,29 @@ const rich = hostRow(
     ip: '192.168.1.50',
     name: 'lab-host.local',
     last_seen: '2026-09-27T13:42:00Z',
-    open_ports: makePorts(21, 22, 23, 80, 443, 445, 631, 9100)
+    open_ports: makePorts(21, 22, 23, 80, 443, 445, 631, 9100),
+    fingerprint: fingerprint({
+      vendor: 'Acme, Inc.',
+      manufacturer: null,
+      device_type: 'Linux server',
+      os_guess: null,
+      model_guess: null,
+      mac_address: '30:05:5C:12:34:56'
+    })
   }),
   { customName: 'A, "quoted" host', status: 'New', kind: 'Linux server', vendor: 'Acme, Inc.' }
 );
 
-const quiet = hostRow(host({ ip: '192.168.1.77', name: null, last_seen: '', open_ports: [] }), {
-  customName: null,
-  listName: 'Unknown',
-  kind: '--',
-  vendor: '--',
-  status: ''
-});
+const quiet = hostRow(
+  host({ ip: '192.168.1.77', name: null, last_seen: '', open_ports: [], fingerprint: null }),
+  {
+    customName: null,
+    listName: 'Unknown',
+    kind: '--',
+    vendor: '--',
+    status: ''
+  }
+);
 
 describe('hostListTsv', () => {
   it('writes every open port, not the list cell’s six-plus-N summary', () => {
@@ -35,6 +46,16 @@ describe('hostListTsv', () => {
   it('flattens tabs and line breaks from device text', () => {
     const messy = hostRow(host({ ip: '192.168.1.2', name: 'line\nbreak\tname' }));
     expect(hostListTsv([messy], NOW).split('\n')[1]).toContain('line break name');
+  });
+
+  it('prefixes a cell that starts like a spreadsheet formula', () => {
+    for (const name of ['=SUM(A1)', '+1+1', '-1+1', '@SUM(A1)']) {
+      const row = hostRow(host({ ip: '192.168.1.5', name }), { listName: name });
+      const tsv = hostListTsv([row], NOW).split('\n')[1];
+      expect(tsv.split('\t')[0], name).toBe(`'${name}`);
+      const csv = hostListCsv([row]).split('\r\n')[1];
+      expect(csv.split(',')[0], name).toBe(`'${name}`);
+    }
   });
 });
 
@@ -51,6 +72,14 @@ describe('hostListCsv', () => {
   it('keeps each host on one line even with line breaks in a name', () => {
     const messy = hostRow(host({ ip: '192.168.1.2', name: 'two\nlines' }));
     expect(hostListCsv([messy]).split('\r\n')).toHaveLength(2);
+  });
+
+  it('prefixes a cell that starts like a spreadsheet formula, keeping --', () => {
+    for (const name of ['=SUM(A1)', '+1+1', '-1+1', '@SUM(A1)']) {
+      const row = hostRow(host({ ip: '192.168.1.5', name }), { listName: name });
+      expect(hostListCsv([row]).split('\r\n')[1].split(',')[0], name).toBe(`'${name}`);
+    }
+    expect(hostListCsv([quiet]).split('\r\n')[1]).toBe('Unknown,192.168.1.77,,--,--,,');
   });
 });
 
@@ -70,7 +99,32 @@ describe('hostListJson', () => {
     });
     expect(parsed.hosts[0].ports).toHaveLength(8);
     expect(parsed.hosts[0].ports[0]).toEqual({ port: 21, service: null, banner: null });
-    expect(parsed.hosts[1]).toMatchObject({ name: 'Unknown', status: null, lastSeen: null, ports: [] });
+    expect(parsed.hosts[1]).toMatchObject({
+      name: null,
+      kind: null,
+      vendor: null,
+      status: null,
+      lastSeen: null,
+      ports: []
+    });
+  });
+
+  it('keeps a device that is really called Unknown as a string', () => {
+    const literal = hostRow(
+      host({
+        ip: '192.168.1.99',
+        name: 'Unknown',
+        fingerprint: fingerprint({
+          vendor: 'Unknown',
+          manufacturer: null,
+          device_type: 'Unknown',
+          os_guess: null,
+          model_guess: null
+        })
+      })
+    );
+    const parsed = JSON.parse(hostListJson([literal], NOW));
+    expect(parsed.hosts[0]).toMatchObject({ name: 'Unknown', kind: 'Unknown', vendor: 'Unknown' });
   });
 });
 
