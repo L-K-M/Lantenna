@@ -1013,8 +1013,7 @@ fn decide_on_link_batch(
     };
 
     for ip in base.gone {
-        let never_asked =
-            table_lines.is_some_and(|lines| !lines.contains(&ip) && !complete_before.contains(&ip));
+        let never_asked = table_lines.is_some_and(|lines| !lines.contains(&ip));
         if !never_asked {
             decision.gone.push(ip);
             continue;
@@ -3699,6 +3698,23 @@ mod tests {
         assert_eq!(decision.tcp_fallback, vec![ip]);
         assert!(decision.retry.is_empty());
         assert!(decision.gone.is_empty());
+    }
+
+    #[test]
+    fn complete_before_but_no_line_afterwards_is_asked_again() {
+        let ip = Ipv4Addr::new(10, 77, 1, 23);
+        let complete_before = [ip].into_iter().collect::<HashSet<_>>();
+        let empty = HashSet::new();
+        let lines = HashSet::new();
+        let entry = PendingAddress { ip, attempts: 1 };
+
+        let decision =
+            decide_on_link_batch(&[entry], &complete_before, &empty, &empty, Some(&lines));
+
+        assert_eq!(decision.retry, vec![entry]);
+        assert!(decision.gone.is_empty());
+        assert!(decision.unproven.is_empty());
+        assert!(decision.tcp_fallback.is_empty());
     }
 
     #[test]
