@@ -768,11 +768,13 @@ where
         resolve_hostname_with_timeout(parsed_ip, HOSTNAME_LOOKUP_TIMEOUT).await
     };
     let name_source = name.as_ref().map(|_| "reverse-dns".to_string());
+    let dns_name = name.clone();
 
     Ok(Host {
         ip,
         name,
         name_source,
+        dns_name,
         reachable,
         open_ports,
         last_seen: Utc::now().to_rfc3339(),
@@ -782,10 +784,12 @@ where
 
 fn discovered_host(ip: Ipv4Addr, name: Option<String>, open_ports: Vec<PortInfo>) -> Host {
     let name_source = name.as_ref().map(|_| "reverse-dns".to_string());
+    let dns_name = name.clone();
     Host {
         ip: ip.to_string(),
         name,
         name_source,
+        dns_name,
         reachable: true,
         open_ports,
         last_seen: Utc::now().to_rfc3339(),
@@ -1238,6 +1242,10 @@ async fn apply_announcements(
             None
         };
 
+    if host.dns_name.is_none() && matches!(host.name_source.as_deref(), Some("reverse-dns") | None)
+    {
+        host.dns_name = host.name.clone();
+    }
     let existing = host.name.clone().map(|name| {
         (
             name,
@@ -1384,6 +1392,16 @@ pub async fn enrich_host_with_cache(host: Host, storage: Arc<Storage>) -> Host {
     host
 }
 
+/// Fingerbank accepts a host name, so send only a network name (reverse DNS
+/// or NetBIOS), never a display name announced by a device or scraped from a
+/// web page.
+fn fingerbank_hostname(host: &Host) -> Option<&str> {
+    match host.name_source.as_deref() {
+        Some("reverse-dns") | Some("netbios") | None => host.name.as_deref(),
+        _ => None,
+    }
+}
+
 /// Builds a host's fingerprint from what the latest scan saw. Everything is
 /// recomputed each time so types, OS guesses and notes follow the current
 /// ports; only network lookups (OUI vendor, Fingerbank) come from caches.
@@ -1500,7 +1518,7 @@ async fn build_fingerprint(
 
         let fingerbank = match cached {
             Some(result) => Some(result),
-            None => match lookup_fingerbank(mac, host.name.as_deref()).await {
+            None => match lookup_fingerbank(mac, fingerbank_hostname(host)).await {
                 FingerbankLookup::Found(result) => {
                     fingerbank_to_cache = Some((mac.to_string(), result.clone()));
                     Some(result)
@@ -1601,6 +1619,9 @@ async fn build_fingerprint(
     let (heuristic_type, heuristic_os, heuristic_model, heuristic_notes, heuristic_boost) =
         infer_device_profile(host, vendor.as_deref(), manufacturer.as_deref());
 
+    let announced_kind = announced_model
+        .as_deref()
+        .and_then(announce::apple_model_kind);
     let mdns_specific_type = mdns_type.as_deref().filter(|value| {
         matches!(
             *value,
@@ -1614,11 +1635,13 @@ async fn build_fingerprint(
         )
     });
     if device_type.is_none() {
-        device_type = if mdns_specific_type.is_some() {
-            mdns_type.clone()
+        if let Some(kind) = announced_kind {
+            device_type = Some(kind.to_string());
+        } else if mdns_specific_type.is_some() {
+            device_type = mdns_type.clone();
         } else {
-            heuristic_type.clone().or_else(|| mdns_type.clone())
-        };
+            device_type = heuristic_type.clone().or_else(|| mdns_type.clone());
+        }
     } else if matches!(device_type.as_deref(), Some("Apple device")) {
         if let Some(specific) = mdns_specific_type {
             device_type = Some(specific.to_string());
@@ -1673,7 +1696,6 @@ async fn build_fingerprint(
                 "upnp" => "UPnP name",
                 "netbios" => "NetBIOS name",
                 "http-title" => "web page title",
-                "tls-certificate" => "certificate name",
                 _ => "reverse DNS name",
             };
             notes.push(format!("{}: {}", label, name));
@@ -1747,6 +1769,9 @@ fn infer_device_from_mdns(
     let mut model_guess = None;
     let mut notes = Vec::new();
     let announced_model = announce::mdns_model(services);
+    let airplay_model_kind = announced_model
+        .as_deref()
+        .and_then(announce::apple_model_kind);
     let has = |service_type: &str| {
         services
             .iter()
@@ -1762,14 +1787,36 @@ fn infer_device_from_mdns(
     let has_cast = has("_googlecast._tcp");
     let has_spotify = has("_spotify-connect._tcp");
     let has_apple_media = has("_daap._tcp") || has("_dacp._tcp");
-    if has_airplay || has_cast || has_spotify || has_apple_media {
+    let airplay_only_media = has_airplay
+        && !matches!(
+            airplay_model_kind,
+            Some("Apple device") | Some("Mobile device")
+        );
+    if airplay_only_media || has_cast || has_spotify || has_apple_media {
         set_if_none(&mut device_type, "Media device");
     }
     if has_airplay {
-        if announced_model.is_none() {
-            set_if_none(&mut model_guess, "Apple AirPlay device");
+        match airplay_model_kind {
+            Some("Apple device") => {
+                set_if_none(&mut device_type, "Apple device");
+                set_if_none(&mut os_guess, "Apple OS family");
+                notes.push("AirPlay receiver on an Apple computer".to_string());
+            }
+            Some("Mobile device") => {
+                set_if_none(&mut device_type, "Mobile device");
+                set_if_none(&mut os_guess, "Apple iOS/iPadOS family");
+                notes.push("AirPlay receiver on an Apple mobile device".to_string());
+            }
+            Some("Media device") => {
+                notes.push("AirPlay service detected via mDNS".to_string());
+            }
+            _ => {
+                if announced_model.is_none() {
+                    set_if_none(&mut model_guess, "Apple AirPlay device");
+                }
+                notes.push("AirPlay service detected via mDNS".to_string());
+            }
         }
-        notes.push("AirPlay service detected via mDNS".to_string());
     }
     if has_cast {
         if announced_model.is_none() {
@@ -2753,6 +2800,7 @@ fn parse_ipv4_or_zero(value: &str) -> Ipv4Addr {
 
 const MDNS_MULTICAST_ADDR: &str = "224.0.0.251";
 const MDNS_PORT: u16 = 5353;
+const MDNS_WAIT: Duration = Duration::from_millis(900);
 
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
@@ -2969,14 +3017,30 @@ async fn sweep_mdns_services() -> HashMap<Ipv4Addr, Vec<DiscoveredService>> {
     if socket.send_to(&dns_packet, multicast_addr).await.is_err() {
         return services_by_host;
     }
+    let started = tokio::time::Instant::now();
+    let deadline = started + MDNS_WAIT;
+    let second_send = started + MDNS_WAIT / 2;
+    let mut second_sent = false;
     let mut buf = vec![0u8; 4096];
-    let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
     loop {
-        let recv_timeout = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let now = tokio::time::Instant::now();
+        let recv_timeout = deadline.saturating_duration_since(now);
         if recv_timeout.is_zero() {
             break;
         }
-        match timeout(recv_timeout, socket.recv_from(&mut buf)).await {
+        if !second_sent && now >= second_send {
+            let _ = socket.send_to(&dns_packet, multicast_addr).await;
+            second_sent = true;
+        }
+        let wait_until = if second_sent {
+            deadline
+        } else {
+            deadline.min(second_send)
+        };
+        let wait = wait_until
+            .saturating_duration_since(tokio::time::Instant::now())
+            .max(Duration::from_millis(1));
+        match timeout(wait, socket.recv_from(&mut buf)).await {
             Ok(Ok((n, src))) => {
                 let IpAddr::V4(src_ip) = src.ip() else {
                     continue;
@@ -2986,7 +3050,8 @@ async fn sweep_mdns_services() -> HashMap<Ipv4Addr, Vec<DiscoveredService>> {
                     announce::merge_services(services, parsed);
                 }
             }
-            _ => break,
+            Ok(Err(_)) => break,
+            Err(_) => {}
         }
     }
     services_by_host
@@ -3087,85 +3152,6 @@ pub(crate) fn parse_dns_name(data: &[u8], start: usize) -> Option<(String, usize
     }
 }
 
-#[allow(dead_code)]
-pub async fn discover_ssdp_devices() -> Vec<DiscoveredService> {
-    let socket = match UdpSocket::bind("0.0.0.0:0").await {
-        Ok(s) => s,
-        Err(_) => return Vec::new(),
-    };
-    let m_search = concat!(
-        "M-SEARCH * HTTP/1.1\r\n",
-        "HOST: 239.255.255.250:1900\r\n",
-        "MAN: \"ssdp:discover\"\r\n",
-        "MX: 2\r\n",
-        "ST: ssdp:all\r\n",
-        "\r\n"
-    );
-    let multicast_addr: SocketAddr = "239.255.255.250:1900".parse().unwrap();
-    if socket
-        .send_to(m_search.as_bytes(), multicast_addr)
-        .await
-        .is_err()
-    {
-        return Vec::new();
-    }
-    let mut devices = Vec::new();
-    let mut buf = vec![0u8; 8192];
-    let deadline = tokio::time::Instant::now() + Duration::from_millis(2000);
-    loop {
-        let recv_timeout = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if recv_timeout.is_zero() {
-            break;
-        }
-        match timeout(recv_timeout, socket.recv_from(&mut buf)).await {
-            Ok(Ok((n, _src))) => {
-                if let Some(device) = parse_ssdp_response(&buf[..n]) {
-                    devices.push(device);
-                }
-            }
-            _ => break,
-        }
-    }
-    devices
-}
-
-#[allow(dead_code)]
-fn parse_ssdp_response(data: &[u8]) -> Option<DiscoveredService> {
-    let text = std::str::from_utf8(data).ok()?;
-    let mut properties = HashMap::new();
-    let mut service_type = None;
-    for line in text.lines() {
-        if let Some((key, value)) = line.split_once(':') {
-            let key = key.trim().to_lowercase();
-            let value = value.trim().to_string();
-            match key.as_str() {
-                "st" | "nt" => {
-                    service_type = Some(value.clone());
-                    properties.insert("search_target".to_string(), value);
-                }
-                "server" => {
-                    properties.insert("server".to_string(), value);
-                }
-                "location" => {
-                    properties.insert("location".to_string(), value);
-                }
-                "usn" => {
-                    properties.insert("usn".to_string(), value);
-                }
-                _ => {
-                    properties.insert(key, value);
-                }
-            }
-        }
-    }
-    service_type.map(|st| DiscoveredService {
-        service_type: st,
-        service_name: properties.get("server").cloned(),
-        port: Some(1900),
-        properties,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3184,10 +3170,12 @@ mod tests {
     fn host(ip: &str, name: Option<&str>, ports: &[u16]) -> Host {
         let name = name.map(|value| value.to_string());
         let name_source = name.as_ref().map(|_| "reverse-dns".to_string());
+        let dns_name = name.clone();
         Host {
             ip: ip.to_string(),
             name,
             name_source,
+            dns_name,
             reachable: true,
             open_ports: ports
                 .iter()
@@ -3805,7 +3793,97 @@ mod tests {
 
         assert_eq!(named.name.as_deref(), Some("Cellar NAS"));
         assert_eq!(named.name_source.as_deref(), Some("mdns"));
+        assert_eq!(named.dns_name.as_deref(), Some("old-dns-name"));
         assert!(upnp.is_none());
+    }
+
+    #[test]
+    fn fingerbank_gets_only_reverse_dns_or_netbios_names() {
+        let named = |name_source: Option<&str>| {
+            let mut host = host("192.168.1.10", Some("some-name"), &[]);
+            host.name_source = name_source.map(|value| value.to_string());
+            host
+        };
+
+        assert_eq!(
+            fingerbank_hostname(&named(Some("reverse-dns"))),
+            Some("some-name")
+        );
+        assert_eq!(
+            fingerbank_hostname(&named(Some("netbios"))),
+            Some("some-name")
+        );
+        assert_eq!(fingerbank_hostname(&named(Some("mdns"))), None);
+        assert_eq!(fingerbank_hostname(&named(Some("upnp"))), None);
+        assert_eq!(fingerbank_hostname(&named(Some("http-title"))), None);
+        assert_eq!(fingerbank_hostname(&named(None)), Some("some-name"));
+    }
+
+    #[test]
+    fn airplay_receiver_on_a_mac_stays_a_computer() {
+        let services = |model: Option<&str>| {
+            let mut airplay = DiscoveredService {
+                service_type: "_airplay._tcp".to_string(),
+                service_name: Some("Studio Mac".to_string()),
+                port: Some(7000),
+                properties: HashMap::new(),
+            };
+            if let Some(model) = model {
+                airplay
+                    .properties
+                    .insert("model".to_string(), model.to_string());
+            }
+            vec![airplay]
+        };
+
+        let (mac_type, mac_os, mac_model, _) =
+            infer_device_from_mdns(&services(Some("MacBookPro18,3")));
+        assert_eq!(mac_type.as_deref(), Some("Apple device"));
+        assert_eq!(mac_os.as_deref(), Some("Apple OS family"));
+        assert_eq!(mac_model.as_deref(), Some("MacBook Pro"));
+
+        let (iphone_type, iphone_os, _, _) = infer_device_from_mdns(&services(Some("iPhone15,2")));
+        assert_eq!(iphone_type.as_deref(), Some("Mobile device"));
+        assert_eq!(iphone_os.as_deref(), Some("Apple iOS/iPadOS family"));
+
+        let (tv_type, _, tv_model, _) = infer_device_from_mdns(&services(Some("AppleTV14,1")));
+        assert_eq!(tv_type.as_deref(), Some("Media device"));
+        assert_eq!(tv_model.as_deref(), Some("Apple TV"));
+
+        let (bare_type, _, bare_model, _) = infer_device_from_mdns(&services(None));
+        assert_eq!(bare_type.as_deref(), Some("Media device"));
+        assert_eq!(bare_model.as_deref(), Some("Apple AirPlay device"));
+    }
+
+    #[tokio::test]
+    async fn airplay_model_overrides_ports_that_look_like_a_nas() {
+        let services = vec![
+            DiscoveredService {
+                service_type: "_airplay._tcp".to_string(),
+                service_name: Some("Studio Mac".to_string()),
+                port: Some(7000),
+                properties: HashMap::from([("model".to_string(), "Mac16,10".to_string())]),
+            },
+            DiscoveredService {
+                service_type: "_smb._tcp".to_string(),
+                service_name: Some("Studio Mac".to_string()),
+                port: Some(445),
+                properties: HashMap::new(),
+            },
+        ];
+        let studio_mac = host(
+            "127.0.0.1",
+            Some("Studio Mac"),
+            &[22, 445, 5000, 5900, 7000],
+        );
+        let storage = Arc::new(Storage::in_memory());
+        let pending = Arc::new(Mutex::new(HashMap::new()));
+
+        let (fingerprint, _) =
+            build_fingerprint(&studio_mac, None, &services, None, &storage, pending).await;
+
+        assert_eq!(fingerprint.device_type.as_deref(), Some("Apple device"));
+        assert_eq!(fingerprint.model_guess.as_deref(), Some("Mac (Mac16,10)"));
     }
 
     #[test]

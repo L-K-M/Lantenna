@@ -59,18 +59,22 @@ describe('values', () => {
     expect(value('MAC Address')).toBe('30:05:5C:12:34:56');
     expect(value('Vendor')).toBe('Brother Industries, Ltd.');
     expect(value('Detected Name')).toBe('BRN30055C123456.local');
-    expect(value('Name Source')).toBe('Unknown');
+    expect(value('DNS Name')).toBe('None');
     expect(value('Reachable')).toBe('Yes');
     expect(value('Last Seen')).toBe(formatLongDate('2026-09-27T13:42:00Z'));
   });
 
-  it('says where a detected name came from when the backend knows', () => {
+  it('shows the DNS name kept when an announced name won', () => {
     render(InfoGeneral, {
-      props: { row: hostRow(host({ name: 'Office Laser Printer', name_source: 'mdns' })) }
+      props: {
+        row: hostRow(
+          host({ name: 'Office Laser Printer', name_source: 'mdns', dns_name: 'printer.home.arpa' })
+        )
+      }
     });
 
     expect(value('Detected Name')).toBe('Office Laser Printer');
-    expect(value('Name Source')).toBe('mDNS');
+    expect(value('DNS Name')).toBe('printer.home.arpa');
   });
 
   it('shows a hostile detected name as text, never as markup', () => {
@@ -79,7 +83,6 @@ describe('values', () => {
     });
 
     expect(value('Detected Name')).toBe('<img src=x onerror=alert(1)>');
-    expect(value('Name Source')).toBe('mDNS');
     expect(container.querySelector('img')).toBeNull();
   });
 
@@ -93,7 +96,7 @@ describe('values', () => {
     expect(value('MAC Address')).toBe('Unknown');
     expect(value('Vendor')).toBe('Unknown');
     expect(value('Detected Name')).toBe('None');
-    expect(value('Name Source')).toBe('None');
+    expect(value('DNS Name')).toBe('None');
     expect(value('Reachable')).toBe('No');
     expect(value('Last Seen')).toBe('--');
   });

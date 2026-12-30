@@ -57,9 +57,9 @@ Automatically extracts version and OS information from service banners:
 Banners are stored in `PortInfo.banner` field and used for OS fingerprinting.
 
 #### mDNS/Bonjour Service Discovery
-Sends one DNS-SD multicast query (transaction id 0, PTR questions, RFC 6762
-section 18.1) to `224.0.0.251:5353` and groups each reply by the address that
-sent it. The parser skips the repeated question section, reads PTR, SRV, TXT
+Sends a DNS-SD multicast query twice (transaction id 0, PTR questions, RFC
+6762 section 18.1) to `224.0.0.251:5353` and groups each reply by the address
+that sent it. The parser skips the repeated question section, reads PTR, SRV, TXT
 and A records from the answer and additional sections, and bounds record
 counts, names and TXT values. Services discovered include:
 - `_airplay._tcp` / `_raop._tcp` - AirPlay devices (Apple TV, speakers)
@@ -78,23 +78,26 @@ names for printers and Cast devices. Services are stored in
 `DeviceFingerprint.discovered_services` and used to infer device type.
 
 #### SSDP/UPnP Discovery
-One M-SEARCH to `239.255.255.250:1900`. Responses are grouped by source address
-and the `LOCATION` is fetched only when it is plain HTTP on the responder's own
-IPv4 address (no redirects, 64 KiB and 900 ms limits). The XML gives
+Two M-SEARCH requests to `239.255.255.250:1900` over about 1.3 s. Responses are
+grouped by source address and the `LOCATION` is fetched only when it is plain
+HTTP on the responder's own IPv4 address (no redirects, 64 KiB and 900 ms
+limits). The XML gives
 `friendlyName`, `manufacturer` and `modelName`, which supply a name, model and
 kind hint for routers, speakers, NAS boxes and TVs.
 
 #### NetBIOS and HTTP titles
 - For hosts with SMB/RPC ports and no better announced name, a NetBIOS node
-  status query (UDP 137, 250 ms) yields the Windows/Samba workstation name.
+  status query (UDP 137, two attempts over 600 ms) yields the Windows/Samba
+  workstation name.
 - Hosts still without a name and with a plain HTTP port open get one bounded
   GET (32 KiB, 1 s); its `<title>` is used if it is not a generic placeholder.
 
 #### Detected name precedence
 Names that devices announce beat names returned by DNS. The first available
-source wins, `Host.name_source` records which one, and the General tab shows it
-as Name Source. A name the user typed in the Name field always wins over all
-of them:
+source wins and `Host.name_source` records which one (the Fingerprint notes
+show it). When an announced name wins, the reverse DNS name is kept in
+`Host.dns_name` and shown as DNS Name in the General tab. A name the user typed
+in the Name field always wins over all of them:
 
 1. mDNS instance name or Google Cast `fn` (`mdns`)
 2. UPnP `friendlyName` (`upnp`)
