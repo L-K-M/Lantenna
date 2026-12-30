@@ -33,4 +33,8 @@ export class TauriService {
   static async wakeHost(mac: string): Promise<void> {
     await invoke('wake_host', { mac });
   }
+
+  static async saveNetworkReport(html: string): Promise<string> {
+    return await invoke('save_network_report', { html });
+  }
 }

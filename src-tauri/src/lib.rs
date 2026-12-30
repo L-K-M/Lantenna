@@ -1,6 +1,7 @@
 mod commands;
 mod default_route;
 mod models;
+mod report;
 mod scanner;
 mod storage;
 mod system_colors;
@@ -59,6 +60,7 @@ pub fn run() {
             updates::check_self_update,
             updates::open_release_url,
             commands::wake_host,
+            commands::save_network_report,
             window_activity::is_window_active,
         ])
         .run(tauri::generate_context!())

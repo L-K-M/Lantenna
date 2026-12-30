@@ -20,11 +20,12 @@ import { get, writable, type Readable } from 'svelte/store';
 import { TauriService } from '#lib/tauri.ts';
 import type { Host } from '#lib/types.ts';
 import { errorMessage } from '#lib/util/errors.ts';
-import { formatClock, formatRelativeTime } from '#lib/util/format.ts';
+import { formatClock } from '#lib/util/format.ts';
 import { hostMatchesQuery } from '#lib/util/hostSearch.ts';
 import { primaryPortTarget } from '#lib/util/portTargets.ts';
-import { scanStore } from '#lib/util/scanStore.ts';
+import { findInterfaceByKey, scanStore } from '#lib/util/scanStore.ts';
 import { explainError } from './errorText';
+import { hostListCsv, hostListJson, hostListTsv, networkSurveyHtml, type SurveyMeta } from './export';
 import { clearHostNote, noteAlert, setHostNote, stopAlert } from './feedback';
 import { hostModel, type HostRow } from './hostModel';
 import { customNameFor, knownName } from './hostNames';
@@ -40,9 +41,6 @@ const NO_TARGET_EXPLANATION =
   'Lantenna opens web pages (HTTP and HTTPS), file servers (SMB), remote logins (SSH) and screen sharing (VNC). To see this host’s open ports, choose Show Host Information from the View menu.';
 
 const WAKE_ADVICE = 'Check that this computer is connected to the network, then try again.';
-
-/** Edit > Copy Host List's header line (3.1, 1.19). */
-const HOST_LIST_HEADER = ['Name', 'IP Address', 'Status', 'Kind', 'Vendor', 'Ports', 'Last Seen'];
 
 function findHost(ip: string): Host | null {
   return get(scanStore).hosts.find((host) => host.ip === ip) ?? null;
@@ -149,34 +147,67 @@ export async function copyValue(what: 'ip' | 'name' | 'detectedName' | 'mac', ip
   await copyText(value);
 }
 
-/** Tabs and line breaks inside a value would break the TSV's shape. */
-function cellText(text: string): string {
-  return text.replace(/[\t\r\n]+/g, ' ');
-}
-
-function hostListLine(row: HostRow, now: number): string {
-  return [
-    row.listName,
-    row.ip,
-    row.status,
-    row.kind,
-    row.vendor,
-    row.portsText,
-    formatRelativeTime(row.host.last_seen, now)
-  ]
-    .map(cellText)
-    .join('\t');
+function exportRows(): readonly HostRow[] {
+  return get(hostModel).rows;
 }
 
 /** Edit > Copy Host List: the listed rows in display order as
- * tab-separated text, the cells as the list shows them. */
+ * tab-separated text, with every open port. */
 export async function copyHostList(): Promise<void> {
-  const rows = get(hostModel).rows;
+  const rows = exportRows();
   if (rows.length === 0) return;
 
-  const now = Date.now();
-  const lines = [HOST_LIST_HEADER.join('\t'), ...rows.map((row) => hostListLine(row, now))];
-  await copyText(lines.join('\n'));
+  await copyText(hostListTsv(rows, Date.now()));
+}
+
+/** Edit > Copy Host List as CSV. */
+export async function copyHostListCsv(): Promise<void> {
+  const rows = exportRows();
+  if (rows.length === 0) return;
+
+  await copyText(hostListCsv(rows));
+}
+
+/** Edit > Copy Host List as JSON. */
+export async function copyHostListJson(): Promise<void> {
+  const rows = exportRows();
+  if (rows.length === 0) return;
+
+  await copyText(hostListJson(rows, Date.now()));
+}
+
+function surveyMeta(): SurveyMeta {
+  const store = get(scanStore);
+  const interfaces = Array.isArray(store.interfaces) ? store.interfaces : [];
+  const iface = findInterfaceByKey(interfaces, store.selectedInterface ?? null);
+  return {
+    generatedAt: new Date().toISOString(),
+    interfaceName: iface?.name ?? null,
+    subnet: iface?.subnet ?? null,
+    lastScanAt: store.lastScanAt ?? null,
+    cancelled: Boolean(store.lastScanCancelled)
+  };
+}
+
+/** File > Save Network Survey: writes a printable HTML report to the
+ * Downloads folder and tells the reader where it went. */
+export async function saveNetworkSurvey(): Promise<void> {
+  const rows = exportRows();
+  if (rows.length === 0) return;
+
+  try {
+    const path = await TauriService.saveNetworkReport(networkSurveyHtml(rows, surveyMeta()));
+    void noteAlert({
+      message: 'Network survey saved.',
+      explanation: `Saved to ${path}.\nOpen the file in a web browser to print it.`
+    });
+  } catch (error) {
+    console.warn('Lantenna couldn’t save the network survey:', error);
+    void stopAlert(
+      'Lantenna couldn’t save the network survey.',
+      explainError(errorMessage(error, 'Failed to save the survey'))
+    );
+  }
 }
 
 async function copyText(value: string): Promise<void> {

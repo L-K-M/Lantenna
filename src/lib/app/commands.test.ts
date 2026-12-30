@@ -145,6 +145,9 @@ group('describe', () => {
     expect(describe(ref('host.toggleHidden'), ctx).title).toBe('Hide Host');
     expect(describe(ref('fav.toggle'), ctx).title).toBe('Add to Favorites');
     expect(describe(ref('edit.copyHostList'), ctx).enabled).toBe(false);
+    expect(describe(ref('edit.copyHostListCsv'), ctx).enabled).toBe(false);
+    expect(describe(ref('edit.copyHostListJson'), ctx).enabled).toBe(false);
+    expect(describe(ref('file.saveReport'), ctx).enabled).toBe(false);
   });
 
   it('enables the host commands for a selected host', () => {
@@ -155,6 +158,8 @@ group('describe', () => {
       'edit.copyDetectedName',
       'edit.copyMac',
       'edit.copyHostList',
+      'edit.copyHostListCsv',
+      'edit.copyHostListJson',
       'host.open',
       'host.getInfo',
       'host.rename',
@@ -166,6 +171,9 @@ group('describe', () => {
     ] as const) {
       expect(describe(ref(id), ctx).enabled, id).toBe(true);
     }
+    expect(describe(ref('edit.copyHostListCsv'), ctx).enabled).toBe(true);
+    expect(describe(ref('edit.copyHostListJson'), ctx).enabled).toBe(true);
+    expect(describe(ref('file.saveReport'), ctx)).toEqual({ title: 'Save Network Survey', enabled: true, key: 'S' });
     expect(describe(ref('host.open'), ctx).key).toBe('O');
     expect(describe(ref('host.getInfo'), ctx).key).toBe('I');
     expect(describe(ref('host.deepScan'), ctx).key).toBe('D');
@@ -313,7 +321,7 @@ group('menu specs', () => {
     ]);
     expect(Object.fromEntries(menus.map((m) => [m.title, dump(m.entries, ctx)]))).toEqual({
       Lantenna: ['About Lantenna…', '-', 'Check for Updates…'],
-      File: ['Close Window ⌘W', '-', 'Quit ⌘Q'],
+      File: ['Close Window ⌘W', '-', 'Save Network Survey ⌘S', '-', 'Quit ⌘Q'],
       Edit: [
         '[Undo] ⌘Z',
         '-',
@@ -327,6 +335,8 @@ group('menu specs', () => {
         'Copy Detected Name',
         'Copy MAC Address',
         'Copy Host List',
+        'Copy Host List as CSV',
+        'Copy Host List as JSON',
         '-',
         'Find ⌘F'
       ],
@@ -401,7 +411,7 @@ group('menu specs', () => {
       '-',
       '<quit>'
     ]);
-    expect(dump(menus[1]!.entries, mac)).toEqual(['Close Window ⌘W']);
+    expect(dump(menus[1]!.entries, mac)).toEqual(['Close Window ⌘W', '-', 'Save Network Survey ⌘S']);
     expect(dump(menus[2]!.entries, mac)).toEqual([
       '<undo>',
       '<redo>',
@@ -416,6 +426,8 @@ group('menu specs', () => {
       'Copy Detected Name',
       'Copy MAC Address',
       'Copy Host List',
+      'Copy Host List as CSV',
+      'Copy Host List as JSON',
       '-',
       'Find ⌘F'
     ]);

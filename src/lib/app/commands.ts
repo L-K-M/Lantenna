@@ -40,7 +40,10 @@ import { windowManager } from '#lib/windowManager.ts';
 import {
   beginRename,
   copyHostList,
+  copyHostListCsv,
+  copyHostListJson,
   copyValue,
+  saveNetworkSurvey,
   deepScan,
   openHost,
   openUrl,
@@ -65,6 +68,7 @@ export type CommandId =
   | 'app.checkUpdates'
   | 'app.quit'
   | 'file.close'
+  | 'file.saveReport'
   | 'edit.undo'
   | 'edit.cut'
   | 'edit.copy'
@@ -75,6 +79,8 @@ export type CommandId =
   | 'edit.copyDetectedName'
   | 'edit.copyMac'
   | 'edit.copyHostList'
+  | 'edit.copyHostListCsv'
+  | 'edit.copyHostListJson'
   | 'edit.find'
   | 'scan.toggle'
   | 'scan.interface'
@@ -214,6 +220,8 @@ function describeIgnoringModal(ref: CommandRef, ctx: CommandContext, place: Comm
       return { title: 'Quit', enabled: true, key: 'Q' };
     case 'file.close':
       return { title: 'Close Window', enabled: true, key: 'W' };
+    case 'file.saveReport':
+      return { title: 'Save Network Survey', enabled: ctx.model.rows.length > 0, key: 'S' };
 
     case 'edit.undo':
       return { title: 'Undo', enabled: ctx.focus === 'text', key: 'Z' };
@@ -240,6 +248,10 @@ function describeIgnoringModal(ref: CommandRef, ctx: CommandContext, place: Comm
       return { title: 'Copy MAC Address', enabled: Boolean(row?.host.fingerprint?.mac_address) };
     case 'edit.copyHostList':
       return { title: 'Copy Host List', enabled: ctx.model.rows.length > 0 };
+    case 'edit.copyHostListCsv':
+      return { title: 'Copy Host List as CSV', enabled: ctx.model.rows.length > 0 };
+    case 'edit.copyHostListJson':
+      return { title: 'Copy Host List as JSON', enabled: ctx.model.rows.length > 0 };
     case 'edit.find':
       return { title: 'Find', enabled: true, key: 'F' };
 
@@ -358,6 +370,9 @@ export function run(ref: CommandRef): void {
     case 'file.close':
       closeWindow();
       return;
+    case 'file.saveReport':
+      void saveNetworkSurvey();
+      return;
 
     case 'edit.undo':
       document.execCommand('undo');
@@ -390,6 +405,12 @@ export function run(ref: CommandRef): void {
       return;
     case 'edit.copyHostList':
       void copyHostList();
+      return;
+    case 'edit.copyHostListCsv':
+      void copyHostListCsv();
+      return;
+    case 'edit.copyHostListJson':
+      void copyHostListJson();
       return;
     case 'edit.find':
       focusFind();
@@ -706,7 +727,9 @@ const COPY_ENTRIES: readonly SpecEntry[] = [
   cmd('edit.copyName'),
   cmd('edit.copyDetectedName'),
   cmd('edit.copyMac'),
-  cmd('edit.copyHostList')
+  cmd('edit.copyHostList'),
+  cmd('edit.copyHostListCsv'),
+  cmd('edit.copyHostListJson')
 ];
 
 const MAC_APP_MENU: MenuSpec = {
@@ -734,9 +757,17 @@ const LINUX_APP_MENU: MenuSpec = {
   entries: [cmd('app.about'), SEP, cmd('app.checkUpdates')]
 };
 
-const MAC_FILE_MENU: MenuSpec = { id: 'file', title: 'File', entries: [cmd('file.close')] };
+const MAC_FILE_MENU: MenuSpec = {
+  id: 'file',
+  title: 'File',
+  entries: [cmd('file.close'), SEP, cmd('file.saveReport')]
+};
 
-const LINUX_FILE_MENU: MenuSpec = { id: 'file', title: 'File', entries: [cmd('file.close'), SEP, cmd('app.quit')] };
+const LINUX_FILE_MENU: MenuSpec = {
+  id: 'file',
+  title: 'File',
+  entries: [cmd('file.close'), SEP, cmd('file.saveReport'), SEP, cmd('app.quit')]
+};
 
 /** The predefined items keep WKWebView's native text editing (4.2). */
 const MAC_EDIT_MENU: MenuSpec = {

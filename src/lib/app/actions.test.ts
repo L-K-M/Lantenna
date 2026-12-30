@@ -28,11 +28,13 @@ vi.mock('./errorText', () => ({ explainError: (raw: string) => `explained(${raw}
 
 // The store's actions are spies over a plain writable, so each test sets
 // exactly the hosts, names, query and hidden state it needs.
-vi.mock('#lib/util/scanStore.ts', async () => {
+vi.mock('#lib/util/scanStore.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('#lib/util/scanStore.ts')>();
   const { writable } = await import('svelte/store');
   const state = writable({} as ScanStoreState);
   const patch = (p: Partial<ScanStoreState>) => state.update((s) => ({ ...s, ...p }));
   return {
+    ...actual,
     scanStore: {
       subscribe: state.subscribe,
       set: state.set,
@@ -274,16 +276,26 @@ describe('copying', () => {
     expect((warn.mock.calls[0]![1] as Error).cause).toBe(refusal);
   });
 
-  it('copies the listed rows as tab-separated text', async () => {
-    const write = clipboardSpy();
+  function exportRows() {
     const now = new Date().toISOString();
-    const tabbed: Host = host({ ip: '192.168.1.40', name: 'studio\tmac', last_seen: now });
-    (hostModel as Writable<Partial<HostModel>>).set({
-      rows: [
-        hostRow(tabbed, { status: 'New', kind: 'Apple host', vendor: 'Apple', portsText: '22, 88' }),
-        hostRow(host({ last_seen: now }), { customName: 'Office Printer', kind: 'Printer', portsText: '80, 631' })
+    const tabbed: Host = host({
+      ip: '192.168.1.40',
+      name: 'studio\tmac',
+      last_seen: now,
+      open_ports: [
+        { port: 22, state: 'open', service: 'ssh', banner: null },
+        { port: 88, state: 'open', service: 'kerberos', banner: null }
       ]
     });
+    return [
+      hostRow(tabbed, { status: 'New', kind: 'Apple host', vendor: 'Apple' }),
+      hostRow(host({ last_seen: now }), { customName: 'Office Printer', kind: 'Printer' })
+    ];
+  }
+
+  it('copies the listed rows as tab-separated text', async () => {
+    const write = clipboardSpy();
+    (hostModel as Writable<Partial<HostModel>>).set({ rows: exportRows() });
 
     await actions.copyHostList();
 
@@ -296,11 +308,81 @@ describe('copying', () => {
     );
   });
 
+  it('copies the list as CSV and JSON too', async () => {
+    const write = clipboardSpy();
+    const rows = exportRows();
+    (hostModel as Writable<Partial<HostModel>>).set({ rows });
+
+    await actions.copyHostListCsv();
+    expect(write).toHaveBeenLastCalledWith(
+      [
+        'Name,IP Address,Status,Kind,Vendor,Ports,Last Seen',
+        'studio mac,192.168.1.40,New,Apple host,Apple,"22, 88",' + rows[0].host.last_seen,
+        'Office Printer,192.168.1.31,,Printer,Brother Industries,"80, 631",' + rows[1].host.last_seen
+      ].join('\r\n')
+    );
+
+    await actions.copyHostListJson();
+    const parsed = JSON.parse(write.mock.calls.at(-1)![0] as string);
+    expect(parsed.hosts).toHaveLength(2);
+    expect(parsed.hosts[0]).toMatchObject({
+      name: 'studio\tmac',
+      ip: '192.168.1.40',
+      ports: [
+        { port: 22, service: 'ssh', banner: null },
+        { port: 88, service: 'kerberos', banner: null }
+      ]
+    });
+  });
+
   it('copies no host list without rows', async () => {
     const write = clipboardSpy();
     (hostModel as Writable<Partial<HostModel>>).set({ rows: [] });
     await actions.copyHostList();
+    await actions.copyHostListCsv();
+    await actions.copyHostListJson();
     expect(write).not.toHaveBeenCalled();
+  });
+
+  it('saves the printable network survey and reports its path', async () => {
+    (hostModel as Writable<Partial<HostModel>>).set({ rows: exportRows() });
+    const en0 = { name: 'en0', ip: '192.168.1.23', cidr: 24, subnet: '192.168.1.0/24', host_count: 254, is_default_route: true };
+    setStore({ interfaces: [en0], selectedInterface: 'en0|192.168.1.23' });
+    native.invoke.mockResolvedValueOnce('/Users/example/Downloads/Lantenna Network Survey.html');
+
+    await actions.saveNetworkSurvey();
+
+    const [command, args] = native.invoke.mock.calls.at(-1)!;
+    expect(command).toBe('save_network_report');
+    const html = (args as { html: string }).html;
+    expect(html).toContain('<!doctype html>');
+    expect(html).toContain('en0 (192.168.1.0/24)');
+    expect(html).toContain('studio mac');
+    expect(feedback.noteAlert).toHaveBeenCalledWith({
+      message: 'Network survey saved.',
+      explanation:
+        'Saved to /Users/example/Downloads/Lantenna Network Survey.html.\nOpen the file in a web browser to print it.'
+    });
+  });
+
+  it('reports a failed save in a stop alert', async () => {
+    (hostModel as Writable<Partial<HostModel>>).set({ rows: exportRows() });
+    native.invoke.mockRejectedValueOnce('Permission denied');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await actions.saveNetworkSurvey();
+
+    expect(feedback.stopAlert).toHaveBeenCalledWith(
+      'Lantenna couldn’t save the network survey.',
+      'explained(Permission denied)'
+    );
+    expect(warn).toHaveBeenCalled();
+  });
+
+  it('saves no survey without rows', async () => {
+    (hostModel as Writable<Partial<HostModel>>).set({ rows: [] });
+    await actions.saveNetworkSurvey();
+    expect(native.invoke).not.toHaveBeenCalledWith('save_network_report', expect.anything());
   });
 });
 

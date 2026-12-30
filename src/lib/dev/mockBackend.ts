@@ -86,7 +86,7 @@ export const SCENARIOS = [
 export type ScenarioName = (typeof SCENARIOS)[number];
 
 /** Actions the mock can be told to fail (`&fail=open,wake`). */
-export const FAILURES = ['open', 'wake', 'deep', 'cancel', 'update'] as const;
+export const FAILURES = ['open', 'wake', 'deep', 'cancel', 'update', 'save'] as const;
 export type Failure = (typeof FAILURES)[number];
 
 /** Which step fails in the error scenario (`&error=`). */
@@ -421,6 +421,7 @@ export class MockBackend {
   private readonly allowed: Set<string>;
   private readonly recorded: RecordedCall[] = [];
   readonly opened: string[] = [];
+  readonly reports: string[] = [];
 
   // Window: logical size and position, as tao keeps them.
   private size: Size;
@@ -600,6 +601,14 @@ export class MockBackend {
         await this.sleep(250);
         if (fail.has('wake')) throw 'Failed to enable UDP broadcast';
         return null;
+      }
+
+      case 'save_network_report': {
+        const html = String(args.html);
+        if (!html.startsWith('<!doctype html>')) throw 'The report was not HTML';
+        if (fail.has('save')) throw 'Permission denied';
+        this.reports.push(html);
+        return '/Users/example/Downloads/Lantenna Network Survey.html';
       }
 
       case 'check_self_update':
@@ -1422,6 +1431,8 @@ export interface MockHandle {
   emit(event: string, payload: unknown): void;
   /** URLs open_external_url and open_release_url were asked to open. */
   readonly opened: readonly string[];
+  /** HTML of reports save_network_report received. */
+  readonly reports: readonly string[];
   /** The scan store and its progress, once the mock has loaded them
    * (null before). */
   state(): { store: unknown; progress: unknown } | null;
@@ -1521,6 +1532,7 @@ export function installMockBackend(scenario: Scenario): MockHandle {
     resume: () => backend.resume(),
     emit: (event, payload) => void emit(event, wire(payload)),
     opened: backend.opened,
+    reports: backend.reports,
     state: () => (stores ? { store: get(stores.store), progress: get(stores.progress) } : null)
   };
   window.__lantennaMock = handle;

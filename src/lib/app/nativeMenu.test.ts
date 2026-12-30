@@ -251,7 +251,7 @@ it('builds the Mac OS 8 menu bar of 4.2 and sets it as the app menu', async () =
       '-',
       '<Quit Lantenna>'
     ],
-    File: ['Close Window CmdOrCtrl+W'],
+    File: ['Close Window CmdOrCtrl+W', '-', 'Save Network Survey CmdOrCtrl+S'],
     Edit: [
       '<Undo>',
       '<Redo>',
@@ -266,6 +266,8 @@ it('builds the Mac OS 8 menu bar of 4.2 and sets it as the app menu', async () =
       'Copy Detected Name',
       'Copy MAC Address',
       'Copy Host List',
+      'Copy Host List as CSV',
+      'Copy Host List as JSON',
       '-',
       'Find CmdOrCtrl+F'
     ],

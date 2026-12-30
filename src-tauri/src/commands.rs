@@ -279,6 +279,14 @@ pub async fn scan_host_ports(
     Ok(host)
 }
 
+#[tauri::command]
+pub async fn save_network_report(html: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::report::save_report(&html))
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())
+}
+
 const EXTERNAL_URL_SCHEMES: [&str; 8] = [
     "http", "https", "smb", "ssh", "ftp", "vnc", "telnet", "rtsp",
 ];
