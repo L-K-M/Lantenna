@@ -120,7 +120,8 @@ vi.mock('#lib/app/hostModel.ts', async () => {
     selected: null,
     loading: false,
     loadingText: 'Scanning…',
-    emptyText: 'No hosts yet. Click Scan to search your network.'
+    emptyText: 'No hosts yet. Click Scan to search your network.',
+    welcome: false
   });
   fake.model = model;
   return { hostModel: model };

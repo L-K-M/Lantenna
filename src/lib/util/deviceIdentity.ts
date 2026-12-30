@@ -199,8 +199,8 @@ export function sanitizeHostSnapshot(value: unknown, fallbackIp = ''): Host | nu
   return {
     ip,
     name: value.name,
-    name_source: nullableString(value.name_source),
-    dns_name: nullableString(value.dns_name),
+    ...(value.name_source === undefined ? {} : { name_source: nullableString(value.name_source) }),
+    ...(value.dns_name === undefined ? {} : { dns_name: nullableString(value.dns_name) }),
     reachable: value.reachable,
     open_ports: ports,
     last_seen: value.last_seen,
