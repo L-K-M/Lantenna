@@ -318,3 +318,37 @@ it('saves its state under the unchanged keys and formats', async () => {
   expect(localStorage.getItem('lantenna.selectedInterface')).toBeNull();
   scanStore.destroy();
 });
+
+it('keeps the deep scan port totals when the result arrives', async () => {
+  const scanned: Host = { ...host('192.168.1.31'), open_ports: [{ port: 22, state: 'open', service: 'ssh', banner: null }] };
+  let finish!: (h: Host) => void;
+  answers = {
+    get_network_interfaces: [EN0],
+    get_scan_results: null,
+    scan_host_ports: () => new Promise<Host>((resolve) => (finish = resolve))
+  };
+  const { scanStore, scanProgress } = await freshStore();
+  await scanStore.init();
+
+  const running = scanStore.refreshHostPorts('192.168.1.31');
+  emit('host-scan-progress', {
+    phase: 'ports',
+    scanned: 100,
+    total: 2048,
+    found: 2,
+    running: true,
+    current_ip: '192.168.1.31'
+  });
+  finish(scanned);
+  await running;
+
+  expect(get(scanProgress).hostScanProgress).toMatchObject({
+    phase: 'ports',
+    scanned: 100,
+    total: 2048,
+    found: 1,
+    running: false,
+    current_ip: '192.168.1.31'
+  });
+  scanStore.destroy();
+});

@@ -888,7 +888,7 @@ function createScanStore() {
           const finished =
             found === null
               ? { ...value.hostScanProgress, running: false }
-              : { ...value.hostScanProgress, scanned: 1, total: 1, found, running: false };
+              : { ...value.hostScanProgress, running: false, found };
           return { ...value, hostScanProgress: finished };
         });
       };
