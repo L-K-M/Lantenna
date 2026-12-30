@@ -65,7 +65,8 @@ const MODEL: HostModel = {
   selected: null,
   loading: false,
   loadingText: '',
-  emptyText: ''
+  emptyText: '',
+  welcome: false
 };
 
 function progress(phase: ScanProgress['phase'], scanned: number, total: number, found = 0): ScanProgress {

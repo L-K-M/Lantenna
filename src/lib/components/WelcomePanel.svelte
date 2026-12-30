@@ -1,8 +1,8 @@
 <!--
   First-launch welcome panel (spec UX-1): shown in place of the list's
   empty placeholder when there is no scan yet. A calm System 7 note
-  over the list: what Lantenna does, which interface it will search and
-  the Scan button, so the first action is obvious.
+  over the list: what Lantenna does and the Scan Network button, so the
+  first action is obvious.
 -->
 <svelte:options runes={true} />
 
@@ -10,9 +10,6 @@
   import { scanBalloon } from '#lib/app/balloonTexts.ts';
   import { run } from '#lib/app/commands.ts';
   import { balloon, osmButton } from '#lib/osm/actions.ts';
-  import { findInterfaceByKey, scanStore } from '#lib/util/scanStore.ts';
-
-  const iface = $derived(findInterfaceByKey($scanStore.interfaces, $scanStore.selectedInterface));
 </script>
 
 <section class="lan-welcome" aria-label="Welcome to Lantenna">
@@ -24,14 +21,10 @@
     <p class="lan-welcome-copy">
       Lantenna finds the computers, printers and other devices on your network.
     </p>
-    <p class="lan-welcome-copy lan-welcome-interface">
-      {#if iface}This will search {iface.name} ({iface.subnet}).{:else}Choose an interface above, then click Scan.{/if}
-    </p>
     <div class="lan-welcome-actions">
       <button
         type="button"
         class="osm-button osm-default lan-welcome-scan"
-        data-width="96"
         use:osmButton={() => run({ id: 'scan.toggle' })}
         use:balloon={scanBalloon('idle')}>Scan Network</button
       >
@@ -93,10 +86,6 @@
   .lan-welcome-copy {
     margin: 0 0 4px;
     font: var(--osm-font-small);
-  }
-
-  .lan-welcome-interface {
-    color: #333;
   }
 
   .lan-welcome-actions {

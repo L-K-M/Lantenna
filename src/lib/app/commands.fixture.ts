@@ -136,7 +136,8 @@ export const EMPTY_MODEL: HostModel = {
   selected: null,
   loading: false,
   loadingText: '',
-  emptyText: ''
+  emptyText: '',
+  welcome: false
 };
 
 export interface ContextParts {
