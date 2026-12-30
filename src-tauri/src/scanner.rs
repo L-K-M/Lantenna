@@ -24,7 +24,7 @@ use std::time::Instant;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::process::Command as TokioCommand;
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::{oneshot, Mutex, Semaphore};
 use tokio::time::{sleep, timeout, Duration};
 
 /// Ports probed on every target address to find live hosts. A host is live
@@ -995,9 +995,58 @@ async fn resolve_hostname_with_timeout(ip: Ipv4Addr, max_wait: Duration) -> Opti
 struct PendingVendorLookups {
     vendors: HashMap<String, String>,
     misses: HashSet<String>,
+    /// OUIs another host is already asking about in this scan, with the
+    /// hosts waiting for that answer.
+    in_flight: HashMap<String, Vec<oneshot::Sender<VendorLookup>>>,
 }
 
 type SharedVendorCache = Arc<Mutex<PendingVendorLookups>>;
+
+enum VendorClaim {
+    Done(VendorLookup),
+    Wait(oneshot::Receiver<VendorLookup>),
+    Claimed,
+}
+
+/// Returns the remembered answer for `oui`, joins an in-flight lookup, or
+/// claims it so exactly one request leaves the machine per OUI per scan.
+async fn claim_vendor_lookup(pending: &SharedVendorCache, oui: &str) -> VendorClaim {
+    let mut cache = pending.lock().await;
+    if let Some(vendor) = cache.vendors.get(oui) {
+        return VendorClaim::Done(VendorLookup::Found(vendor.clone()));
+    }
+    if cache.misses.contains(oui) {
+        return VendorClaim::Done(VendorLookup::NoMatch);
+    }
+    if let Some(waiters) = cache.in_flight.get_mut(oui) {
+        let (sender, receiver) = oneshot::channel();
+        waiters.push(sender);
+        return VendorClaim::Wait(receiver);
+    }
+    cache.in_flight.insert(oui.to_string(), Vec::new());
+    VendorClaim::Claimed
+}
+
+async fn finish_vendor_lookup(pending: &SharedVendorCache, oui: &str, result: VendorLookup) {
+    let waiters = {
+        let mut cache = pending.lock().await;
+        let waiters = cache.in_flight.remove(oui).unwrap_or_default();
+        match &result {
+            VendorLookup::Found(vendor) => {
+                cache.vendors.insert(oui.to_string(), vendor.clone());
+            }
+            VendorLookup::NoMatch => {
+                cache.misses.insert(oui.to_string());
+            }
+            VendorLookup::Unavailable => {}
+        }
+        waiters
+    };
+
+    for sender in waiters {
+        let _ = sender.send(result.clone());
+    }
+}
 
 fn enrichment_concurrency() -> usize {
     available_workers().clamp(2, 12)
@@ -1180,20 +1229,22 @@ async fn build_fingerprint(
             };
 
             if !recently_unknown {
-                match lookup_vendor_via_maclookup(oui_value).await {
-                    VendorLookup::Found(lookup_vendor) => {
-                        let mut cache = pending_vendor_cache.lock().await;
-                        cache
-                            .vendors
-                            .insert(oui_value.clone(), lookup_vendor.clone());
-                        vendor = Some(lookup_vendor);
-                        sources.push("maclookup-app".to_string());
+                let lookup = match claim_vendor_lookup(&pending_vendor_cache, oui_value).await {
+                    VendorClaim::Done(result) => result,
+                    VendorClaim::Wait(receiver) => {
+                        receiver.await.unwrap_or(VendorLookup::Unavailable)
                     }
-                    VendorLookup::NoMatch => {
-                        let mut cache = pending_vendor_cache.lock().await;
-                        cache.misses.insert(oui_value.clone());
+                    VendorClaim::Claimed => {
+                        let result = lookup_vendor_via_maclookup(oui_value).await;
+                        finish_vendor_lookup(&pending_vendor_cache, oui_value, result.clone())
+                            .await;
+                        result
                     }
-                    VendorLookup::Unavailable => {}
+                };
+
+                if let VendorLookup::Found(lookup_vendor) = lookup {
+                    vendor = Some(lookup_vendor);
+                    sources.push("maclookup-app".to_string());
                 }
             }
         }
@@ -1660,6 +1711,7 @@ fn maclookup_url(oui: &str) -> String {
     format!("https://api.maclookup.app/v2/macs/{}", oui)
 }
 
+#[derive(Clone)]
 enum VendorLookup {
     Found(String),
     /// The service answered definitively that the OUI has no vendor.
@@ -3322,6 +3374,49 @@ mod tests {
         let url = maclookup_url("3C:A6:2F");
 
         assert_eq!(url, "https://api.maclookup.app/v2/macs/3C:A6:2F");
+    }
+
+    #[tokio::test]
+    async fn one_oui_is_claimed_once_within_a_scan() {
+        let pending: SharedVendorCache = Arc::new(Mutex::new(PendingVendorLookups::default()));
+        let oui = "3C:A6:2F";
+
+        assert!(matches!(
+            claim_vendor_lookup(&pending, oui).await,
+            VendorClaim::Claimed
+        ));
+        let receiver = match claim_vendor_lookup(&pending, oui).await {
+            VendorClaim::Wait(receiver) => receiver,
+            _ => panic!("a second host joins the in-flight lookup"),
+        };
+        finish_vendor_lookup(&pending, oui, VendorLookup::Found("Acme".to_string())).await;
+        assert!(matches!(
+            receiver.await.expect("answer"),
+            VendorLookup::Found(ref vendor) if vendor == "Acme"
+        ));
+        assert!(matches!(
+            claim_vendor_lookup(&pending, oui).await,
+            VendorClaim::Done(VendorLookup::Found(ref vendor)) if vendor == "Acme"
+        ));
+
+        let pending: SharedVendorCache = Arc::new(Mutex::new(PendingVendorLookups::default()));
+        assert!(matches!(
+            claim_vendor_lookup(&pending, oui).await,
+            VendorClaim::Claimed
+        ));
+        let receiver = match claim_vendor_lookup(&pending, oui).await {
+            VendorClaim::Wait(receiver) => receiver,
+            _ => panic!("a second host joins the in-flight lookup"),
+        };
+        finish_vendor_lookup(&pending, oui, VendorLookup::NoMatch).await;
+        assert!(matches!(
+            receiver.await.expect("answer"),
+            VendorLookup::NoMatch
+        ));
+        assert!(matches!(
+            claim_vendor_lookup(&pending, oui).await,
+            VendorClaim::Done(VendorLookup::NoMatch)
+        ));
     }
 
     #[test]
