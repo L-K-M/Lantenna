@@ -109,7 +109,7 @@ async fn scan_and_enrich(
     .await?;
 
     scan_result.hosts =
-        scanner::enrich_hosts_with_cache_options(scan_result.hosts, storage, online_lookups).await;
+        scanner::enrich_hosts_with_cache(scan_result.hosts, storage, online_lookups).await;
     Ok(scan_result)
 }
 
@@ -264,8 +264,7 @@ pub async fn scan_host_ports(
         }
     };
 
-    let host =
-        scanner::enrich_host_with_cache_options(host, state.storage.clone(), online_lookups).await;
+    let host = scanner::enrich_host_with_cache(host, state.storage.clone(), online_lookups).await;
 
     let _ = app.emit_to(
         "main",

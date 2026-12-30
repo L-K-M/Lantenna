@@ -117,11 +117,11 @@ group('describe', () => {
     expect(menuBarSpec(reading)[3]!.entries).toEqual([
       { id: 'scan.toggle' },
       'separator',
-      { id: 'scan.lookUpMakers' },
-      'separator',
       { id: 'scan.depth', arg: 'fast' },
       { id: 'scan.depth', arg: 'balanced' },
-      { id: 'scan.depth', arg: 'thorough' }
+      { id: 'scan.depth', arg: 'thorough' },
+      'separator',
+      { id: 'scan.lookUpMakers' }
     ]);
   });
 
@@ -338,11 +338,11 @@ group('menu specs', () => {
         'en0 (192.168.1.0/24) ✓',
         'en7 (10.0.0.0/16)',
         '-',
-        'Look Up Makers Online ✓',
-        '-',
         'Fast',
         'Balanced ✓',
-        'Thorough'
+        'Thorough',
+        '-',
+        'Look Up Makers Online ✓'
       ],
       Host: [
         'Open ⌘O',
@@ -526,4 +526,21 @@ group('osmiumMenuEntries', () => {
     const [dimmed] = osmiumMenuEntries([{ id: 'help.balloons' }], context({ modal: true }), 'menubar');
     expect(dimmed).toEqual({ title: 'Show Balloons' });
   });
+});
+
+it('reads the two privacy check states from the context', () => {
+  const ctx = context({ lookUpMakersOnline: false, checkUpdatesAutomatically: false });
+  expect(describe(ref('scan.lookUpMakers'), ctx)).toMatchObject({
+    title: 'Look Up Makers Online',
+    enabled: true,
+    checked: false
+  });
+  expect(describe(ref('app.checkUpdatesAutomatically'), ctx)).toMatchObject({
+    title: 'Check for Updates Automatically',
+    enabled: true,
+    checked: false
+  });
+  const on = context();
+  expect(describe(ref('scan.lookUpMakers'), on).checked).toBe(true);
+  expect(describe(ref('app.checkUpdatesAutomatically'), on).checked).toBe(true);
 });

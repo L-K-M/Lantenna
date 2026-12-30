@@ -49,6 +49,10 @@ switched off in the menus.
   User-Agent and your IP address as any web request does. Switching it off
   stops the start-up check; Check for Updates… still checks on demand.
 
+Also, for every device found, Lantenna asks the configured name server for
+the name of that address; if that server is outside the local network (a
+public resolver, say), it sees those questions.
+
 ## Platform support
 
 The release workflow builds Lantenna for:

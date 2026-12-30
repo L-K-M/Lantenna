@@ -49,7 +49,6 @@ import {
   wakeHost,
   wakingIp
 } from './actions';
-import { CHECK_UPDATES_AUTOMATICALLY_BALLOON, LOOK_UP_MAKERS_BALLOON } from './balloonTexts';
 import { DEPTHS, SCOPES } from './choices';
 import { noteAlert, stopAlert } from './feedback';
 import { keyboardFocus, type FocusKind } from './focus';
@@ -118,13 +117,14 @@ export interface CommandInfo {
   readonly title: string;
   readonly enabled: boolean;
   readonly checked?: boolean;
-  readonly balloon?: string;
   /** A one-character key equivalent (Osmium menu keys are one character). */
   readonly key?: string;
 }
 
 export interface CommandContext {
   store: ScanStoreState;
+  lookUpMakersOnline: boolean;
+  checkUpdatesAutomatically: boolean;
   progress: ScanProgressState;
   ui: UiState;
   model: HostModel;
@@ -158,8 +158,21 @@ export const commandContext: Readable<CommandContext> = derived(
     lookUpMakersOnline,
     checkUpdatesAutomatically
   ],
-  ([$store, $progress, $ui, $model, $focus, $modal, $wakingIp, $textSelected]) => ({
+  ([
+    $store,
+    $progress,
+    $ui,
+    $model,
+    $focus,
+    $modal,
+    $wakingIp,
+    $textSelected,
+    $lookUpMakersOnline,
+    $checkUpdatesAutomatically
+  ]) => ({
     store: $store,
+    lookUpMakersOnline: $lookUpMakersOnline,
+    checkUpdatesAutomatically: $checkUpdatesAutomatically,
     progress: $progress,
     ui: $ui,
     model: $model,
@@ -235,8 +248,7 @@ function describeIgnoringModal(ref: CommandRef, ctx: CommandContext, place: Comm
       return {
         title: 'Check for Updates Automatically',
         enabled: true,
-        checked: get(checkUpdatesAutomatically),
-        balloon: CHECK_UPDATES_AUTOMATICALLY_BALLOON
+        checked: ctx.checkUpdatesAutomatically
       };
     case 'app.quit':
       return { title: 'Quit', enabled: true, key: 'Q' };
@@ -300,8 +312,7 @@ function describeIgnoringModal(ref: CommandRef, ctx: CommandContext, place: Comm
       return {
         title: 'Look Up Makers Online',
         enabled: true,
-        checked: get(lookUpMakersOnline),
-        balloon: LOOK_UP_MAKERS_BALLOON
+        checked: ctx.lookUpMakersOnline
       };
 
     case 'host.open':
@@ -390,7 +401,7 @@ export function run(ref: CommandRef): void {
       void checkForUpdatesNow();
       return;
     case 'app.checkUpdatesAutomatically':
-      setCheckUpdatesAutomatically(!get(checkUpdatesAutomatically));
+      setCheckUpdatesAutomatically(!ctx.checkUpdatesAutomatically);
       return;
     case 'app.quit':
     case 'file.close':
@@ -444,7 +455,7 @@ export function run(ref: CommandRef): void {
       scanStore.setScanApproach(ref.arg as ScanApproach);
       return;
     case 'scan.lookUpMakers':
-      setLookUpMakersOnline(!get(lookUpMakersOnline));
+      setLookUpMakersOnline(!ctx.lookUpMakersOnline);
       return;
 
     case 'host.open':
@@ -693,9 +704,9 @@ function scanMenu(ctx: CommandContext): MenuSpec {
       cmd('scan.toggle'),
       SEP,
       ...(interfaces.length > 0 ? [...interfaces, SEP] : []),
-      cmd('scan.lookUpMakers'),
+      ...DEPTHS.map(([depth]) => cmd('scan.depth', depth)),
       SEP,
-      ...DEPTHS.map(([depth]) => cmd('scan.depth', depth))
+      cmd('scan.lookUpMakers')
     ]
   };
 }

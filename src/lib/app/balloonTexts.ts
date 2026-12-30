@@ -80,7 +80,11 @@ export function columnBalloon(column: ColumnId): string {
   }
 
   const [title, words] = SORT_WORDS[column];
-  return `${title} column\n\nClick here to sort the list by ${words}. To reverse the order, click the sort order button above the scroll bar.`;
+  const online =
+    column === 'vendor'
+      ? ' Makers that are not in the built-in list are looked up at maclookup.app, which gets the first half of the hardware address. Scan > Look Up Makers Online turns this off.'
+      : '';
+  return `${title} column\n\nClick here to sort the list by ${words}. To reverse the order, click the sort order button above the scroll bar.${online}`;
 }
 
 export const SORT_ORDER_BALLOON = 'Sort order button\n\nReverses the order of the list.';
@@ -133,8 +137,3 @@ export function openBalloon(dimmedFor: 'noTarget' | null): string {
   );
 }
 
-export const LOOK_UP_MAKERS_BALLOON =
-  'Look Up Makers Online\n\nWhen checked and a maker is not already known, Lantenna sends the first half of each hardware address to maclookup.app. Randomised (private) addresses are never sent. If FINGERBANK_API_KEY is set, it also sends the full hardware address and hostname to Fingerbank. When unchecked, neither service is contacted; the built-in list and cached answers still show makers.';
-
-export const CHECK_UPDATES_AUTOMATICALLY_BALLOON =
-  'Check for Updates Automatically\n\nWhen checked, Lantenna asks github.com once a day whether a newer version exists, sending this version and your IP address. When unchecked, no request is made at start-up; Check for Updates… still asks immediately.';

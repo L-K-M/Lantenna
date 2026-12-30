@@ -1007,15 +1007,7 @@ async fn snapshot_pending_vendors(
         .collect()
 }
 
-/// Keeps the two-argument signature for callers outside the app (the
-/// scanner test program); the app passes the user's choice through
-/// `enrich_hosts_with_cache_options`.
-#[allow(dead_code)]
-pub async fn enrich_hosts_with_cache(hosts: Vec<Host>, storage: Arc<Storage>) -> Vec<Host> {
-    enrich_hosts_with_cache_options(hosts, storage, true).await
-}
-
-pub async fn enrich_hosts_with_cache_options(
+pub async fn enrich_hosts_with_cache(
     hosts: Vec<Host>,
     storage: Arc<Storage>,
     online_lookups: bool,
@@ -1083,12 +1075,7 @@ pub async fn enrich_hosts_with_cache_options(
     enriched_hosts
 }
 
-#[allow(dead_code)]
-pub async fn enrich_host_with_cache(host: Host, storage: Arc<Storage>) -> Host {
-    enrich_host_with_cache_options(host, storage, true).await
-}
-
-pub async fn enrich_host_with_cache_options(
+pub async fn enrich_host_with_cache(
     mut host: Host,
     storage: Arc<Storage>,
     online_lookups: bool,
@@ -3233,6 +3220,7 @@ mod tests {
         let first = enrich_host_with_cache(
             host("127.0.0.1", Some("office-box"), &[22]),
             storage.clone(),
+            true,
         )
         .await;
         let first_type = first
@@ -3243,6 +3231,7 @@ mod tests {
         let second = enrich_host_with_cache(
             host("127.0.0.1", Some("office-box"), &[22, 631, 9100]),
             storage,
+            true,
         )
         .await;
         let fingerprint = second.fingerprint.expect("fingerprint");

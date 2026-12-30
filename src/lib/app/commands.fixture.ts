@@ -138,6 +138,8 @@ export const EMPTY_MODEL: HostModel = {
 
 export interface ContextParts {
   store?: Partial<ScanStoreState>;
+  lookUpMakersOnline?: boolean;
+  checkUpdatesAutomatically?: boolean;
   progress?: Partial<ScanProgressState>;
   ui?: Partial<UiState>;
   model?: Partial<HostModel>;
@@ -154,6 +156,8 @@ export function context(parts: ContextParts = {}): CommandContext {
   const ui = { ...IDLE_UI, ...parts.ui };
   return {
     store: { ...IDLE_STORE, ...parts.store },
+    lookUpMakersOnline: parts.lookUpMakersOnline ?? true,
+    checkUpdatesAutomatically: parts.checkUpdatesAutomatically ?? true,
     progress: { progress: null, hostScanProgress: null, ...parts.progress },
     ui,
     model: { ...EMPTY_MODEL, ...parts.model },

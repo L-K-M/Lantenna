@@ -276,11 +276,11 @@ it('builds the Mac OS 8 menu bar of 4.2 and sets it as the app menu', async () =
       'en0 (192.168.1.0/24) ✓',
       'en7 (10.0.0.0/16)',
       '-',
-      'Look Up Makers Online ✓',
-      '-',
       'Fast',
       'Balanced ✓',
-      'Thorough'
+      'Thorough',
+      '-',
+      'Look Up Makers Online ✓'
     ],
     Host: [
       'Open CmdOrCtrl+O',
