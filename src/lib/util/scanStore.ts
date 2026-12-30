@@ -431,6 +431,11 @@ function createScanStore() {
   let activeBaselineIps = new Set<string>();
   let written: Record<string, string> = {};
   let identitiesByIp = new Map(Object.entries(initialReconciliation.identitiesByIp));
+  const touchedIpIdentities = new Set<string>();
+
+  function markTouchedIpIdentity(id: string): void {
+    if (id.startsWith('ip:') && isIdentityKey(id)) touchedIpIdentities.add(id);
+  }
 
   function writeJsonIfChanged(key: string, value: unknown): void {
     let text: string;
@@ -479,7 +484,11 @@ function createScanStore() {
     extra: Partial<ScanStoreState> = {},
     authoritative = true
   ): ScanStoreState {
-    const reconciled = reconcileRecords(nextRecords, presentHosts, { authoritative });
+    const reconciled = reconcileRecords(nextRecords, presentHosts, {
+      authoritative,
+      touchedIpIdentities
+    });
+    if (authoritative) touchedIpIdentities.clear();
     records = reconciled.records;
     identitiesByIp = new Map(Object.entries(reconciled.identitiesByIp));
 
@@ -712,6 +721,7 @@ function createScanStore() {
     setCustomName: (ip: string, nextName: string) => {
       update((state) => {
         const id = identityAtIp(state, ip);
+        markTouchedIpIdentity(id);
         const trimmed = nextName.trim();
         const customNames = { ...records.customNames };
         const lastKnownIps = { ...records.lastKnownIps };
@@ -735,6 +745,7 @@ function createScanStore() {
     toggleFavorite: (ip: string) => {
       update((state) => {
         const id = identityAtIp(state, ip);
+        markTouchedIpIdentity(id);
         const host = state.hosts.find((item) => item.ip === ip);
         const favoriteIds = new Set(records.favoriteIds);
         const favoriteSnapshots = { ...records.favoriteSnapshots };
@@ -766,6 +777,7 @@ function createScanStore() {
     toggleHidden: (ip: string) => {
       update((state) => {
         const id = identityAtIp(state, ip);
+        markTouchedIpIdentity(id);
         const hiddenIds = new Set(records.hiddenIds);
         let selectedHostIp = state.selectedHostIp;
 

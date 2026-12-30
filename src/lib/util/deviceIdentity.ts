@@ -312,6 +312,32 @@ function identityInRecords(records: DeviceRecords, id: string): boolean {
 }
 
 /**
+ * Merges a provisional `ip:` record touched during a scan into the existing
+ * `mac:` record of the device that turned out to answer at that address.
+ * The MAC record wins for anything not touched; the IP record is removed.
+ */
+function mergeTouchedIpRecord(
+  records: DeviceRecords,
+  ipId: string,
+  macId: string
+): void {
+  const favorite = new Set(records.favoriteIds);
+  if (favorite.delete(ipId)) favorite.add(macId);
+  records.favoriteIds = [...favorite];
+
+  const hidden = new Set(records.hiddenIds);
+  if (hidden.delete(ipId)) hidden.add(macId);
+  records.hiddenIds = [...hidden];
+
+  if (ipId in records.customNames) {
+    records.customNames[macId] = records.customNames[ipId];
+    delete records.customNames[ipId];
+  }
+  delete records.favoriteSnapshots[ipId];
+  delete records.lastKnownIps[ipId];
+}
+
+/**
  * Moves a record to another identity. Only called when the target identity
  * has no record of its own: two records that both hold something of the user
  * are never merged.
@@ -406,9 +432,9 @@ function cleanDeviceRecords(input: DeviceRecords): DeviceRecords {
  *   once to the IP identity of its last known address. All those hosts go by
  *   address.
  * - A unique MAC promotes an `ip:` record at that address only when no
- *   `mac:` record exists yet. If both exist, the `mac:` record is shown and
- *   the `ip:` record stays stored, untouched, for whoever has that address
- *   next.
+ *   `mac:` record exists yet. If both exist, the `mac:` record is shown; an
+ *   `ip:` record marked as touched during the scan is merged into it, while
+ *   an untouched one stays stored for whoever has that address next.
  * - Present hosts refresh favorite snapshots and last-known addresses.
  *
  * A provisional reconciliation (hosts found during a scan, a deep scan, or a
@@ -422,9 +448,10 @@ function cleanDeviceRecords(input: DeviceRecords): DeviceRecords {
 export function reconcileRecords(
   input: DeviceRecords,
   presentHosts: readonly Host[],
-  options: { authoritative?: boolean } = {}
+  options: { authoritative?: boolean; touchedIpIdentities?: ReadonlySet<string> } = {}
 ): ReconcileResult {
   const authoritative = options.authoritative ?? true;
+  const touchedIpIdentities = options.touchedIpIdentities ?? new Set<string>();
   let records = cleanDeviceRecords(input);
 
   const presentByIp = new Map<string, Host>();
@@ -455,8 +482,17 @@ export function reconcileRecords(
     }
 
     if (identityInRecords(records, macId)) {
-      // If an ip record exists too, the mac records wins and the ip record
-      // stays stored untouched.
+      // If an ip record exists too, the mac record wins. One touched during
+      // this scan carries marks made before the MAC was known and is merged;
+      // an untouched one stays for whoever has that address next.
+      const ipId = ipIdentity(host.ip);
+      if (
+        authoritative &&
+        touchedIpIdentities.has(ipId) &&
+        identityInRecords(records, ipId)
+      ) {
+        mergeTouchedIpRecord(records, ipId, macId);
+      }
       resolvedIdByIp.set(host.ip, macId);
       continue;
     }
