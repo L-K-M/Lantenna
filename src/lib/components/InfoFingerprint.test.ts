@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { render, screen } from '@testing-library/svelte';
 import { fingerprint, host, hostRow } from './hostRow.fixture';
-import InfoFingerprint, { confidencePercent, notesText } from './InfoFingerprint.svelte';
+import InfoFingerprint, { confidenceLevel, notesText } from './InfoFingerprint.svelte';
 
 function value(label: string): string | null | undefined {
   return screen.getByText(`${label}:`).nextElementSibling?.textContent;
@@ -29,10 +29,15 @@ describe('notes text', () => {
     expect(notesText(fingerprint({ sources: [], notes: [] }))).toBe('Not identified yet.');
   });
 
-  it('rounds and bounds the confidence', () => {
-    expect(confidencePercent(fingerprint({ confidence: 86.6 }))).toBe(87);
-    expect(confidencePercent(fingerprint({ confidence: 140 }))).toBe(100);
-    expect(confidencePercent(fingerprint({ confidence: Number.NaN }))).toBe(0);
+  it('turns the score into Low, Medium or High', () => {
+    expect(confidenceLevel(fingerprint({ confidence: 86.6 }))).toBe('High');
+    expect(confidenceLevel(fingerprint({ confidence: 70 }))).toBe('High');
+    expect(confidenceLevel(fingerprint({ confidence: 69 }))).toBe('Medium');
+    expect(confidenceLevel(fingerprint({ confidence: 40 }))).toBe('Medium');
+    expect(confidenceLevel(fingerprint({ confidence: 39 }))).toBe('Low');
+    expect(confidenceLevel(fingerprint({ confidence: 5 }))).toBe('Low');
+    expect(confidenceLevel(fingerprint({ confidence: 140 }))).toBe('High');
+    expect(confidenceLevel(fingerprint({ confidence: Number.NaN }))).toBe('Low');
   });
 });
 
@@ -43,18 +48,16 @@ describe('the panel', () => {
     expect((document.querySelector('.lan-body') as HTMLElement).hidden).toBe(true);
   });
 
-  it('shows the guesses, the confidence meter and the notes', () => {
+  it('shows the guesses, the confidence word and the notes', () => {
     render(InfoFingerprint, { props: { row: hostRow() } });
 
     expect(value('Type')).toBe('Printer');
     expect(value('OS')).toBe('Linux-like');
     expect(value('Model')).toBe('HL-L2350DW');
 
-    const meter = screen.getByRole('meter', { name: 'Confidence' });
-    expect(meter.getAttribute('aria-valuenow')).toBe('87');
-    expect(meter.getAttribute('aria-valuemax')).toBe('100');
-    expect(meter.style.getPropertyValue('--osm-value')).toBe('0.87');
-    expect(value('Confidence')).toBe('87%');
+    expect(value('Confidence')).toBe('High');
+    expect(screen.queryByRole('meter')).toBeNull();
+    expect(screen.queryByText('87%')).toBeNull();
 
     const notes = notesView();
     expect(notes.readOnly).toBe(true);

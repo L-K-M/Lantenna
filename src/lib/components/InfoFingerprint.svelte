@@ -1,7 +1,7 @@
 <!--
   Owner: unit C (spec 8.4). Spec: 2.7 (Fingerprint), 3.1 (1.18, 1.22).
   The Fingerprint panel for `row` (null: no selection): Type, OS, Model
-  and the confidence meter, then the fingerprint's sources and notes in
+  and the confidence word, then the fingerprint's sources and notes in
   a read-only Osmium text view.
   The root element is Osmium-owned once HostInfoPane runs mountTabs:
   static class only, and no display on it. The notes view's host
@@ -26,9 +26,13 @@
     return parts.length > 0 ? parts.join('\n\n') : 'Not identified yet.';
   }
 
-  /** Whole percent for the meter, 0 to 100 (the backend clamps to 5..99). */
-  export function confidencePercent(fp: DeviceFingerprint): number {
-    return Number.isFinite(fp.confidence) ? Math.min(100, Math.max(0, Math.round(fp.confidence))) : 0;
+  /** Low, Medium or High: a coarse word because the backend confidence is
+   * an additive score, not a calibrated probability. */
+  export function confidenceLevel(fp: DeviceFingerprint): 'Low' | 'Medium' | 'High' {
+    const value = Number.isFinite(fp.confidence) ? Math.min(100, Math.max(0, fp.confidence)) : 0;
+    if (value >= 70) return 'High';
+    if (value >= 40) return 'Medium';
+    return 'Low';
   }
 </script>
 
@@ -46,7 +50,7 @@
 
   const fp = $derived(row?.host.fingerprint ?? null);
   const notes = $derived(notesText(fp));
-  const percent = $derived(fp ? confidencePercent(fp) : null);
+  const level = $derived(fp ? confidenceLevel(fp) : null);
 
   onMount(() => {
     view = mountTextView(notesHost, {
@@ -86,22 +90,10 @@
       <span class="osm-label">OS:</span><span class="lan-value">{fp?.os_guess || 'Unknown'}</span>
       <span class="osm-label">Model:</span><span class="lan-value">{fp?.model_guess || 'Unknown'}</span>
       <span class="osm-label">Confidence:</span>
-      {#if percent === null}
+      {#if level === null}
         <span class="lan-value">n/a</span>
       {:else}
-        <div class="lan-confidence">
-          <div
-            class="osm-progress lan-meter"
-            role="meter"
-            aria-label="Confidence"
-            aria-valuemin="0"
-            aria-valuemax="100"
-            aria-valuenow={percent}
-            style:--osm-value={percent / 100}
-          >
-            <div class="osm-progress-track"><div class="osm-progress-fill"></div></div>
-          </div><span class="lan-percent" aria-hidden="true">{percent}%</span>
-        </div>
+        <span class="lan-confidence-chip" aria-label="Confidence">{level}</span>
       {/if}
     </div>
 
@@ -150,21 +142,19 @@
     cursor: text;
   }
 
-  .lan-confidence {
-    display: flex;
-    align-items: flex-start;
+  /* A small boxed word in the System 7 control style, not a percentage. */
+  .lan-confidence-chip {
+    display: inline-block;
+    justify-self: start;
+    align-self: start;
+    border: 1px solid #000;
+    background: #fff;
+    padding: 0 5px;
+    line-height: 13px;
     white-space: nowrap;
-  }
-
-  /* The 14px bar on the 17px row, level with the text's box. */
-  .lan-meter {
-    flex: none;
-    width: 100px;
-    margin-top: 2px;
-  }
-
-  .lan-percent {
-    margin-left: 6px;
+    user-select: text;
+    -webkit-user-select: text;
+    cursor: text;
   }
 
   .lan-rule {
