@@ -14,6 +14,7 @@ use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let _ = scanner::ensure_file_descriptor_limit();
     let storage = match storage::Storage::new() {
         Ok(storage) => storage,
         Err(error) => {

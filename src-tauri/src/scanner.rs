@@ -17,7 +17,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::process::Command as StdCommand;
 use std::str::FromStr;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     Arc, OnceLock,
 };
 use std::time::Instant;
@@ -26,6 +26,14 @@ use tokio::net::{TcpStream, UdpSocket};
 use tokio::process::Command as TokioCommand;
 use tokio::sync::{Mutex, Semaphore};
 use tokio::time::{sleep, timeout, Duration};
+
+mod arp;
+mod icmp;
+mod limits;
+
+pub(crate) fn ensure_file_descriptor_limit() -> Option<u64> {
+    limits::ensure()
+}
 
 /// Ports probed on every target address to find live hosts. A host is live
 /// when any of them answers, open or refused. On the local subnet each probe
@@ -253,6 +261,7 @@ where
     F: FnMut(ScanProgress),
     G: FnMut(Host),
 {
+    let _ = limits::ensure();
     let started_at = Utc::now().to_rfc3339();
     let interfaces = list_network_interfaces()?;
     let selected = select_interface(
@@ -314,79 +323,256 @@ where
     // Hosts that answered a discovery probe. The others were found through ARP
     // or ICMP and get the discovery ports probed again in the port phase.
     let mut answered = HashSet::new();
-
-    // Phase 1: sweep every address with a few ports to find live hosts. Probing
-    // the full profile here made each empty address cost one timeout per profile
-    // port; now it costs one round of DISCOVERY_PORTS.
+    // Measured round-trip time per host, used to adapt its port timeouts.
+    let mut rtts: HashMap<u32, Duration> = HashMap::new();
+    let mut quiet_targets = Vec::new();
     let total = targets.len();
     let mut scanned = 0usize;
-    let mut quiet_targets = Vec::new();
-    let discovery_ports = Arc::new(DISCOVERY_PORTS.to_vec());
-    let discovery_concurrency = (global_connection_limit / DISCOVERY_PORTS.len()).max(1) * 2;
 
     report_progress(scan_progress(ScanPhase::Discovery, 0, total, 0, true, None));
 
-    let mut sweep = stream::iter(targets.into_iter().map(|ip| {
-        let discovery_ports = discovery_ports.clone();
-        let cancel_flag = cancel_flag.clone();
-        let connection_semaphore = connection_semaphore.clone();
-        async move {
-            if cancel_flag.load(Ordering::Relaxed) {
-                return (ip, None);
-            }
+    // On the interface's own subnet every live IPv4 host answers ARP. Use that
+    // to find quiet devices reliably and to reject stale neighbour entries for
+    // devices that have gone away, instead of probing five TCP ports on every
+    // quiet address. Other targets keep the TCP discovery sweep.
+    let selected_ip = Ipv4Addr::from_str(&selected.ip).ok();
+    let interface_network =
+        selected_ip.and_then(|ip| Ipv4Net::from_str(&format!("{}/{}", ip, selected.cidr)).ok());
+    let (on_link, routed): (Vec<Ipv4Addr>, Vec<Ipv4Addr>) = targets.into_iter().partition(|ip| {
+        interface_network
+            .map(|network| network.contains(ip))
+            .unwrap_or(false)
+    });
+    let can_read_neighbour_table = try_read_arp_table().await.is_some();
+    let use_fast_on_link = can_read_neighbour_table && !on_link.is_empty();
+    let tcp_targets = if use_fast_on_link {
+        routed
+    } else {
+        let mut all = on_link.clone();
+        all.extend(routed);
+        all.sort_by_key(|ip| ipv4_to_u32(*ip));
+        all
+    };
 
-            let (open_ports, reachable) = scan_open_ports(
-                ip,
-                discovery_ports,
-                timeout_duration,
-                DISCOVERY_PORTS.len(),
-                connection_semaphore,
-                cancel_flag,
-                |_, _, _| {},
+    if use_fast_on_link && !is_cancelled() {
+        let fast_started = Instant::now();
+        // A datagram to each on-link address makes the kernel resolve its
+        // neighbour entry, even where neither an ICMP socket nor a ping
+        // program is available (a Flatpak on a host that restricts ping
+        // sockets). Chunks are sent in parallel: one blocking socket per
+        // chunk keeps this at a few milliseconds for a /24.
+        let mut poke_handles = Vec::new();
+        for chunk in on_link.chunks(32) {
+            let chunk = chunk.to_vec();
+            poke_handles.push(tokio::task::spawn_blocking(move || {
+                if let Ok(socket) = std::net::UdpSocket::bind("0.0.0.0:0") {
+                    for ip in chunk {
+                        let _ = socket.send_to(&[0u8], SocketAddr::new(IpAddr::V4(ip), 65000));
+                    }
+                }
+            }));
+        }
+        for handle in poke_handles {
+            let _ = handle.await;
+        }
+
+        let arp_wait = Duration::from_millis(timeout_ms.clamp(600, 1500));
+        let arp_handle = selected_ip.map(|local_ip| {
+            tokio::spawn(arp::probe(
+                selected.name.clone(),
+                local_ip,
+                on_link.clone(),
+                arp_wait,
+                cancel_flag.clone(),
+            ))
+        });
+
+        let mut icmp_replies = Vec::new();
+        if options.discovery_mode == DiscoveryMode::Hybrid {
+            let icmp_timeout = icmp_probe_timeout(timeout_ms);
+            let on_link_total = on_link.len();
+            icmp_replies = discover_hosts_via_icmp(
+                on_link.clone(),
+                icmp_timeout,
+                cancel_flag.clone(),
+                |checked, replied| {
+                    report_progress(scan_progress(
+                        ScanPhase::Discovery,
+                        scanned + checked.min(on_link_total),
+                        total,
+                        hosts.len() + replied,
+                        !is_cancelled(),
+                        None,
+                    ));
+                },
             )
             .await;
-            if !reachable {
-                return (ip, None);
-            }
-
-            let name = resolve_hostname_with_timeout(ip, HOSTNAME_LOOKUP_TIMEOUT).await;
-            (ip, Some(discovered_host(ip, name, open_ports)))
-        }
-    }))
-    .buffer_unordered(discovery_concurrency);
-
-    while let Some((ip, maybe_host)) = sweep.next().await {
-        scanned += 1;
-
-        match maybe_host {
-            Some(host) => {
-                answered.insert(ip);
-                on_host(host.clone());
-                hosts.insert(ipv4_to_u32(ip), host);
-            }
-            None => quiet_targets.push(ip),
         }
 
-        let cancelled = is_cancelled();
+        let arp_replies = match arp_handle {
+            Some(handle) => handle.await.ok().flatten(),
+            None => None,
+        };
+
+        // Where our own ARP probe is unavailable, give the kernel's passive
+        // neighbour resolution time to finish before reading the table.
+        if arp_replies.is_none()
+            && options.discovery_mode != DiscoveryMode::Hybrid
+            && !is_cancelled()
+        {
+            let wait = timeout_duration
+                .max(Duration::from_millis(450))
+                .min(Duration::from_millis(1000));
+            sleep(wait).await;
+        }
+
+        let icmp_reply_count = icmp_replies.len();
+        let mut live: HashMap<Ipv4Addr, Option<Duration>> = HashMap::new();
+        for (ip, rtt) in icmp_replies {
+            live.insert(ip, rtt);
+        }
+        let active_arp = arp_replies.is_some();
+        let arp_reply_count = arp_replies.as_ref().map_or(0, HashMap::len);
+
+        match arp_replies {
+            Some(replies) => {
+                // Active ARP is authoritative for this subnet: a host that did
+                // not answer our request is not there, whatever the kernel's
+                // neighbour cache still remembers.
+                for (ip, rtt) in replies {
+                    live.entry(ip)
+                        .and_modify(|existing| {
+                            if existing.is_none() {
+                                *existing = Some(rtt);
+                            }
+                        })
+                        .or_insert(Some(rtt));
+                }
+            }
+            None => {
+                let table = try_read_arp_table().await.unwrap_or_default();
+                let table_ips = table
+                    .keys()
+                    .filter_map(|ip| Ipv4Addr::from_str(ip).ok())
+                    .collect::<HashSet<Ipv4Addr>>();
+                for ip in &on_link {
+                    if table_ips.contains(ip) {
+                        live.entry(*ip).or_insert(None);
+                    }
+                }
+            }
+        }
+
+        let mut live_ips = live.keys().copied().collect::<Vec<Ipv4Addr>>();
+        live_ips.sort_by_key(|ip| ipv4_to_u32(*ip));
+        let live_count = live_ips.len();
+        log::debug!(
+            "on-link discovery: {} addresses, {} live, {} icmp replies, active ARP {} ({} replies), {:.0} ms",
+            on_link.len(),
+            live_count,
+            icmp_reply_count,
+            if active_arp { "yes" } else { "no" },
+            arp_reply_count,
+            fast_started.elapsed().as_secs_f64() * 1000.0
+        );
+        scanned = on_link.len();
+        for host in hosts_with_names(live_ips).await {
+            let ip = parse_ipv4_or_zero(&host.ip);
+            if let Some(Some(rtt)) = live.get(&ip) {
+                rtts.insert(ipv4_to_u32(ip), *rtt);
+            }
+            on_host(host.clone());
+            hosts.insert(ipv4_to_u32(ip), host);
+        }
+        log::debug!(
+            "on-link discovery finished after {:.0} ms",
+            fast_started.elapsed().as_secs_f64() * 1000.0
+        );
+
         report_progress(scan_progress(
             ScanPhase::Discovery,
-            scanned,
+            scanned.min(total),
             total,
             hosts.len(),
-            !cancelled,
-            Some(ip),
+            !is_cancelled(),
+            None,
         ));
-
-        if cancelled {
-            break;
-        }
     }
-    drop(sweep);
+
+    // TCP discovery sweep for routed targets, or for every target when the
+    // on-link path is unavailable (no readable neighbour table).
+    if !is_cancelled() && !tcp_targets.is_empty() {
+        let discovery_ports = Arc::new(DISCOVERY_PORTS.to_vec());
+        let discovery_concurrency = (global_connection_limit / DISCOVERY_PORTS.len()).max(1) * 2;
+        let mut sweep = stream::iter(tcp_targets.into_iter().map(|ip| {
+            let discovery_ports = discovery_ports.clone();
+            let cancel_flag = cancel_flag.clone();
+            let connection_semaphore = connection_semaphore.clone();
+            async move {
+                if cancel_flag.load(Ordering::Relaxed) {
+                    return (ip, None);
+                }
+
+                let (open_ports, reachable, first_rtt) = scan_open_ports(
+                    PortScanRequest {
+                        ip,
+                        ports: discovery_ports,
+                        timeout_duration,
+                        initial_rtt: None,
+                        calibrate: false,
+                        port_concurrency: DISCOVERY_PORTS.len(),
+                        connection_semaphore,
+                        cancel_flag,
+                    },
+                    |_, _, _| {},
+                )
+                .await;
+                if !reachable {
+                    return (ip, None);
+                }
+
+                let name = resolve_hostname_with_timeout(ip, HOSTNAME_LOOKUP_TIMEOUT).await;
+                (ip, Some((discovered_host(ip, name, open_ports), first_rtt)))
+            }
+        }))
+        .buffer_unordered(discovery_concurrency);
+
+        while let Some((ip, maybe_host)) = sweep.next().await {
+            scanned += 1;
+
+            match maybe_host {
+                Some((host, first_rtt)) => {
+                    answered.insert(ip);
+                    if let Some(rtt) = first_rtt {
+                        rtts.insert(ipv4_to_u32(ip), rtt);
+                    }
+                    on_host(host.clone());
+                    hosts.insert(ipv4_to_u32(ip), host);
+                }
+                None => quiet_targets.push(ip),
+            }
+
+            let cancelled = is_cancelled();
+            report_progress(scan_progress(
+                ScanPhase::Discovery,
+                scanned.min(total),
+                total,
+                hosts.len(),
+                !cancelled,
+                Some(ip),
+            ));
+
+            if cancelled {
+                break;
+            }
+        }
+        drop(sweep);
+    }
 
     // Every probe above made the kernel ARP for its address, so on the local
     // subnet the ARP table now lists live hosts that ignored all the SYNs.
     // Read it right away: entries for hosts that never answered age out fast.
-    if !is_cancelled() && !quiet_targets.is_empty() {
+    if !use_fast_on_link && !is_cancelled() && !quiet_targets.is_empty() {
         let arp_ips = read_arp_table()
             .await
             .keys()
@@ -410,7 +596,7 @@ where
     {
         let quiet_total = quiet_targets.len();
         let found_before_ping = hosts.len();
-        let icmp_timeout = Duration::from_millis(timeout_ms.clamp(200, 1200));
+        let icmp_timeout = icmp_probe_timeout(timeout_ms);
 
         report_progress(scan_progress(
             ScanPhase::Ping,
@@ -438,9 +624,18 @@ where
         )
         .await;
 
-        for host in hosts_with_names(replies).await {
+        let rtt_by_ip = replies
+            .into_iter()
+            .collect::<HashMap<Ipv4Addr, Option<Duration>>>();
+        let mut reply_ips = rtt_by_ip.keys().copied().collect::<Vec<Ipv4Addr>>();
+        reply_ips.sort_by_key(|ip| ipv4_to_u32(*ip));
+        for host in hosts_with_names(reply_ips).await {
+            let ip = parse_ipv4_or_zero(&host.ip);
+            if let Some(Some(rtt)) = rtt_by_ip.get(&ip) {
+                rtts.insert(ipv4_to_u32(ip), *rtt);
+            }
             on_host(host.clone());
-            hosts.insert(ipv4_to_u32(parse_ipv4_or_zero(&host.ip)), host);
+            hosts.insert(ipv4_to_u32(ip), host);
         }
     }
 
@@ -480,6 +675,7 @@ where
             } else {
                 all_profile_ports.clone()
             };
+            let initial_rtt = rtts.get(&ipv4_to_u32(ip)).copied();
             let cancel_flag = cancel_flag.clone();
             let connection_semaphore = connection_semaphore.clone();
             async move {
@@ -487,13 +683,17 @@ where
                     return (ip, Vec::new());
                 }
 
-                let (open_ports, _) = scan_open_ports(
-                    ip,
-                    ports,
-                    timeout_duration,
-                    port_concurrency,
-                    connection_semaphore,
-                    cancel_flag,
+                let (open_ports, _, _) = scan_open_ports(
+                    PortScanRequest {
+                        ip,
+                        ports,
+                        timeout_duration,
+                        initial_rtt,
+                        calibrate: true,
+                        port_concurrency,
+                        connection_semaphore,
+                        cancel_flag,
+                    },
                     |_, _, _| {},
                 )
                 .await;
@@ -529,6 +729,17 @@ where
         }
     }
 
+    // Enrichment reads the kernel neighbour table right after this returns.
+    // A long scan (deep, or a crowded network) can outlive an early host's
+    // neighbour entry, so refresh the on-link entries that went missing.
+    if !is_cancelled() {
+        let host_ips = hosts
+            .keys()
+            .map(|raw_ip| Ipv4Addr::from(*raw_ip))
+            .collect::<Vec<Ipv4Addr>>();
+        refresh_neighbour_entries(interface_network, &host_ips, &cancel_flag).await;
+    }
+
     let cancelled = is_cancelled();
 
     // Enrichment runs after this returns; tell the UI what it is waiting for.
@@ -548,6 +759,67 @@ where
         hosts: hosts.into_values().collect(),
         options,
     })
+}
+
+/// Makes sure on-link hosts still have a complete kernel neighbour entry
+/// when enrichment asks for their MAC addresses. A host whose probes finished
+/// long ago can age out of the table during a long scan; a datagram makes the
+/// kernel resolve it again.
+async fn refresh_neighbour_entries(
+    network: Option<Ipv4Net>,
+    host_ips: &[Ipv4Addr],
+    cancel_flag: &AtomicBool,
+) {
+    let Some(network) = network else {
+        return;
+    };
+    let on_link = host_ips
+        .iter()
+        .copied()
+        .filter(|ip| network.contains(ip))
+        .collect::<Vec<Ipv4Addr>>();
+    if on_link.is_empty() {
+        return;
+    }
+
+    let read_present =
+        |table: &HashMap<String, String>, ip: Ipv4Addr| table.contains_key(&ip.to_string());
+    let table = try_read_arp_table().await.unwrap_or_default();
+    let mut missing = on_link
+        .into_iter()
+        .filter(|ip| !read_present(&table, *ip))
+        .collect::<Vec<Ipv4Addr>>();
+    if missing.is_empty() {
+        return;
+    }
+
+    let Ok(socket) = UdpSocket::bind("0.0.0.0:0").await else {
+        return;
+    };
+    let mut last_sent = Instant::now();
+    let send_missing = |socket: &UdpSocket, missing: &[Ipv4Addr]| {
+        for ip in missing {
+            let _ = socket.try_send_to(&[0u8], SocketAddr::new(IpAddr::V4(*ip), 65000));
+        }
+    };
+    send_missing(&socket, &missing);
+
+    let deadline = Instant::now() + Duration::from_millis(800);
+    loop {
+        if Instant::now() >= deadline || cancel_flag.load(Ordering::Relaxed) {
+            break;
+        }
+        sleep(Duration::from_millis(75)).await;
+        let table = try_read_arp_table().await.unwrap_or_default();
+        missing.retain(|ip| !read_present(&table, *ip));
+        if missing.is_empty() {
+            break;
+        }
+        if last_sent.elapsed() >= Duration::from_millis(250) {
+            send_missing(&socket, &missing);
+            last_sent = Instant::now();
+        }
+    }
 }
 
 fn scan_progress(
@@ -651,13 +923,17 @@ where
         &profile, workers,
     )));
 
-    let (open_ports, reachable) = scan_open_ports(
-        parsed_ip,
-        ports,
-        timeout_duration,
-        port_concurrency,
-        connection_semaphore,
-        cancel_flag,
+    let (open_ports, reachable, _) = scan_open_ports(
+        PortScanRequest {
+            ip: parsed_ip,
+            ports,
+            timeout_duration,
+            initial_rtt: None,
+            calibrate: true,
+            port_concurrency,
+            connection_semaphore,
+            cancel_flag,
+        },
         on_progress,
     )
     .await;
@@ -684,14 +960,75 @@ fn discovered_host(ip: Ipv4Addr, name: Option<String>, open_ports: Vec<PortInfo>
     }
 }
 
-/// Pings `targets` and returns those that replied. `on_progress` receives the
-/// number of addresses checked and the number that replied so far.
+/// Timeout floor and ceiling for a host whose round-trip time is known.
+/// Eight times the measured round trip leaves room for jitter without making
+/// quiet hosts wait the full probe timeout.
+const ADAPTIVE_TIMEOUT_MIN: Duration = Duration::from_millis(100);
+const ADAPTIVE_TIMEOUT_MAX: Duration = Duration::from_millis(5000);
+/// A host found only through ARP has no round-trip time yet. Its first few
+/// ports are probed with a longer timeout to measure one before the full
+/// sweep uses the base timeout.
+const CALIBRATION_PORT_COUNT: usize = 4;
+const CALIBRATION_TIMEOUT_MIN: Duration = Duration::from_millis(800);
+
+fn adaptive_timeout_for_rtt(rtt: Duration) -> Duration {
+    let milliseconds = (rtt.as_millis() as u64).saturating_mul(8);
+    let clamped = milliseconds.clamp(
+        ADAPTIVE_TIMEOUT_MIN.as_millis() as u64,
+        ADAPTIVE_TIMEOUT_MAX.as_millis() as u64,
+    );
+    Duration::from_millis(clamped)
+}
+
+struct AdaptiveTimeout {
+    current_ms: AtomicU64,
+    answered: AtomicBool,
+}
+
+impl AdaptiveTimeout {
+    fn new(base: Duration, initial_rtt: Option<Duration>) -> Self {
+        let (current_ms, answered) = match initial_rtt {
+            Some(rtt) => (adaptive_timeout_for_rtt(rtt).as_millis() as u64, true),
+            None => (base.as_millis().max(1) as u64, false),
+        };
+        Self {
+            current_ms: AtomicU64::new(current_ms.max(1)),
+            answered: AtomicBool::new(answered),
+        }
+    }
+
+    fn timeout(&self) -> Duration {
+        Duration::from_millis(self.current_ms.load(Ordering::Relaxed).max(1))
+    }
+
+    fn observe(&self, rtt: Duration) {
+        if !self.answered.swap(true, Ordering::Relaxed) {
+            self.current_ms.store(
+                adaptive_timeout_for_rtt(rtt).as_millis() as u64,
+                Ordering::Relaxed,
+            );
+        }
+    }
+}
+
+fn icmp_probe_timeout(timeout_ms: u64) -> Duration {
+    Duration::from_millis(timeout_ms.clamp(200, 1200)).max(Duration::from_millis(600))
+}
+
+fn icmp_probe_concurrency(target_count: usize) -> usize {
+    let soft_limit = limits::ensure().unwrap_or(256) as usize;
+    (soft_limit / 2).clamp(32, 256).min(target_count.max(1))
+}
+
+/// Pings `targets` and returns those that replied with the measured round-trip
+/// time where the ICMP socket supplied one. `on_progress` receives the number
+/// of addresses checked and the number that replied so far.
 async fn discover_hosts_via_icmp<F>(
     targets: Vec<Ipv4Addr>,
     probe_timeout: Duration,
     cancel_flag: Arc<AtomicBool>,
     mut on_progress: F,
-) -> Vec<Ipv4Addr>
+) -> Vec<(Ipv4Addr, Option<Duration>)>
 where
     F: FnMut(usize, usize),
 {
@@ -699,22 +1036,47 @@ where
         return Vec::new();
     }
 
-    // Each probe is a `ping` child that mostly sits waiting for a reply that
-    // never comes, so concurrency is bounded by process count, not CPU.
-    let concurrency = (available_workers() * 4).clamp(16, 48);
+    // Where unprivileged ICMP sockets are refused, fall back to one `ping`
+    // child per address. That path is bounded by process count, not CPU.
+    let use_process = Arc::new(AtomicBool::new(!icmp::socket_available()));
+    let concurrency = if use_process.load(Ordering::Relaxed) {
+        (available_workers() * 4).clamp(16, 48).min(targets.len())
+    } else {
+        icmp_probe_concurrency(targets.len())
+    };
     let mut discovered = Vec::new();
 
     let mut stream = stream::iter(targets.into_iter().map(|ip| {
         let cancel_flag = cancel_flag.clone();
+        let use_process = use_process.clone();
         async move {
             if cancel_flag.load(Ordering::Relaxed) {
                 return None;
             }
 
-            if ping_host(ip, probe_timeout).await {
-                Some(ip)
-            } else {
-                None
+            if use_process.load(Ordering::Relaxed) {
+                return ping_host_with_program(ip, probe_timeout)
+                    .await
+                    .then_some((ip, None));
+            }
+
+            match icmp::echo(ip, probe_timeout).await {
+                Ok(Some(rtt)) => Some((ip, Some(rtt))),
+                Ok(None) => None,
+                Err(error) if icmp::is_unavailable(&error) => {
+                    use_process.store(true, Ordering::Relaxed);
+                    log::debug!(
+                        "ICMP socket unavailable ({}); falling back to the ping program",
+                        error
+                    );
+                    ping_host_with_program(ip, probe_timeout)
+                        .await
+                        .then_some((ip, None))
+                }
+                Err(error) => {
+                    log::debug!("icmp probe failed for {}: {}", ip, error);
+                    None
+                }
             }
         }
     }))
@@ -727,17 +1089,17 @@ where
         }
 
         checked += 1;
-        if let Some(ip) = result {
-            discovered.push(ip);
+        if let Some(entry) = result {
+            discovered.push(entry);
         }
         on_progress(checked, discovered.len());
     }
 
-    discovered.sort_by_key(|ip| ipv4_to_u32(*ip));
+    discovered.sort_by_key(|(ip, _)| ipv4_to_u32(*ip));
     discovered
 }
 
-async fn ping_host(ip: Ipv4Addr, timeout_duration: Duration) -> bool {
+async fn ping_host_with_program(ip: Ipv4Addr, timeout_duration: Duration) -> bool {
     let ip_text = ip.to_string();
     let mut command = TokioCommand::new("ping");
 
@@ -781,16 +1143,6 @@ async fn ping_host(ip: Ipv4Addr, timeout_duration: Duration) -> bool {
     .await
     {
         Ok(Ok(status)) => status.success(),
-        // A Flatpak has no `ping`.
-        #[cfg(target_os = "linux")]
-        Ok(Err(error)) if error.kind() == ErrorKind::NotFound => {
-            ping_through_socket(ip, timeout_duration)
-                .await
-                .unwrap_or_else(|error| {
-                    log::debug!("icmp probe failed for {}: {}", ip, error);
-                    false
-                })
-        }
         Ok(Err(error)) => {
             log::debug!("icmp probe failed for {}: {}", ip, error);
             false
@@ -799,122 +1151,200 @@ async fn ping_host(ip: Ipv4Addr, timeout_duration: Duration) -> bool {
     }
 }
 
-/// Pings without the `ping` program, where the system lets ordinary users do
-/// so (`net.ipv4.ping_group_range`: Fedora does, Ubuntu 24.04 does not). The
-/// kernel sets the request's identifier and checksum, and gives the socket
-/// only the replies to its own request.
-#[cfg(target_os = "linux")]
-async fn ping_through_socket(ip: Ipv4Addr, timeout_duration: Duration) -> std::io::Result<bool> {
-    use socket2::{Domain, Protocol, Socket, Type};
-
-    const ECHO_REPLY: u8 = 0;
-    const ECHO_REQUEST: u8 = 8;
-
-    let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::ICMPV4))?;
-    socket.set_nonblocking(true)?;
-    let socket = UdpSocket::from_std(socket.into())?;
-    socket.connect((ip, 0)).await?;
-    socket.send(&[ECHO_REQUEST, 0, 0, 0, 0, 0, 0, 1]).await?;
-
-    let mut reply = [0u8; 64];
-    match timeout(timeout_duration, socket.recv(&mut reply)).await {
-        Ok(received) => Ok(received? > 0 && reply[0] == ECHO_REPLY),
-        Err(_) => Ok(false),
-    }
+struct ProbeResult {
+    outcome: Option<PortProbeOutcome>,
+    rtt: Option<Duration>,
 }
 
-async fn scan_open_ports<F>(
+struct PortScanRequest {
     ip: Ipv4Addr,
     ports: Arc<Vec<u16>>,
     timeout_duration: Duration,
+    initial_rtt: Option<Duration>,
+    calibrate: bool,
     port_concurrency: usize,
     connection_semaphore: Arc<Semaphore>,
     cancel_flag: Arc<AtomicBool>,
+}
+
+async fn scan_open_ports<F>(
+    request: PortScanRequest,
     mut on_progress: F,
-) -> (Vec<PortInfo>, bool)
+) -> (Vec<PortInfo>, bool, Option<Duration>)
 where
     F: FnMut(usize, usize, usize),
 {
+    let PortScanRequest {
+        ip,
+        ports,
+        timeout_duration,
+        initial_rtt,
+        calibrate,
+        port_concurrency,
+        connection_semaphore,
+        cancel_flag,
+    } = request;
     let concurrency = port_concurrency.clamp(1, 1024).min(ports.len().max(1));
-
-    let mut stream = stream::iter(ports.iter().copied().map(|port| {
-        let cancel_flag = cancel_flag.clone();
-        let connection_semaphore = connection_semaphore.clone();
-        async move {
-            if cancel_flag.load(Ordering::Relaxed) {
-                return None;
-            }
-
-            scan_port(ip, port, timeout_duration, connection_semaphore).await
-        }
-    }))
-    .buffer_unordered(concurrency);
-
+    let adaptive = Arc::new(AdaptiveTimeout::new(timeout_duration, initial_rtt));
+    let total_ports = ports.len();
     let mut open_ports = Vec::new();
     let mut reachable = false;
-    let total_ports = ports.len();
     let mut scanned_ports = 0usize;
     let mut found_open_ports = 0usize;
+    let mut first_rtt = initial_rtt;
 
     on_progress(scanned_ports, total_ports, found_open_ports);
 
-    while let Some(port) = stream.next().await {
-        if cancel_flag.load(Ordering::Relaxed) {
-            break;
+    let record = |result: ProbeResult,
+                  open_ports: &mut Vec<PortInfo>,
+                  reachable: &mut bool,
+                  scanned_ports: &mut usize,
+                  found_open_ports: &mut usize,
+                  first_rtt: &mut Option<Duration>| {
+        *scanned_ports += 1;
+        if let Some(rtt) = result.rtt {
+            if first_rtt.is_none() {
+                *first_rtt = Some(rtt);
+            }
+            adaptive.observe(rtt);
         }
-
-        scanned_ports += 1;
-
-        match port {
+        match result.outcome {
             Some(PortProbeOutcome::Open(port)) => {
-                reachable = true;
+                *reachable = true;
                 open_ports.push(port);
-                found_open_ports += 1;
+                *found_open_ports += 1;
             }
             Some(PortProbeOutcome::Reachable) => {
-                reachable = true;
+                *reachable = true;
             }
             None => {}
         }
+    };
 
-        on_progress(scanned_ports, total_ports, found_open_ports);
+    let (calibration_ports, remaining_ports) = if calibrate && initial_rtt.is_none() {
+        let split = CALIBRATION_PORT_COUNT.min(ports.len());
+        (ports[..split].to_vec(), ports[split..].to_vec())
+    } else {
+        (Vec::new(), ports.as_ref().clone())
+    };
+
+    if !calibration_ports.is_empty() && !cancel_flag.load(Ordering::Relaxed) {
+        let calibration_timeout = timeout_duration
+            .saturating_mul(2)
+            .max(CALIBRATION_TIMEOUT_MIN)
+            .min(ADAPTIVE_TIMEOUT_MAX);
+        let calibration_count = calibration_ports.len();
+        let mut stream = stream::iter(calibration_ports.into_iter().map(|port| {
+            let cancel_flag = cancel_flag.clone();
+            let connection_semaphore = connection_semaphore.clone();
+            async move {
+                if cancel_flag.load(Ordering::Relaxed) {
+                    return None;
+                }
+                Some(
+                    probe_port_timed(
+                        ip,
+                        port,
+                        banner_kind_for_port(port),
+                        calibration_timeout,
+                        connection_semaphore,
+                    )
+                    .await,
+                )
+            }
+        }))
+        .buffer_unordered(calibration_count.max(1));
+
+        while let Some(item) = stream.next().await {
+            if cancel_flag.load(Ordering::Relaxed) {
+                break;
+            }
+            if let Some(result) = item {
+                record(
+                    result,
+                    &mut open_ports,
+                    &mut reachable,
+                    &mut scanned_ports,
+                    &mut found_open_ports,
+                    &mut first_rtt,
+                );
+                on_progress(scanned_ports, total_ports, found_open_ports);
+            }
+        }
+    }
+
+    if !remaining_ports.is_empty() && !cancel_flag.load(Ordering::Relaxed) {
+        let remaining_ports = Arc::new(remaining_ports);
+        let mut stream = stream::iter(remaining_ports.iter().copied().map(|port| {
+            let cancel_flag = cancel_flag.clone();
+            let connection_semaphore = connection_semaphore.clone();
+            let adaptive = adaptive.clone();
+            async move {
+                if cancel_flag.load(Ordering::Relaxed) {
+                    return None;
+                }
+                let timeout_duration = adaptive.timeout();
+                Some(
+                    probe_port_timed(
+                        ip,
+                        port,
+                        banner_kind_for_port(port),
+                        timeout_duration,
+                        connection_semaphore,
+                    )
+                    .await,
+                )
+            }
+        }))
+        .buffer_unordered(concurrency);
+
+        while let Some(item) = stream.next().await {
+            if cancel_flag.load(Ordering::Relaxed) {
+                break;
+            }
+            if let Some(result) = item {
+                record(
+                    result,
+                    &mut open_ports,
+                    &mut reachable,
+                    &mut scanned_ports,
+                    &mut found_open_ports,
+                    &mut first_rtt,
+                );
+                on_progress(scanned_ports, total_ports, found_open_ports);
+            }
+        }
     }
 
     open_ports.sort_by_key(|item| item.port);
-    (open_ports, reachable)
+    (open_ports, reachable, first_rtt)
 }
 
-async fn scan_port(
-    ip: Ipv4Addr,
-    port: u16,
-    timeout_duration: Duration,
-    connection_semaphore: Arc<Semaphore>,
-) -> Option<PortProbeOutcome> {
-    probe_port(
-        ip,
-        port,
-        banner_kind_for_port(port),
-        timeout_duration,
-        connection_semaphore,
-    )
-    .await
-}
-
-async fn probe_port(
+async fn probe_port_timed(
     ip: Ipv4Addr,
     port: u16,
     banner_kind: BannerKind,
     timeout_duration: Duration,
     connection_semaphore: Arc<Semaphore>,
-) -> Option<PortProbeOutcome> {
+) -> ProbeResult {
     const MAX_CONNECT_ATTEMPTS: usize = 2;
 
     let socket = SocketAddr::new(IpAddr::V4(ip), port);
-    let _permit = connection_semaphore.acquire_owned().await.ok()?;
+    let _permit = match connection_semaphore.acquire_owned().await {
+        Ok(permit) => permit,
+        Err(_) => {
+            return ProbeResult {
+                outcome: None,
+                rtt: None,
+            }
+        }
+    };
 
     for attempt in 1..=MAX_CONNECT_ATTEMPTS {
+        let connect_started = Instant::now();
         match timeout(timeout_duration, TcpStream::connect(socket)).await {
             Ok(Ok(mut stream)) => {
+                let connect_rtt = connect_started.elapsed();
                 // Read the banner on this connection rather than opening a
                 // second one: that doubled the sockets per open port.
                 let banner = read_banner(&mut stream, ip, banner_kind).await;
@@ -927,15 +1357,21 @@ async fn probe_port(
                     );
                 }
 
-                return Some(PortProbeOutcome::Open(PortInfo {
-                    port,
-                    state: "open".to_string(),
-                    service: service_name(port).map(ToString::to_string),
-                    banner,
-                }));
+                return ProbeResult {
+                    outcome: Some(PortProbeOutcome::Open(PortInfo {
+                        port,
+                        state: "open".to_string(),
+                        service: service_name(port).map(ToString::to_string),
+                        banner,
+                    })),
+                    rtt: Some(connect_rtt),
+                };
             }
             Ok(Err(error)) if is_reachable_error(&error) => {
-                return Some(PortProbeOutcome::Reachable);
+                return ProbeResult {
+                    outcome: Some(PortProbeOutcome::Reachable),
+                    rtt: Some(connect_started.elapsed()),
+                };
             }
             Ok(Err(error))
                 if is_transient_probe_error(&error) && attempt < MAX_CONNECT_ATTEMPTS =>
@@ -969,13 +1405,43 @@ async fn probe_port(
                         error
                     );
                 }
-                return None;
+                return ProbeResult {
+                    outcome: None,
+                    rtt: None,
+                };
             }
-            Err(_) => return None,
+            Err(_) => {
+                return ProbeResult {
+                    outcome: None,
+                    rtt: None,
+                }
+            }
         }
     }
 
-    None
+    ProbeResult {
+        outcome: None,
+        rtt: None,
+    }
+}
+
+#[cfg(test)]
+async fn probe_port(
+    ip: Ipv4Addr,
+    port: u16,
+    banner_kind: BannerKind,
+    timeout_duration: Duration,
+    connection_semaphore: Arc<Semaphore>,
+) -> Option<PortProbeOutcome> {
+    probe_port_timed(
+        ip,
+        port,
+        banner_kind,
+        timeout_duration,
+        connection_semaphore,
+    )
+    .await
+    .outcome
 }
 
 async fn resolve_hostname(ip: Ipv4Addr) -> Option<String> {
@@ -1509,14 +1975,14 @@ fn extract_mac_from_arp_line(line: &str) -> Option<String> {
 /// Linux has the table as a file, so no package needs a program for it. That
 /// matters most for the Flatpak, whose sandbox has neither `ip` nor `arp`.
 #[cfg(target_os = "linux")]
-async fn read_arp_table() -> HashMap<String, String> {
+async fn try_read_arp_table() -> Option<HashMap<String, String>> {
     const TABLE: &str = "/proc/net/arp";
 
     match tokio::fs::read_to_string(TABLE).await {
-        Ok(table) => parse_proc_net_arp(&table),
+        Ok(table) => Some(parse_proc_net_arp(&table)),
         Err(error) => {
             log::warn!("no neighbour table: {TABLE}: {error}");
-            HashMap::new()
+            None
         }
     }
 }
@@ -1545,7 +2011,7 @@ fn parse_proc_net_arp(table: &str) -> HashMap<String, String> {
 /// costs every MAC, and with it vendor lookup, device-type inference and Wake
 /// on LAN, so a failure is a warning.
 #[cfg(not(target_os = "linux"))]
-async fn read_arp_table() -> HashMap<String, String> {
+async fn try_read_arp_table() -> Option<HashMap<String, String>> {
     #[cfg(target_os = "windows")]
     const ARGUMENT: &str = "-a";
     #[cfg(not(target_os = "windows"))]
@@ -1562,12 +2028,12 @@ async fn read_arp_table() -> HashMap<String, String> {
                     output.status,
                     String::from_utf8_lossy(&output.stderr).trim()
                 );
-                return table;
+                return None;
             }
             // A missing binary surfaces here rather than as a status.
             Err(error) => {
                 log::warn!("no neighbour table: `arp {ARGUMENT}` did not run: {error}");
-                return table;
+                return None;
             }
         };
 
@@ -1588,10 +2054,15 @@ async fn read_arp_table() -> HashMap<String, String> {
             table.insert(ip.to_string(), mac);
         }
 
-        table
+        Some(table)
     })
     .await
-    .unwrap_or_default()
+    .ok()
+    .flatten()
+}
+
+async fn read_arp_table() -> HashMap<String, String> {
+    try_read_arp_table().await.unwrap_or_default()
 }
 
 fn local_oui_database() -> &'static OuiDb {
@@ -2816,6 +3287,42 @@ mod tests {
         assert!(!throttle.should_emit(&progress_at(ScanPhase::Ports, 3, 20), start));
         let later = start + Duration::from_millis(81);
         assert!(throttle.should_emit(&progress_at(ScanPhase::Ports, 4, 20), later));
+    }
+
+    #[test]
+    fn adaptive_timeout_scales_with_measured_round_trip() {
+        assert_eq!(
+            adaptive_timeout_for_rtt(Duration::from_millis(1)),
+            ADAPTIVE_TIMEOUT_MIN
+        );
+        assert_eq!(
+            adaptive_timeout_for_rtt(Duration::from_millis(50)),
+            Duration::from_millis(400)
+        );
+        assert_eq!(
+            adaptive_timeout_for_rtt(Duration::from_millis(420)),
+            Duration::from_millis(3360)
+        );
+        assert_eq!(
+            adaptive_timeout_for_rtt(Duration::from_secs(2)),
+            ADAPTIVE_TIMEOUT_MAX
+        );
+    }
+
+    #[test]
+    fn adaptive_timeout_keeps_the_base_timeout_until_an_answer_arrives() {
+        let adaptive = AdaptiveTimeout::new(Duration::from_millis(350), None);
+        assert_eq!(adaptive.timeout(), Duration::from_millis(350));
+
+        adaptive.observe(Duration::from_millis(420));
+        assert_eq!(adaptive.timeout(), Duration::from_millis(3360));
+
+        adaptive.observe(Duration::from_millis(1));
+        assert_eq!(
+            adaptive.timeout(),
+            Duration::from_millis(3360),
+            "only the first answer sets the host's timeout"
+        );
     }
 
     #[test]
