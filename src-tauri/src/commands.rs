@@ -150,10 +150,8 @@ pub async fn start_scan(
 
         match outcome {
             Ok(Ok(scan_result)) => {
-                if let Err(error) = storage.save_scan_result(scan_result.clone()) {
-                    log::error!("Failed to persist scan result: {}", error);
-                }
-                let _ = app.emit_to("main", "scan-complete", scan_result);
+                let latest = storage.save_scan_result(scan_result);
+                let _ = app.emit_to("main", "scan-complete", latest);
             }
             Ok(Err(error)) => {
                 let payload = ScanErrorPayload {
@@ -261,6 +259,12 @@ pub async fn scan_host_ports(
     };
 
     let host = scanner::enrich_host_with_cache(host, state.storage.clone()).await;
+    // A host that doesn't answer tells nothing new. The last scan knows more.
+    if host.reachable {
+        if let Err(error) = state.storage.save_host(&host) {
+            log::error!("Failed to persist deep scan of {}: {}", host.ip, error);
+        }
+    }
 
     let _ = app.emit_to(
         "main",

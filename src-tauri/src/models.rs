@@ -28,9 +28,13 @@ pub struct Host {
     pub open_ports: Vec<PortInfo>,
     pub last_seen: String,
     pub fingerprint: Option<DeviceFingerprint>,
+    /// Whether every port of the profile was checked. A scan that is stopped
+    /// can find hosts without getting to most of their ports.
+    #[serde(skip)]
+    pub all_ports_checked: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DeviceFingerprint {
     pub mac_address: Option<String>,
     pub oui: Option<String>,

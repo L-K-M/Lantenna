@@ -78,23 +78,6 @@ To measure frontend cost, deliver each event in its own task (for example via
 
 ### Bugs
 
-**BUG-1: A cancelled scan overwrites the last complete scan (S).**
-`start_scan` in `commands.rs` persists every `ScanResult` as `latest_scan`,
-including cancelled ones. Cancel after 3 hosts and the next launch shows 3
-hosts. Fix: when `cancelled`, merge the partial hosts into the previous result
-(or skip persisting). Verify with a unit test on `Storage` using a cancelled
-result.
-
-**BUG-2: Deep Scan results aren't persisted (S).** `scan_host_ports` returns
-the refreshed host to the UI but never updates `latest_scan`, so a restart
-loses it. Fix: upsert the host into the stored latest scan. Note the frontend
-also keeps favorite snapshots in `localStorage`.
-
-**BUG-3: Deep Scan of an offline host sets `last_seen = now` (S).**
-`scan_single_host_with_progress` stamps `last_seen` even when
-`reachable == false`. Keep the previous value (it needs to be passed in) or
-leave it empty.
-
 **BUG-4: Large subnets are sampled, not scanned "first 4096" (M).**
 `build_scan_targets` spreads `max_hosts` evenly across the subnet, but the UI
 says "Scanning first 4096 hosts" (`scanStore.ts`, `startScan`). On a /16 that

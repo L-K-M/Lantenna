@@ -255,6 +255,35 @@ it('emits the deep scan’s outcome', async () => {
   scanStore.destroy();
 });
 
+it('keeps what it knows about a host that does not answer its deep scan', async () => {
+  const fingerprint = (mac: string | null, type: string | null) => ({ mac_address: mac, device_type: type }) as Host['fingerprint'];
+  const pc: Host = {
+    ...host('192.168.1.45'),
+    name: 'office-pc.local',
+    open_ports: [{ port: 445, state: 'open', service: 'smb', banner: null }],
+    last_seen: '2026-09-20T08:00:00Z',
+    fingerprint: fingerprint('AA:BB:CC:00:11:22', 'Workstation/Server')
+  };
+  const silent: Host = { ...host(pc.ip), reachable: false, last_seen: '2026-09-27T13:42:00Z', fingerprint: fingerprint(null, null) };
+  localStorage.setItem('lantenna.favoriteIps', JSON.stringify([pc.ip]));
+  localStorage.setItem('lantenna.favoriteHosts', JSON.stringify({ [pc.ip]: pc }));
+  answers = { get_network_interfaces: [EN0], get_scan_results: result(), scan_host_ports: silent };
+  const { scanStore } = await freshStore();
+  await scanStore.init();
+
+  await scanStore.refreshHostPorts(pc.ip);
+  const known = { ...silent, name: pc.name, last_seen: pc.last_seen, fingerprint: pc.fingerprint };
+  expect(get(scanStore).hosts.find((h) => h.ip === pc.ip)).toEqual(known);
+  expect(JSON.parse(localStorage.getItem('lantenna.favoriteHosts')!)[pc.ip]).toEqual(known);
+
+  // Another device has the address now.
+  const other = fingerprint('DD:EE:FF:00:11:22', null);
+  answers.scan_host_ports = { ...silent, fingerprint: other };
+  await scanStore.refreshHostPorts(pc.ip);
+  expect(get(scanStore).hosts.find((h) => h.ip === pc.ip)).toMatchObject({ name: null, fingerprint: other });
+  scanStore.destroy();
+});
+
 it('reads its saved state through storage.ts, garbage as defaults', async () => {
   localStorage.setItem('lantenna.favoriteIps', '["192.168.1.9", 7, "192.168.1.2"]');
   localStorage.setItem('lantenna.hiddenIps', '{not json');

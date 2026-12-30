@@ -1,9 +1,11 @@
-use crate::models::{FingerbankResult, ScanResult};
+use crate::models::{FingerbankResult, Host, ScanResult};
+use crate::scanner::merge_open_ports;
 use anyhow::{Context, Result};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 
@@ -83,9 +85,33 @@ impl Storage {
         Ok(data.latest_scan.clone())
     }
 
-    pub fn save_scan_result(&self, result: ScanResult) -> Result<()> {
+    /// Remembers a scan and returns what is remembered now. A stopped scan only
+    /// adds to the scan before it.
+    pub fn save_scan_result(&self, result: ScanResult) -> ScanResult {
         let mut data = self.lock_data();
-        data.latest_scan = Some(result);
+        let latest = match data.latest_scan.take() {
+            Some(previous) if result.cancelled => add_stopped_scan(previous, result),
+            _ => result,
+        };
+        data.latest_scan = Some(latest.clone());
+        drop(data);
+
+        if let Err(error) = self.save() {
+            log::error!("Failed to persist scan result: {}", error);
+        }
+        latest
+    }
+
+    /// Puts a host that was scanned alone into the stored scan.
+    pub fn save_host(&self, host: &Host) -> Result<()> {
+        let mut data = self.lock_data();
+        let Some(latest) = &mut data.latest_scan else {
+            return Ok(());
+        };
+
+        latest.hosts.retain(|known| known.ip != host.ip);
+        latest.hosts.push(host.clone());
+        sort_by_address(&mut latest.hosts);
         drop(data);
         self.save()
     }
@@ -129,6 +155,56 @@ impl Storage {
         drop(data);
         self.save()
     }
+}
+
+/// Completes a stopped scan with what the previous scan of the same network
+/// found: the hosts it didn't get to, and the ports it didn't check.
+fn add_stopped_scan(previous: ScanResult, mut stopped: ScanResult) -> ScanResult {
+    if previous.options.interface_name != stopped.options.interface_name
+        || previous.options.subnet != stopped.options.subnet
+    {
+        return stopped;
+    }
+
+    let mut known: HashMap<String, Host> = previous
+        .hosts
+        .into_iter()
+        .map(|host| (host.ip.clone(), host))
+        .collect();
+
+    for host in &mut stopped.hosts {
+        let Some(before) = known.remove(&host.ip) else {
+            continue;
+        };
+        if host.all_ports_checked || is_other_device(&before, host) {
+            continue;
+        }
+
+        // Fewer ports say less about a device, but its MAC address can be new.
+        let found_mac_address = mac_address(&before).is_none() && mac_address(host).is_some();
+        if before.fingerprint.is_some() && !found_mac_address {
+            host.fingerprint = before.fingerprint;
+        }
+        host.name = host.name.take().or(before.name);
+        merge_open_ports(&mut host.open_ports, before.open_ports);
+    }
+
+    stopped.hosts.extend(known.into_values());
+    sort_by_address(&mut stopped.hosts);
+    stopped
+}
+
+fn sort_by_address(hosts: &mut [Host]) {
+    hosts.sort_by_key(|host| host.ip.parse::<Ipv4Addr>().ok());
+}
+
+fn mac_address(host: &Host) -> Option<&str> {
+    host.fingerprint.as_ref()?.mac_address.as_deref()
+}
+
+/// Whether the address moved from one device to another between two scans.
+fn is_other_device(before: &Host, now: &Host) -> bool {
+    matches!((mac_address(before), mac_address(now)), (Some(before), Some(now)) if before != now)
 }
 
 fn load_stored_data(file_path: &PathBuf) -> StoredData {
@@ -250,6 +326,7 @@ fn prune_oui_vendor_cache(cache: &mut HashMap<String, String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::{DeviceFingerprint, DiscoveryMode, PortInfo, PortProfile, ScanOptions};
 
     fn fingerbank_result_at(timestamp: DateTime<Utc>) -> FingerbankResult {
         FingerbankResult {
@@ -295,6 +372,206 @@ mod tests {
 
         assert!(cache.contains_key("matched"));
         assert!(!cache.contains_key("no-match"));
+    }
+
+    fn host(ip: &str, ports: &[u16], all_ports_checked: bool) -> Host {
+        Host {
+            ip: ip.to_string(),
+            name: None,
+            reachable: true,
+            open_ports: ports
+                .iter()
+                .map(|port| PortInfo {
+                    port: *port,
+                    state: "open".to_string(),
+                    service: None,
+                    banner: None,
+                })
+                .collect(),
+            last_seen: Utc::now().to_rfc3339(),
+            fingerprint: None,
+            all_ports_checked,
+        }
+    }
+
+    fn scan(subnet: &str, cancelled: bool, hosts: Vec<Host>) -> ScanResult {
+        ScanResult {
+            started_at: Utc::now().to_rfc3339(),
+            completed_at: Some(Utc::now().to_rfc3339()),
+            cancelled,
+            hosts,
+            options: ScanOptions {
+                interface_name: "en0".to_string(),
+                subnet: Some(subnet.to_string()),
+                port_profile: PortProfile::Standard,
+                discovery_mode: DiscoveryMode::Hybrid,
+                timeout_ms: None,
+                max_hosts: None,
+            },
+        }
+    }
+
+    /// Address and open ports of every host in the stored scan.
+    fn stored_hosts(storage: &Storage) -> Vec<(String, Vec<u16>)> {
+        let latest = storage.get_latest_scan().unwrap().expect("a stored scan");
+        latest
+            .hosts
+            .into_iter()
+            .map(|host| (host.ip, host.open_ports.iter().map(|p| p.port).collect()))
+            .collect()
+    }
+
+    fn expected(hosts: &[(&str, &[u16])]) -> Vec<(String, Vec<u16>)> {
+        hosts
+            .iter()
+            .map(|(ip, ports)| (ip.to_string(), ports.to_vec()))
+            .collect()
+    }
+
+    #[test]
+    fn a_stopped_scan_keeps_the_hosts_it_did_not_get_to() {
+        let storage = Storage::in_memory();
+        let known = ["10.0.0.9", "10.0.0.20", "10.0.0.100"];
+        storage.save_scan_result(scan(
+            "10.0.0.0/24",
+            false,
+            known.map(|ip| host(ip, &[80], true)).to_vec(),
+        ));
+
+        storage.save_scan_result(scan(
+            "10.0.0.0/24",
+            true,
+            vec![host("10.0.0.10", &[22], true)],
+        ));
+
+        assert_eq!(
+            stored_hosts(&storage),
+            expected(&[
+                ("10.0.0.9", &[80]),
+                ("10.0.0.10", &[22]),
+                ("10.0.0.20", &[80]),
+                ("10.0.0.100", &[80]),
+            ])
+        );
+        assert!(storage.get_latest_scan().unwrap().unwrap().cancelled);
+    }
+
+    #[test]
+    fn a_stopped_scan_keeps_the_ports_it_did_not_check() {
+        let storage = Storage::in_memory();
+        storage.save_scan_result(scan(
+            "10.0.0.0/24",
+            false,
+            vec![
+                host("10.0.0.9", &[22, 5000], true),
+                host("10.0.0.10", &[22, 5000], true),
+            ],
+        ));
+
+        storage.save_scan_result(scan(
+            "10.0.0.0/24",
+            true,
+            vec![
+                host("10.0.0.9", &[22, 80], false),
+                host("10.0.0.10", &[22, 80], true),
+            ],
+        ));
+
+        assert_eq!(
+            stored_hosts(&storage),
+            expected(&[("10.0.0.9", &[22, 80, 5000]), ("10.0.0.10", &[22, 80])])
+        );
+    }
+
+    #[test]
+    fn a_stopped_scan_keeps_what_is_known_about_a_device() {
+        let device = |ip: &str, name: Option<&str>, mac: Option<&str>, kind: &str| Host {
+            name: name.map(str::to_string),
+            fingerprint: Some(DeviceFingerprint {
+                mac_address: mac.map(str::to_string),
+                device_type: Some(kind.to_string()),
+                ..DeviceFingerprint::default()
+            }),
+            ..host(ip, &[80], false)
+        };
+        let storage = Storage::in_memory();
+        storage.save_scan_result(scan(
+            "10.0.0.0/24",
+            false,
+            vec![
+                device("10.0.0.9", Some("nas"), Some("aa:aa"), "NAS"),
+                device("10.0.0.10", Some("tv"), None, "Media device"),
+            ],
+        ));
+
+        storage.save_scan_result(scan(
+            "10.0.0.0/24",
+            true,
+            vec![
+                device("10.0.0.9", None, Some("aa:aa"), "Web service host"),
+                device("10.0.0.10", None, Some("bb:bb"), "Web service host"),
+            ],
+        ));
+
+        let hosts = storage.get_latest_scan().unwrap().unwrap().hosts;
+        assert_eq!(hosts[0].name.as_deref(), Some("nas"));
+        let kind = |host: &Host| host.fingerprint.as_ref()?.device_type.clone();
+        assert_eq!(kind(&hosts[0]).as_deref(), Some("NAS"));
+        assert_eq!(hosts[1].name.as_deref(), Some("tv"));
+        assert_eq!(mac_address(&hosts[1]), Some("bb:bb"));
+    }
+
+    #[test]
+    fn a_new_device_does_not_inherit_the_ports_of_an_address() {
+        let at = |mac: &str, port: u16| {
+            let mut host = host("10.0.0.9", &[port], false);
+            host.fingerprint = Some(DeviceFingerprint {
+                mac_address: Some(mac.to_string()),
+                ..DeviceFingerprint::default()
+            });
+            host
+        };
+        let storage = Storage::in_memory();
+        storage.save_scan_result(scan("10.0.0.0/24", false, vec![at("aa:aa", 5000)]));
+
+        storage.save_scan_result(scan("10.0.0.0/24", true, vec![at("bb:bb", 22)]));
+
+        assert_eq!(stored_hosts(&storage), expected(&[("10.0.0.9", &[22])]));
+    }
+
+    #[test]
+    fn a_deep_scan_is_kept_in_the_stored_scan() {
+        let storage = Storage::in_memory();
+        let deep = host("10.0.0.9", &[22, 80, 8443], true);
+        storage.save_host(&deep).unwrap();
+        assert!(storage.get_latest_scan().unwrap().is_none());
+
+        let hosts = ["10.0.0.9", "10.0.0.20"].map(|ip| host(ip, &[80], true));
+        storage.save_scan_result(scan("10.0.0.0/24", false, hosts.to_vec()));
+        storage.save_host(&deep).unwrap();
+        storage.save_host(&host("10.0.0.10", &[443], true)).unwrap();
+
+        assert_eq!(
+            stored_hosts(&storage),
+            expected(&[
+                ("10.0.0.9", &[22, 80, 8443]),
+                ("10.0.0.10", &[443]),
+                ("10.0.0.20", &[80]),
+            ])
+        );
+    }
+
+    #[test]
+    fn other_scans_replace_the_one_before() {
+        let storage = Storage::in_memory();
+        let only = |ip| vec![host(ip, &[80], true)];
+        storage.save_scan_result(scan("10.0.0.0/24", false, only("10.0.0.9")));
+
+        storage.save_scan_result(scan("10.0.0.0/24", false, only("10.0.0.10")));
+        assert_eq!(stored_hosts(&storage), expected(&[("10.0.0.10", &[80])]));
+
+        storage.save_scan_result(scan("10.0.1.0/24", true, only("10.0.1.7")));
+        assert_eq!(stored_hosts(&storage), expected(&[("10.0.1.7", &[80])]));
     }
 
     #[test]

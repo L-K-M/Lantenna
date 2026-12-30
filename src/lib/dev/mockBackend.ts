@@ -1044,8 +1044,8 @@ export class MockBackend {
     const answered = new Set<string>();
     // The ports probed on each found host so far: the discovery ports
     // after the sweep, none for a host found through ARP or ping, the
-    // profile once the port phase reached it. After a Stop, scan-complete
-    // reports only what was probed, as the backend does.
+    // profile once the port phase reached it. After a Stop, the last scan
+    // fills in what wasn't probed, as in the backend.
     const probedOn = new Map<string, readonly number[]>();
     const foundQuietly = (host: NetworkHost): Host => ({
       ...reportedHost(host, profile, 'discovery', seenAt()),
@@ -1203,8 +1203,12 @@ export class MockBackend {
       })),
       options: { ...options, subnet }
     };
-    this.stored = result;
-    finish('scan-complete', result);
+    const previous = this.stored;
+    this.stored =
+      wasCancelled && previous !== null && previous !== 'never'
+        ? addStoppedScan(previous, result, (ip) => probedOn.get(ip)?.length === portsForProfile(profile).length)
+        : result;
+    finish('scan-complete', this.stored);
   }
 
   // -------------------------------------------------------------------
@@ -1250,8 +1254,8 @@ export class MockBackend {
 
     await this.sleep(300);
     const seen = new Date(this.deps.now()).toISOString();
-    // The backend stamps last_seen even for a host that didn't answer
-    // (ANALYSIS BUG-3).
+    // The backend stamps last_seen even for a host that didn't answer; the
+    // store keeps the older one.
     const result: Host = host
       ? reportedHost(host, profile, 'complete', seen)
       : known
@@ -1265,8 +1269,38 @@ export class MockBackend {
       running: false,
       current_ip: ip
     });
+    if (result.reachable && this.stored && this.stored !== 'never') {
+      const others = this.stored.hosts.filter((item) => item.ip !== ip);
+      const hosts = [...others, result].sort((a, b) => ipToNumber(a.ip) - ipToNumber(b.ip));
+      this.stored = { ...this.stored, hosts };
+    }
     return result;
   }
+}
+
+/** Completes a stopped scan with the previous one of the same network
+ * (storage.rs add_stopped_scan). */
+function addStoppedScan(previous: ScanResult, stopped: ScanResult, allPortsChecked: (ip: string) => boolean): ScanResult {
+  if (previous.options.interface_name !== stopped.options.interface_name || previous.options.subnet !== stopped.options.subnet) {
+    return stopped;
+  }
+
+  const known = new Map(previous.hosts.map((host) => [host.ip, host]));
+  const seen = stopped.hosts.map((host) => {
+    const before = known.get(host.ip);
+    known.delete(host.ip);
+    if (!before || allPortsChecked(host.ip)) return host;
+
+    const unchecked = before.open_ports.filter((port) => !host.open_ports.some((open) => open.port === port.port));
+    return {
+      ...host,
+      name: host.name ?? before.name,
+      open_ports: [...host.open_ports, ...unchecked].sort((a, b) => a.port - b.port),
+      fingerprint: before.fingerprint ?? host.fingerprint
+    };
+  });
+
+  return { ...stopped, hosts: [...seen, ...known.values()].sort((a, b) => ipToNumber(a.ip) - ipToNumber(b.ip)) };
 }
 
 function vmNetwork(platform: Platform): readonly NetworkHost[] {

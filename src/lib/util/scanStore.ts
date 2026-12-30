@@ -411,6 +411,26 @@ function upsertHost(hosts: Host[], host: Host): Host[] {
   return [...hosts, host];
 }
 
+/**
+ * What is known about a host that didn't answer its deep scan. It keeps its
+ * name, when it was last seen and what the device is. That includes the MAC
+ * address, without which it can't be woken up. Another MAC means another device.
+ */
+function withoutAnswer(host: Host, known: Host | undefined): Host {
+  if (!known) {
+    return host;
+  }
+
+  const mac = host.fingerprint?.mac_address;
+  const isOtherDevice = Boolean(mac) && mac !== known.fingerprint?.mac_address;
+  return {
+    ...host,
+    name: host.name ?? (isOtherDevice ? null : known.name),
+    last_seen: known.last_seen,
+    fingerprint: isOtherDevice ? host.fingerprint : (known.fingerprint ?? host.fingerprint)
+  };
+}
+
 export interface ScanProgressState {
   progress: ScanProgress | null;
   hostScanProgress: ScanProgress | null;
@@ -894,7 +914,9 @@ function createScanStore() {
       };
 
       try {
-        const host = await TauriService.scanHostPorts(ip, profile);
+        const scanned = await TauriService.scanHostPorts(ip, profile);
+        const known = currentState.hosts.find((item) => item.ip === ip);
+        const host = scanned.reachable ? scanned : withoutAnswer(scanned, known);
         update((state) => {
           rememberFavoriteHost(host, state.favoriteIps);
           const staleFavoriteIps = state.staleFavoriteIps.filter((item) => item !== host.ip);
