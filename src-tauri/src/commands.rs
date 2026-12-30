@@ -283,7 +283,7 @@ const EXTERNAL_URL_SCHEMES: [&str; 8] = [
 ];
 const MAX_EXTERNAL_URL_LENGTH: usize = 2048;
 
-fn validate_external_url(url: &str) -> Result<(), String> {
+fn validate_external_url(url: &str) -> Result<String, String> {
     if url.is_empty()
         || url.len() > MAX_EXTERNAL_URL_LENGTH
         || url
@@ -316,14 +316,14 @@ fn validate_external_url(url: &str) -> Result<(), String> {
         return Err("URL credentials are not allowed".to_string());
     }
 
-    Ok(())
+    Ok(parsed.as_str().to_string())
 }
 
 #[tauri::command]
 pub async fn open_external_url(url: String) -> Result<(), String> {
-    validate_external_url(&url)?;
+    let parsed = validate_external_url(&url)?;
 
-    open::that(&url)
+    open::that(&parsed)
         .map_err(|error| error.to_string())
         .map(|_| ())
 }
