@@ -29,6 +29,11 @@ Based on the references above and additional port-signature research, fingerprin
   - Plex Media Server: `32400`
   - DVR/NVR families (Dahua/Amcrest-style): `37777`, `37778`
   - Camera/streaming and NAS admin signals: `554`, `5001`
+
+  Every depth probes `62078`, `554`, `5001` and `32400`. Balanced and Thorough
+  scans also probe the MikroTik and DVR ports, so a Fast scan cannot
+  recognise a MikroTik router by its ports.
+
 - Added richer heuristic inference combining:
   - open-port signatures
   - reverse-DNS/hostname text hints
@@ -45,14 +50,14 @@ Based on the references above and additional port-signature research, fingerprin
 ### Phase 2: Enhanced Fingerprinting (Implemented)
 
 #### Service Banner Grabbing
-Automatically extracts version and OS information from service banners:
+`read_banner()` in `scanner.rs` reads the banner on the probe's own connection, so an open port costs one connection:
 - **SSH (port 22)**: Parses `SSH-2.0-OpenSSH_8.9p1 Ubuntu-3` style banners to detect:
   - SSH software and version
   - Operating system (Ubuntu, Debian, CentOS, FreeBSD, OpenBSD)
-- **HTTP (ports 80, 443, 8080, 8443, 8000, 3000, 5000, 9000)**: Sends HEAD request, parses `Server:` header for:
+- **HTTP (ports 80, 631, 3000, 5000, 8000, 8008, 8080, 8081, 8123, 8888, 9000)**: Sends HEAD request, parses `Server:` header for:
   - Web server software (nginx, Apache, IIS, etc.)
   - Operating system hints
-- **FTP (port 21)**: Captures welcome banner for FTP server identification
+- **FTP and SMTP (ports 21, 25, 587)**: Reads the greeting line the server sends first. TLS ports such as 443 and 8443 are not read: a plain request there only waits out the timeout.
 
 Banners are stored in `PortInfo.banner` field and used for OS fingerprinting.
 
