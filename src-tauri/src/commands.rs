@@ -8,7 +8,9 @@ use crate::storage::Storage;
 use crate::system_colors;
 use futures::FutureExt;
 use std::any::Any;
+use std::net::Ipv4Addr;
 use std::panic::AssertUnwindSafe;
+use std::str::FromStr;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -304,11 +306,23 @@ pub fn get_system_colors() -> Result<SystemColors, String> {
     Ok(system_colors::get_system_colors())
 }
 
+/// Sends a Wake-on-LAN packet onto the network `ip` is on. A window of an
+/// older version sends no address; the packet then goes onto every private
+/// network this computer is on.
 #[tauri::command]
-pub async fn wake_host(mac: String) -> Result<(), String> {
-    crate::wol::send_magic_packet(&mac)
-        .await
-        .map_err(|error| error.to_string())
+pub async fn wake_host(mac: String, ip: Option<String>) -> Result<(), String> {
+    let ip = match ip {
+        Some(ip) => {
+            Some(Ipv4Addr::from_str(&ip).map_err(|_| format!("Invalid IPv4 address '{ip}'"))?)
+        }
+        None => None,
+    };
+
+    match ip {
+        Some(ip) => crate::wol::send_magic_packet_to(&mac, Some(ip)).await,
+        None => crate::wol::send_magic_packet(&mac).await,
+    }
+    .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

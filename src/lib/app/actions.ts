@@ -96,8 +96,8 @@ export async function openUrl(url: string): Promise<void> {
 const waking = writable<string | null>(null);
 
 /** Send a Wake-on-LAN packet to the host's MAC (a stale favorite's is
- * its snapshot's). One wake at a time; without a MAC nothing happens
- * (the command is dimmed). */
+ * its snapshot's), onto the network the host's address is on. One wake at
+ * a time; without a MAC nothing happens (the command is dimmed). */
 export async function wakeHost(ip: string): Promise<void> {
   if (get(waking) !== null) return;
 
@@ -106,7 +106,7 @@ export async function wakeHost(ip: string): Promise<void> {
 
   waking.set(ip);
   try {
-    await TauriService.wakeHost(mac);
+    await TauriService.wakeHost(mac, ip);
     setHostNote(ip, `Wake-up packet sent to ${mac} at ${formatClock(new Date())}.`);
   } catch (error) {
     // Failures are alerts, never status lines (5.3): drop the host's

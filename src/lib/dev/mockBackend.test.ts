@@ -226,6 +226,29 @@ describe('app commands (inventory 4)', () => {
     );
   });
 
+  it('wakes only on a network this computer is connected to, as the backend does', async () => {
+    const mac = '58:FD:B1:3C:77:0E';
+    const refused = ' is not on a network this computer is connected to';
+
+    // The home /24, the wired /16, and a window that sends no address.
+    await expect(setup('?speed=0').backend.handle('wake_host', { mac, ip: '192.168.1.31' })).resolves.toBeNull();
+    await expect(setup('?speed=0').backend.handle('wake_host', { mac, ip: '10.20.9.9' })).resolves.toBeNull();
+
+    // The VPN's /32, another private network, and no interfaces at all.
+    await expect(setup('?speed=0').backend.handle('wake_host', { mac, ip: '10.8.0.2' })).rejects.toBe(
+      `10.8.0.2${refused}`
+    );
+    await expect(setup('?speed=0').backend.handle('wake_host', { mac, ip: '172.16.0.1' })).rejects.toBe(
+      `172.16.0.1${refused}`
+    );
+    await expect(setup('?speed=0&scenario=no-interfaces').backend.handle('wake_host', { mac, ip: '192.168.1.31' }))
+      .rejects.toBe(`192.168.1.31${refused}`);
+
+    await expect(setup('?speed=0').backend.handle('wake_host', { mac, ip: '192.168.1.300' })).rejects.toBe(
+      "Invalid IPv4 address '192.168.1.300'"
+    );
+  });
+
   it('reports no update, an update, or a failed check', async () => {
     await expect(setup('?speed=0').backend.handle('check_self_update')).resolves.toBeNull();
     await expect(setup('?speed=0&update=1').backend.handle('check_self_update')).resolves.toMatchObject({ version: '1.1.0' });

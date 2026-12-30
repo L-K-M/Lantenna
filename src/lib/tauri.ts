@@ -30,7 +30,7 @@ export class TauriService {
     return await invoke('get_system_colors');
   }
 
-  static async wakeHost(mac: string): Promise<void> {
-    await invoke('wake_host', { mac });
+  static async wakeHost(mac: string, ip: string): Promise<void> {
+    await invoke('wake_host', { mac, ip });
   }
 }
