@@ -880,6 +880,10 @@ them out of copies only makes the copy differ from the list it was made from.
 
 ### Drafts of this review
 
+These drafts came into `main` together, through the branch
+`review/all-drafts-2026-12`. The text below describes them as they were during
+the review.
+
 | # | what somebody using the app notices | best merged after |
 | --- | --- | --- |
 | #72 | Unknown makers are not asked about again every scan; old vendor cache entries leave by age. | - |
