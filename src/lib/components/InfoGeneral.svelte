@@ -284,7 +284,7 @@
     position: absolute;
     left: 10px;
     right: 10px;
-    top: 218px;
+    top: 236px;
     bottom: 4px;
     display: flex;
     flex-direction: column;
