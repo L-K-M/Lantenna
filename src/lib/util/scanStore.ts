@@ -910,7 +910,12 @@ function createScanStore() {
           };
         });
         finishHostScan(host.open_ports.length);
-        scanEvents.emit({ type: 'deep-scan-done', ip, openPorts: host.open_ports.length });
+        scanEvents.emit({
+          type: 'deep-scan-done',
+          ip,
+          openPorts: host.open_ports.length,
+          reachable: host.reachable
+        });
       } catch (error) {
         finishHostScan(null);
         scanEvents.emit({

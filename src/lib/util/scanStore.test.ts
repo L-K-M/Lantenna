@@ -231,7 +231,7 @@ it('emits the deep scan’s outcome', async () => {
   await scanStore.init();
 
   await scanStore.refreshHostPorts('192.168.1.31');
-  expect(events).toEqual([{ type: 'deep-scan-done', ip: '192.168.1.31', openPorts: 1 }]);
+  expect(events).toEqual([{ type: 'deep-scan-done', ip: '192.168.1.31', openPorts: 1, reachable: true }]);
   expect(get(scanProgress).hostScanProgress).toMatchObject({ running: false, found: 1 });
 
   answers.scan_host_ports = () => {
