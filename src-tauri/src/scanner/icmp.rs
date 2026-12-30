@@ -21,29 +21,6 @@ const ECHO_REQUEST: u8 = 8;
 const ECHO_REPLY: u8 = 0;
 static NEXT_ECHO_ID: AtomicU16 = AtomicU16::new(1);
 
-/// Whether an error means this system will not let us use an ICMP datagram
-/// socket at all (so the caller should use the `ping` program instead).
-pub(super) fn is_unavailable(error: &std::io::Error) -> bool {
-    if matches!(
-        error.kind(),
-        ErrorKind::PermissionDenied | ErrorKind::Unsupported
-    ) {
-        return true;
-    }
-
-    let raw = error.raw_os_error();
-    #[cfg(target_os = "linux")]
-    {
-        // EPERM, EACCES, ENOPROTOOPT, EPROTONOSUPPORT, EOPNOTSUPP, EAFNOSUPPORT
-        matches!(raw, Some(1 | 13 | 92 | 93 | 95 | 97))
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        // macOS/BSD equivalents of the same errors.
-        matches!(raw, Some(1 | 13 | 42 | 43 | 47 | 102))
-    }
-}
-
 /// Whether an unprivileged ICMP datagram socket can be opened here. This is
 /// the cheap pre-check for choosing between our own probes and the `ping`
 /// program; a failure finding a socket is not an error.
@@ -107,8 +84,8 @@ fn is_echo_reply(data: &[u8], expected_id: Option<u16>) -> bool {
 /// Sends one ICMP echo request and waits for its reply.
 ///
 /// Returns `Ok(Some(rtt))` for a reply, `Ok(None)` when the address did not
-/// answer within `wait`, and `Err` only when the socket could not be used
-/// (which callers treat as "this system needs the ping program").
+/// answer within `wait`, and `Err` when this socket could not be used for
+/// this address (callers treat that as no answer).
 pub(super) async fn echo(ip: Ipv4Addr, wait: Duration) -> std::io::Result<Option<Duration>> {
     let started = Instant::now();
     let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::ICMPV4))?;
@@ -121,7 +98,17 @@ pub(super) async fn echo(ip: Ipv4Addr, wait: Duration) -> std::io::Result<Option
         Err(_) => return Ok(None),
     }
 
-    let (packet, id) = echo_packet();
+    #[cfg(target_os = "linux")]
+    let (packet, expected_id) = {
+        let (packet, _id) = echo_packet();
+        (packet, None)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let (packet, expected_id) = {
+        let (packet, id) = echo_packet();
+        (packet, Some(id))
+    };
+
     match timeout(wait.saturating_sub(started.elapsed()), socket.send(&packet)).await {
         Ok(Ok(_)) => {}
         Ok(Err(error)) => return Err(error),
@@ -130,10 +117,6 @@ pub(super) async fn echo(ip: Ipv4Addr, wait: Duration) -> std::io::Result<Option
 
     // Linux replaces the identifier and sequence number with the socket's
     // own, and only delivers that socket's replies. macOS keeps ours.
-    #[cfg(target_os = "linux")]
-    let expected_id = None;
-    #[cfg(not(target_os = "linux"))]
-    let expected_id = Some(id);
 
     let deadline = started + wait;
     let mut reply = [0u8; 128];
@@ -158,17 +141,6 @@ pub(super) async fn echo(ip: Ipv4Addr, wait: Duration) -> std::io::Result<Option
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn unavailable_error_classification() {
-        let denied = std::io::Error::from(ErrorKind::PermissionDenied);
-        let unsupported = std::io::Error::from(ErrorKind::Unsupported);
-        let refused = std::io::Error::from_raw_os_error(111);
-
-        assert!(is_unavailable(&denied));
-        assert!(is_unavailable(&unsupported));
-        assert!(!is_unavailable(&refused));
-    }
 
     #[test]
     fn checksum_matches_a_reference_echo_request() {
@@ -196,17 +168,13 @@ mod tests {
 
     #[tokio::test]
     async fn loopback_echo_replies_when_an_icmp_socket_is_available() {
-        if socket_available() {
-            match echo(Ipv4Addr::LOCALHOST, Duration::from_millis(500)).await {
-                Ok(Some(rtt)) => assert!(rtt <= Duration::from_millis(500)),
-                Ok(None) => panic!("loopback did not answer an ICMP echo"),
-                Err(error) => panic!("loopback echo failed: {error}"),
-            }
-        } else {
-            assert!(is_unavailable(
-                &Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::ICMPV4))
-                    .expect_err("socket availability matches creation")
-            ));
+        if !socket_available() {
+            return;
+        }
+        match echo(Ipv4Addr::LOCALHOST, Duration::from_millis(500)).await {
+            Ok(Some(rtt)) => assert!(rtt <= Duration::from_millis(500)),
+            Ok(None) => panic!("loopback did not answer an ICMP echo"),
+            Err(error) => panic!("loopback echo failed: {error}"),
         }
     }
 }

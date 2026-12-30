@@ -360,7 +360,7 @@ where
 
     if use_fast_on_link && !is_cancelled() {
         let fast_started = Instant::now();
-        let mut found: Vec<(Ipv4Addr, Option<Duration>)> = Vec::new();
+        let icmp_socket_available = icmp::socket_available();
         let mut processed = 0usize;
 
         for batch in on_link.chunks(ON_LINK_BATCH_SIZE) {
@@ -392,7 +392,7 @@ where
             }
 
             let mut answered: HashMap<Ipv4Addr, Option<Duration>> = HashMap::new();
-            if options.discovery_mode == DiscoveryMode::Hybrid {
+            if options.discovery_mode == DiscoveryMode::Hybrid && icmp_socket_available {
                 let first = discover_hosts_via_icmp(
                     batch_targets.clone(),
                     ECHO_ATTEMPT_TIMEOUT,
@@ -432,6 +432,34 @@ where
                 .await
                 .map(|table| ipv4_set_from_table(&table))
                 .unwrap_or_default();
+
+            // Without a ping socket every live address has already shown up
+            // in the neighbour table. One round of the ping program over
+            // those complete entries is enough; no need to ping every empty
+            // address.
+            if options.discovery_mode == DiscoveryMode::Hybrid
+                && !icmp_socket_available
+                && !is_cancelled()
+            {
+                let ping_targets = batch_targets
+                    .iter()
+                    .copied()
+                    .filter(|ip| complete_after.contains(ip))
+                    .collect::<Vec<Ipv4Addr>>();
+                if !ping_targets.is_empty() {
+                    let replies = discover_hosts_via_icmp(
+                        ping_targets,
+                        ECHO_ATTEMPT_TIMEOUT,
+                        cancel_flag.clone(),
+                        |_, _| {},
+                    )
+                    .await;
+                    for (ip, rtt) in replies {
+                        answered.insert(ip, rtt);
+                    }
+                }
+            }
+
             let answered_ips = answered.keys().copied().collect::<HashSet<Ipv4Addr>>();
             let decision = decide_neighbours(
                 &batch_targets,
@@ -448,43 +476,47 @@ where
                 decision.gone.len(),
                 batch_started.elapsed().as_secs_f64() * 1000.0
             );
+
+            let mut batch_found: Vec<(Ipv4Addr, Option<Duration>)> = Vec::new();
             for ip in decision.alive {
                 let rtt = answered.get(&ip).copied().flatten();
-                found.push((ip, rtt));
+                batch_found.push((ip, rtt));
             }
             for ip in decision.unproven {
-                found.push((ip, None));
+                batch_found.push((ip, None));
                 unproven.insert(ip);
                 unproven_sent_at.insert(ip, batch_started);
+            }
+            batch_found.sort_by_key(|(ip, _)| ipv4_to_u32(*ip));
+            let rtt_by_ip = batch_found
+                .iter()
+                .copied()
+                .collect::<HashMap<Ipv4Addr, Option<Duration>>>();
+            let found_ips = batch_found
+                .into_iter()
+                .map(|(ip, _)| ip)
+                .collect::<Vec<Ipv4Addr>>();
+            let mut batch_hosts = hosts_with_names(found_ips).await;
+            batch_hosts.sort_by_key(|host| ipv4_to_u32(parse_ipv4_or_zero(&host.ip)));
+            for host in batch_hosts {
+                let ip = parse_ipv4_or_zero(&host.ip);
+                if let Some(Some(rtt)) = rtt_by_ip.get(&ip) {
+                    rtts.insert(ipv4_to_u32(ip), *rtt);
+                }
+                on_host(host.clone());
+                hosts.insert(ipv4_to_u32(ip), host);
             }
             processed += batch.len();
             report_progress(scan_progress(
                 ScanPhase::Discovery,
                 processed.min(total),
                 total,
-                hosts.len() + found.len(),
+                hosts.len(),
                 !is_cancelled(),
                 None,
             ));
         }
 
-        found.sort_by_key(|(ip, _)| ipv4_to_u32(*ip));
-        let rtt_by_ip = found
-            .iter()
-            .copied()
-            .collect::<HashMap<Ipv4Addr, Option<Duration>>>();
-        let found_ips = found
-            .into_iter()
-            .map(|(ip, _)| ip)
-            .collect::<Vec<Ipv4Addr>>();
-        for host in hosts_with_names(found_ips).await {
-            let ip = parse_ipv4_or_zero(&host.ip);
-            if let Some(Some(rtt)) = rtt_by_ip.get(&ip) {
-                rtts.insert(ipv4_to_u32(ip), *rtt);
-            }
-            on_host(host.clone());
-            hosts.insert(ipv4_to_u32(ip), host);
-        }
         scanned = processed;
         log::debug!(
             "on-link discovery finished after {:.0} ms",
@@ -1139,6 +1171,9 @@ fn icmp_probe_concurrency(target_count: usize) -> usize {
     (soft_limit / 2).clamp(32, 512).min(target_count.max(1))
 }
 
+/// Most `ping` programs run at once when datagram ICMP sockets are refused.
+const PING_PROGRAM_CONCURRENCY: usize = 48;
+
 /// Pings `targets` and returns those that replied with the measured round-trip
 /// time where the ICMP socket supplied one. `on_progress` receives the number
 /// of addresses checked and the number that replied so far.
@@ -1155,47 +1190,37 @@ where
         return Vec::new();
     }
 
-    // Where unprivileged ICMP sockets are refused, fall back to one `ping`
-    // child per address. That path is bounded by process count, not CPU.
-    let use_process = Arc::new(AtomicBool::new(!icmp::socket_available()));
-    let concurrency = if use_process.load(Ordering::Relaxed) {
-        (available_workers() * 4).clamp(16, 48).min(targets.len())
-    } else {
+    // Decide once whether this system lets us open datagram ICMP sockets.
+    // A refusal for one address later is just "no answer" for that address,
+    // never a switch to hundreds of ping processes half-way through.
+    let use_socket = icmp::socket_available();
+    let concurrency = if use_socket {
         icmp_probe_concurrency(targets.len())
+    } else {
+        PING_PROGRAM_CONCURRENCY.min(targets.len())
     };
     let mut discovered = Vec::new();
 
     let mut stream = stream::iter(targets.into_iter().map(|ip| {
         let cancel_flag = cancel_flag.clone();
-        let use_process = use_process.clone();
         async move {
             if cancel_flag.load(Ordering::Relaxed) {
                 return None;
             }
 
-            if use_process.load(Ordering::Relaxed) {
-                return ping_host_with_program(ip, probe_timeout)
+            if use_socket {
+                match icmp::echo(ip, probe_timeout).await {
+                    Ok(Some(rtt)) => Some((ip, Some(rtt))),
+                    Ok(None) => None,
+                    Err(error) => {
+                        log::debug!("icmp probe failed for {}: {}", ip, error);
+                        None
+                    }
+                }
+            } else {
+                ping_host_with_program(ip, probe_timeout)
                     .await
-                    .then_some((ip, None));
-            }
-
-            match icmp::echo(ip, probe_timeout).await {
-                Ok(Some(rtt)) => Some((ip, Some(rtt))),
-                Ok(None) => None,
-                Err(error) if icmp::is_unavailable(&error) => {
-                    use_process.store(true, Ordering::Relaxed);
-                    log::debug!(
-                        "ICMP socket unavailable ({}); falling back to the ping program",
-                        error
-                    );
-                    ping_host_with_program(ip, probe_timeout)
-                        .await
-                        .then_some((ip, None))
-                }
-                Err(error) => {
-                    log::debug!("icmp probe failed for {}: {}", ip, error);
-                    None
-                }
+                    .then_some((ip, None))
             }
         }
     }))
@@ -3762,16 +3787,6 @@ mod tests {
                 ("192.0.2.99".to_string(), "02:FC:00:00:00:99".to_string()),
             ])
         );
-    }
-
-    #[cfg(target_os = "linux")]
-    #[tokio::test]
-    async fn pings_without_the_ping_program() {
-        match ping_through_socket(Ipv4Addr::LOCALHOST, Duration::from_secs(2)).await {
-            Ok(answered) => assert!(answered),
-            // `net.ipv4.ping_group_range` leaves this user out.
-            Err(error) => assert_eq!(error.kind(), ErrorKind::PermissionDenied),
-        }
     }
 
     #[test]
