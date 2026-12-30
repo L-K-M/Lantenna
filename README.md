@@ -123,6 +123,46 @@ Bundles for the host architecture are written below
 `.AppImage` on Linux. `scripts/build-rpm.sh` repacks the `.deb` as an `.rpm`
 (needs `rpmbuild`), and `scripts/build-flatpak.sh` as a `.flatpak`.
 
+## Commands
+
+Every command is in the menu bar (on Linux, inside the window), and a host's
+commands are also in its contextual menu.
+
+- **Application menu** (the Apple menu on macOS, the antenna on Linux): About
+  Lantenna…, and Check for Updates…, which asks GitHub for the latest release
+  now.
+- **File**: Close Window (⌘W).
+- **Edit**: Undo, Cut, Copy, Paste and Select All in text fields. With the list
+  focused, Copy (⌘C) copies the selected host's IP address. Copy IP Address,
+  Copy Host Name, Copy Detected Name and Copy MAC Address copy that value of
+  the selected host. Copy Host List copies the listed hosts as tab-separated
+  text, the cells as the list shows them. Find (⌘F) moves to the Find field.
+- **Scan**: Scan Network (⌘R) or Stop Scan (⌘.). Hosts found before you stop
+  are kept. Below that, the interface to scan and the depth. Fast checks
+  common ports and finds hosts over TCP only. Balanced checks more ports and
+  also pings quiet addresses. Thorough also checks every port from 1 to 2048
+  and takes longest. Subnets with more than 4,096 addresses are sampled
+  evenly.
+- **Host**: Open (⌘O) opens the host's web page, file server, remote login or
+  screen sharing, whichever it offers first; the entries below Open choose
+  one of them. Get Info (⌘I) shows the host in the Host Information pane.
+  Rename… gives it a name of your own; Clear Custom Name returns to the
+  detected one. Deep Scan (⌘D) checks every port from 1 to 2048 on the host,
+  plus the Balanced ports above 2048. Wake sends a Wake-on-LAN packet to the
+  host's MAC address; the device wakes only if Wake-on-LAN is on in its
+  settings. Hide Host takes the host out of the list.
+- **Favorites**: add or remove the selected host, and jump to a favorite. A
+  favorite stays in the list even when a scan does not find it, and is
+  listed first.
+- **View**: as List or as Icons; All Hosts, Favorite Hosts or New Hosts; Show
+  Hidden Hosts lists hidden hosts again, in gray; Hide Host Information; Zoom
+  Window; Collapse Window.
+- **Help**: Show Balloons, and Lantenna Help, which opens this page.
+
+The Find field shows only the hosts that match what you type: a name, IP
+address, vendor, kind, MAC address, port number or service. Separate words to
+match all of them; Escape clears the field.
+
 ## License
 
 Lantenna bundles Tauri and its Rust crates, the Rust standard library, and the
