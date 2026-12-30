@@ -337,6 +337,42 @@ describe('keyboard', () => {
     expect(document.activeElement).toBe(tileOf(container, '10.0.0.2'));
   });
 
+  it('does not toggle a favorite with Space without a selection or on auto-repeat', async () => {
+    const { container } = render(HostIconView);
+    const grid = gridOf(container);
+
+    await fireEvent.keyDown(grid, { key: ' ' });
+    expect(get(scanStore).favoriteIps).toEqual(['10.0.0.3', '10.0.0.50']);
+
+    scanStore.setSelectedHost('10.0.0.1');
+    await fireEvent.keyDown(grid, { key: ' ', repeat: true });
+    expect(get(scanStore).favoriteIps).toEqual(['10.0.0.3', '10.0.0.50']);
+  });
+
+  it('toggles the selected host’s star with Space, but not while typing a name', async () => {
+    scanStore.setSelectedHost('10.0.0.2');
+    const { container } = render(HostIconView);
+    const grid = gridOf(container);
+    const tile = tileOf(container, '10.0.0.2');
+    tile.focus();
+
+    await fireEvent.keyDown(tile, { key: ' ' });
+    await nextFrame();
+    expect(get(scanStore).favoriteIps).toContain('10.0.0.2');
+    expect(tileOf(container, '10.0.0.2').querySelector('.lan-tile-badge')).not.toBeNull();
+    expect(document.activeElement).toBe(tileOf(container, '10.0.0.2'));
+
+    await fireEvent.keyDown(tileOf(container, '10.0.0.2'), { key: ' ' });
+    await nextFrame();
+    expect(get(scanStore).favoriteIps).not.toContain('10.0.0.2');
+
+    // Once typing has started, a space belongs to the name being typed.
+    await fireEvent.keyDown(grid, { key: 'p' });
+    await fireEvent.keyDown(grid, { key: ' ' });
+    expect(get(scanStore).selectedHostIp).toBe('10.0.0.2');
+    expect(get(scanStore).favoriteIps).not.toContain('10.0.0.2');
+  });
+
   it('selects a tile the keyboard reaches by Tab', async () => {
     const { container } = render(HostIconView);
     tileOf(container, '10.0.0.3').focus();

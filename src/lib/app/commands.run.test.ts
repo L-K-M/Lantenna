@@ -33,7 +33,8 @@ vi.mock('#lib/util/scanStore.ts', async (importOriginal) => {
       toggleHidden: vi.fn(),
       toggleFavorite: vi.fn(),
       setShowHiddenEntries: vi.fn(),
-      setSelectedHost: vi.fn()
+      setSelectedHost: vi.fn(),
+      setQuery: vi.fn()
     }
   };
 });
@@ -267,6 +268,17 @@ it('opens Lantenna Help, checks for updates, shows About', async () => {
     explanation: 'Finds the computers and devices on your network.\n\ngithub.com/L-K-M/Lantenna',
     buttons: { ok: 'OK' }
   });
+});
+
+it('clears the Find query only when there is one', () => {
+  fake.store.set({ ...IDLE_STORE, query: 'printer' });
+  go('edit.clearQuery');
+  expect(scanStore.setQuery).toHaveBeenCalledExactlyOnceWith('');
+
+  vi.mocked(scanStore.setQuery).mockClear();
+  fake.store.set({ ...IDLE_STORE, query: '' });
+  go('edit.clearQuery');
+  expect(scanStore.setQuery).not.toHaveBeenCalled();
 });
 
 it('focuses Find and selects its text', () => {

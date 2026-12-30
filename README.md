@@ -22,9 +22,11 @@ page, file server, remote login or screen sharing.
   Control-click or right-click a host, or empty space in the list, for a
   contextual menu.
 - Keys (Control instead of Command on Linux): ⌘R Scan, ⌘. Stop, ⌘F Find,
-  ⌘O Open, ⌘I Get Info, ⌘D Deep Scan, ⌘W Close Window. While the list
-  has the keyboard, ⌘C copies the selected host's IP address and ⌘⌫
-  (Control-Backspace on Linux) hides or shows it.
+  ⌘O Open, ⌘I Get Info, ⌘D Deep Scan, ⌘W Close Window. While the list or
+  the icon grid has the keyboard, ⌘C copies the selected host's IP address
+  (Control-C on Linux copies it through the Edit menu), Space toggles its
+  star, Esc clears the Find filter, and ⌘⌫ (Control-Backspace on Linux)
+  hides or shows it.
 - Click a star to make a host a favorite; the Favorites menu jumps to it.
 - Edit > Copy Host List copies the listed hosts as tab-separated text, CSV or
   JSON. File > Save Network Survey (⌘S) writes a printable HTML report to

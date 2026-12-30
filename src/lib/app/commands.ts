@@ -82,6 +82,7 @@ export type CommandId =
   | 'edit.copyHostListCsv'
   | 'edit.copyHostListJson'
   | 'edit.find'
+  | 'edit.clearQuery'
   | 'scan.toggle'
   | 'scan.interface'
   | 'scan.depth'
@@ -254,6 +255,8 @@ function describeIgnoringModal(ref: CommandRef, ctx: CommandContext, place: Comm
       return { title: 'Copy Host List as JSON', enabled: ctx.model.rows.length > 0 };
     case 'edit.find':
       return { title: 'Find', enabled: true, key: 'F' };
+    case 'edit.clearQuery':
+      return { title: 'Clear Find', enabled: store.query.length > 0 };
 
     case 'scan.toggle': {
       if (store.stopping) return dimmed('Stopping…', { key: '.' });
@@ -414,6 +417,9 @@ export function run(ref: CommandRef): void {
       return;
     case 'edit.find':
       focusFind();
+      return;
+    case 'edit.clearQuery':
+      scanStore.setQuery('');
       return;
 
     case 'scan.toggle':

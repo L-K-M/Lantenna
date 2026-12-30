@@ -92,7 +92,7 @@ export const SORT_ORDER_BALLOON = 'Sort order button\n\nReverses the order of th
 
 /** The list's grid and the icon grid. */
 export const HOST_LIST_BALLOON =
-  'Host list\n\nThe computers and devices Lantenna found. To open a host, double-click it. For more commands, Control-click it.';
+  'Host list\n\nThe computers and devices Lantenna found. To open a host, double-click it, or select it and press Return. Press Space to toggle the selected host’s favorite. For more commands, Control-click it.';
 
 export const TAB_BALLOON: Readonly<Record<InfoTab, string>> = {
   general: 'General tab\n\nShows the host’s name, addresses and state.',
