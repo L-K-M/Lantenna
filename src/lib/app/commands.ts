@@ -246,6 +246,9 @@ function describeIgnoringModal(ref: CommandRef, ctx: CommandContext, place: Comm
     case 'scan.toggle': {
       if (store.stopping) return dimmed('Stopping…', { key: '.' });
       if (store.scanning) return { title: 'Stop Scan', enabled: true, key: '.' };
+      if (ctx.progress.hostScanProgress?.running) {
+        return { title: 'Stop Deep Scan', enabled: true, key: '.' };
+      }
 
       const resolvable = findInterfaceByKey(store.interfaces, store.selectedInterface) !== null;
       return { title: 'Scan Network', enabled: resolvable && !store.loading, key: 'R' };
@@ -397,6 +400,7 @@ export function run(ref: CommandRef): void {
 
     case 'scan.toggle':
       if (ctx.store.scanning) void scanStore.cancelScan();
+      else if (ctx.progress.hostScanProgress?.running) void scanStore.cancelDeepScan();
       else void scanStore.startScan();
       return;
     case 'scan.interface':

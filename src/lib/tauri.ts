@@ -14,6 +14,10 @@ export class TauriService {
     await invoke('cancel_scan');
   }
 
+  static async cancelHostScan(): Promise<void> {
+    await invoke('cancel_host_scan');
+  }
+
   static async getScanResults(): Promise<ScanResult | null> {
     return await invoke('get_scan_results');
   }

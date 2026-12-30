@@ -225,6 +225,9 @@ function onScanEvent(e: ScanEvent): void {
     case 'deep-scan-done':
       setHostNote(e.ip, `Deep scan finished at ${formatClock(new Date())}: ${openPortsText(e.openPorts)}.`);
       return;
+    case 'deep-scan-cancelled':
+      setHostNote(e.ip, 'Deep scan stopped.');
+      return;
     case 'deep-scan-failed':
       // Failures are alerts, never status lines: drop the host's older
       // note, which no longer describes it.

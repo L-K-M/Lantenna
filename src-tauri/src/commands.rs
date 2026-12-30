@@ -24,6 +24,8 @@ pub struct AppState {
 pub struct ScanManager {
     running: AtomicBool,
     cancel_flag: Arc<AtomicBool>,
+    host_running: AtomicBool,
+    host_cancel_flag: Arc<AtomicBool>,
 }
 
 impl ScanManager {
@@ -31,6 +33,8 @@ impl ScanManager {
         Self {
             running: AtomicBool::new(false),
             cancel_flag: Arc::new(AtomicBool::new(false)),
+            host_running: AtomicBool::new(false),
+            host_cancel_flag: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -63,6 +67,27 @@ impl ScanManager {
     pub fn cancel_token(&self) -> Arc<AtomicBool> {
         self.cancel_flag.clone()
     }
+
+    /// Starts a single-host scan and returns its cancel flag, or `None` if a
+    /// single-host scan is already running.
+    pub fn start_host_scan(&self) -> Option<Arc<AtomicBool>> {
+        self.host_running
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .ok()?;
+        self.host_cancel_flag.store(false, Ordering::SeqCst);
+        Some(self.host_cancel_flag.clone())
+    }
+
+    pub fn finish_host_scan(&self) {
+        self.host_running.store(false, Ordering::SeqCst);
+        self.host_cancel_flag.store(false, Ordering::SeqCst);
+    }
+
+    pub fn cancel_host_scan(&self) {
+        if self.host_running.load(Ordering::SeqCst) {
+            self.host_cancel_flag.store(true, Ordering::SeqCst);
+        }
+    }
 }
 
 /// Marks the scan manager idle when dropped, so a scan task that ends in any
@@ -78,6 +103,22 @@ impl ScanRunGuard {
 impl Drop for ScanRunGuard {
     fn drop(&mut self) {
         self.0.finish();
+    }
+}
+
+/// Marks the single-host scan idle when dropped, including on panic or
+/// cancellation.
+struct HostScanGuard(Arc<ScanManager>);
+
+impl HostScanGuard {
+    fn new(manager: Arc<ScanManager>) -> Self {
+        Self(manager)
+    }
+}
+
+impl Drop for HostScanGuard {
+    fn drop(&mut self) {
+        self.0.finish_host_scan();
     }
 }
 
@@ -184,6 +225,12 @@ pub async fn cancel_scan(state: State<'_, AppState>) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub async fn cancel_host_scan(state: State<'_, AppState>) -> Result<(), String> {
+    state.scan_manager.cancel_host_scan();
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn get_scan_results(state: State<'_, AppState>) -> Result<Option<ScanResult>, String> {
     state
         .storage
@@ -198,6 +245,11 @@ pub async fn scan_host_ports(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Host, String> {
+    let Some(cancel_flag) = state.scan_manager.start_host_scan() else {
+        return Err("A deep scan is already running".to_string());
+    };
+    let _running = HostScanGuard::new(state.scan_manager.clone());
+
     let timeout_ms = match profile {
         PortProfile::Quick => 220,
         PortProfile::Standard => 280,
@@ -207,12 +259,19 @@ pub async fn scan_host_ports(
     let target_ip = ip.clone();
     let mut last_emitted_scanned = 0usize;
     let mut last_emit_at = Instant::now() - Duration::from_millis(250);
+    let mut last_scanned = 0usize;
+    let mut last_total = 0usize;
+    let mut last_found = 0usize;
 
-    let host = match scanner::scan_single_host_with_progress(
+    let outcome = scanner::scan_single_host_with_cancel(
         ip,
         profile,
         timeout_ms,
+        cancel_flag.clone(),
         |scanned, total, found| {
+            last_scanned = scanned;
+            last_total = total;
+            last_found = found;
             let now = Instant::now();
             let should_emit = scanned == 0
                 || scanned >= total
@@ -240,8 +299,10 @@ pub async fn scan_host_ports(
             );
         },
     )
-    .await
-    {
+    .await;
+
+    let cancelled = cancel_flag.load(Ordering::Relaxed);
+    let host = match outcome {
         Ok(host) => host,
         Err(error) => {
             let _ = app.emit_to(
@@ -249,9 +310,9 @@ pub async fn scan_host_ports(
                 "host-scan-progress",
                 ScanProgress {
                     phase: ScanPhase::Ports,
-                    scanned: 0,
-                    total: 1,
-                    found: 0,
+                    scanned: last_scanned,
+                    total: last_total.max(1),
+                    found: last_found,
                     running: false,
                     current_ip: Some(target_ip),
                 },
@@ -260,15 +321,27 @@ pub async fn scan_host_ports(
         }
     };
 
-    let host = scanner::enrich_host_with_cache(host, state.storage.clone()).await;
+    // A stopped scan finishes at once with the ports found so far; there is
+    // no point resolving or fingerprinting a host the user just stopped.
+    let host = if cancelled {
+        host
+    } else {
+        scanner::enrich_host_with_cache(host, state.storage.clone()).await
+    };
+    let (scanned, total) = if cancelled {
+        (last_scanned, last_total.max(1))
+    } else {
+        let total = last_total.max(1);
+        (total, total)
+    };
 
     let _ = app.emit_to(
         "main",
         "host-scan-progress",
         ScanProgress {
             phase: ScanPhase::Ports,
-            scanned: 1,
-            total: 1,
+            scanned,
+            total,
             found: host.open_ports.len(),
             running: false,
             current_ip: Some(host.ip.clone()),
@@ -332,6 +405,31 @@ mod tests {
         assert!(
             manager.start(),
             "a new scan must be able to start after a crash"
+        );
+    }
+
+    #[test]
+    fn host_scan_guard_releases_the_slot_and_cancel_is_per_host_scan() {
+        let manager = Arc::new(ScanManager::new());
+
+        let first = manager.start_host_scan().expect("first host scan starts");
+        assert!(manager.start_host_scan().is_none());
+        manager.cancel_host_scan();
+        assert!(first.load(Ordering::SeqCst));
+
+        let guarded = manager.clone();
+        let outcome = catch_unwind(AssertUnwindSafe(move || {
+            let _running = HostScanGuard::new(guarded);
+            panic!("simulated deep scan crash");
+        }));
+        assert!(outcome.is_err());
+
+        let second = manager
+            .start_host_scan()
+            .expect("slot released after crash");
+        assert!(
+            !second.load(Ordering::SeqCst),
+            "a new host scan starts fresh"
         );
     }
 }

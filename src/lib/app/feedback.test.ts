@@ -326,6 +326,17 @@ it('words the deep scan result for one port and none', async () => {
   expect(get(f.hostNote)?.text).toMatch(/: no open ports\.$/);
 });
 
+it('notes a stopped deep scan without an alert', async () => {
+  const f = await load();
+  dispose = f.installFeedback();
+  f.scanStore.setSelectedHost('192.168.1.31');
+
+  f.scanEvents.emit({ type: 'deep-scan-cancelled', ip: '192.168.1.31' });
+
+  expect(get(f.hostNote)?.text).toBe('Deep scan stopped.');
+  expect(osm.showAlert).not.toHaveBeenCalled();
+});
+
 it('notes a deep scan race and drops the note of a failed one', async () => {
   const f = await load();
   dispose = f.installFeedback();

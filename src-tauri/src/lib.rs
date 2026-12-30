@@ -52,6 +52,7 @@ pub fn run() {
             commands::get_network_interfaces,
             commands::start_scan,
             commands::cancel_scan,
+            commands::cancel_host_scan,
             commands::get_scan_results,
             commands::scan_host_ports,
             commands::open_external_url,

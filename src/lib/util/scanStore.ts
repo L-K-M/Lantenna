@@ -435,6 +435,7 @@ function createScanStore() {
   let latestScanHostIps: string[] = [];
   let activeComparisonEnabled = false;
   let activeBaselineIps = new Set<string>();
+  let deepScanCancelled = false;
 
   function rememberFavoriteHost(host: Host, favoriteIps: string[]) {
     if (!favoriteIps.includes(host.ip)) {
@@ -861,12 +862,29 @@ function createScanStore() {
         scanEvents.emit({ type: 'cancel-failed', message: errorMessage(error, 'Failed to cancel scan') });
       }
     },
+    cancelDeepScan: async () => {
+      if (!currentProgress.hostScanProgress?.running) {
+        return;
+      }
+
+      deepScanCancelled = true;
+      try {
+        await TauriService.cancelHostScan();
+      } catch (error) {
+        deepScanCancelled = false;
+        scanEvents.emit({
+          type: 'cancel-failed',
+          message: errorMessage(error, 'Failed to stop the deep scan')
+        });
+      }
+    },
     refreshHostPorts: async (ip: string, profile: PortProfile = 'deep') => {
       if (currentProgress.hostScanProgress?.running) {
         scanEvents.emit({ type: 'deep-scan-busy', ip });
         return;
       }
 
+      deepScanCancelled = false;
       scanProgress.update((value) => ({
         ...value,
         hostScanProgress: {
@@ -885,16 +903,27 @@ function createScanStore() {
             return value;
           }
 
+          const current = value.hostScanProgress;
           const finished =
             found === null
-              ? { ...value.hostScanProgress, running: false }
-              : { ...value.hostScanProgress, scanned: 1, total: 1, found, running: false };
+              ? { ...current, running: false }
+              : {
+                  ...current,
+                  scanned: current.total > 0 ? current.total : current.scanned,
+                  found,
+                  running: false
+                };
           return { ...value, hostScanProgress: finished };
         });
       };
 
       try {
         const host = await TauriService.scanHostPorts(ip, profile);
+        if (deepScanCancelled) {
+          finishHostScan(null);
+          scanEvents.emit({ type: 'deep-scan-cancelled', ip });
+          return;
+        }
         update((state) => {
           rememberFavoriteHost(host, state.favoriteIps);
           const staleFavoriteIps = state.staleFavoriteIps.filter((item) => item !== host.ip);
@@ -913,6 +942,10 @@ function createScanStore() {
         scanEvents.emit({ type: 'deep-scan-done', ip, openPorts: host.open_ports.length });
       } catch (error) {
         finishHostScan(null);
+        if (deepScanCancelled) {
+          scanEvents.emit({ type: 'deep-scan-cancelled', ip });
+          return;
+        }
         scanEvents.emit({
           type: 'deep-scan-failed',
           ip,
