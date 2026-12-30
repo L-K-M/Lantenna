@@ -24,7 +24,7 @@ use std::time::Instant;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::process::Command as TokioCommand;
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::{oneshot, Mutex, Semaphore};
 use tokio::time::{sleep, timeout, Duration};
 
 /// Ports probed on every target address to find live hosts. A host is live
@@ -1023,7 +1023,62 @@ async fn resolve_hostname_with_timeout(ip: Ipv4Addr, max_wait: Duration) -> Opti
     timeout(max_wait, resolve_hostname(ip)).await.ok().flatten()
 }
 
-type SharedVendorCache = Arc<Mutex<HashMap<String, String>>>;
+#[derive(Default)]
+struct PendingVendorLookups {
+    vendors: HashMap<String, String>,
+    misses: HashSet<String>,
+    /// OUIs another host is already asking about in this scan, with the
+    /// hosts waiting for that answer.
+    in_flight: HashMap<String, Vec<oneshot::Sender<VendorLookup>>>,
+}
+
+type SharedVendorCache = Arc<Mutex<PendingVendorLookups>>;
+
+enum VendorClaim {
+    Done(VendorLookup),
+    Wait(oneshot::Receiver<VendorLookup>),
+    Claimed,
+}
+
+/// Returns the remembered answer for `oui`, joins an in-flight lookup, or
+/// claims it so exactly one request leaves the machine per OUI per scan.
+async fn claim_vendor_lookup(pending: &SharedVendorCache, oui: &str) -> VendorClaim {
+    let mut cache = pending.lock().await;
+    if let Some(vendor) = cache.vendors.get(oui) {
+        return VendorClaim::Done(VendorLookup::Found(vendor.clone()));
+    }
+    if cache.misses.contains(oui) {
+        return VendorClaim::Done(VendorLookup::NoMatch);
+    }
+    if let Some(waiters) = cache.in_flight.get_mut(oui) {
+        let (sender, receiver) = oneshot::channel();
+        waiters.push(sender);
+        return VendorClaim::Wait(receiver);
+    }
+    cache.in_flight.insert(oui.to_string(), Vec::new());
+    VendorClaim::Claimed
+}
+
+async fn finish_vendor_lookup(pending: &SharedVendorCache, oui: &str, result: VendorLookup) {
+    let waiters = {
+        let mut cache = pending.lock().await;
+        let waiters = cache.in_flight.remove(oui).unwrap_or_default();
+        match &result {
+            VendorLookup::Found(vendor) => {
+                cache.vendors.insert(oui.to_string(), vendor.clone());
+            }
+            VendorLookup::NoMatch => {
+                cache.misses.insert(oui.to_string());
+            }
+            VendorLookup::Unavailable => {}
+        }
+        waiters
+    };
+
+    for sender in waiters {
+        let _ = sender.send(result.clone());
+    }
+}
 
 fn enrichment_concurrency() -> usize {
     available_workers().clamp(2, 12)
@@ -1031,18 +1086,22 @@ fn enrichment_concurrency() -> usize {
 
 async fn snapshot_pending_vendors(
     pending_vendor_cache: &SharedVendorCache,
-) -> Vec<(String, String)> {
+) -> (Vec<(String, String)>, Vec<String>) {
     let cache = pending_vendor_cache.lock().await;
-    cache
+    let vendors = cache
+        .vendors
         .iter()
         .map(|(oui, vendor)| (oui.clone(), vendor.clone()))
-        .collect()
+        .collect();
+    let misses = cache.misses.iter().cloned().collect();
+    (vendors, misses)
 }
 
 pub async fn enrich_hosts_with_cache(hosts: Vec<Host>, storage: Arc<Storage>) -> Vec<Host> {
     let arp_table = Arc::new(read_arp_table().await);
     let mdns_services_by_host = Arc::new(sweep_mdns_services().await);
-    let pending_vendor_cache: SharedVendorCache = Arc::new(Mutex::new(HashMap::new()));
+    let pending_vendor_cache: SharedVendorCache =
+        Arc::new(Mutex::new(PendingVendorLookups::default()));
     let concurrency = enrichment_concurrency().min(hosts.len().max(1));
 
     let mut indexed_hosts = Vec::with_capacity(hosts.len());
@@ -1082,9 +1141,9 @@ pub async fn enrich_hosts_with_cache(hosts: Vec<Host>, storage: Arc<Storage>) ->
         .map(|(_, host)| host)
         .collect::<Vec<Host>>();
 
-    let new_vendors = snapshot_pending_vendors(&pending_vendor_cache).await;
+    let (new_vendors, new_vendor_misses) = snapshot_pending_vendors(&pending_vendor_cache).await;
 
-    if let Err(error) = storage.cache_vendors(new_vendors) {
+    if let Err(error) = storage.record_vendor_lookups(new_vendors, new_vendor_misses) {
         log::warn!("Failed to persist OUI vendor cache: {}", error);
     }
 
@@ -1104,7 +1163,8 @@ pub async fn enrich_host_with_cache(mut host: Host, storage: Arc<Storage>) -> Ho
         .and_then(|ip| mdns_services_by_host.get(&ip))
         .map(|services| services.as_slice())
         .unwrap_or_default();
-    let pending_vendor_cache: SharedVendorCache = Arc::new(Mutex::new(HashMap::new()));
+    let pending_vendor_cache: SharedVendorCache =
+        Arc::new(Mutex::new(PendingVendorLookups::default()));
 
     let (fingerprint, fingerbank_result) = build_fingerprint(
         &host,
@@ -1122,9 +1182,9 @@ pub async fn enrich_host_with_cache(mut host: Host, storage: Arc<Storage>) -> Ho
         }
     }
 
-    let new_vendors = snapshot_pending_vendors(&pending_vendor_cache).await;
+    let (new_vendors, new_vendor_misses) = snapshot_pending_vendors(&pending_vendor_cache).await;
 
-    if let Err(error) = storage.cache_vendors(new_vendors) {
+    if let Err(error) = storage.record_vendor_lookups(new_vendors, new_vendor_misses) {
         log::warn!("Failed to persist OUI vendor cache: {}", error);
     }
 
@@ -1161,7 +1221,7 @@ async fn build_fingerprint(
     if let Some(ref oui_value) = oui {
         if let Some(cached_vendor) = {
             let cache = pending_vendor_cache.lock().await;
-            cache.get(oui_value).cloned()
+            cache.vendors.get(oui_value).cloned()
         } {
             vendor = Some(cached_vendor.clone());
             sources.push("oui-cache".to_string());
@@ -1179,7 +1239,9 @@ async fn build_fingerprint(
                 if let Some(local_vendor) = local_oui_vendor(mac) {
                     {
                         let mut cache = pending_vendor_cache.lock().await;
-                        cache.insert(oui_value.clone(), local_vendor.clone());
+                        cache
+                            .vendors
+                            .insert(oui_value.clone(), local_vendor.clone());
                     }
                     vendor = Some(local_vendor);
                     sources.push("oui-local".to_string());
@@ -1190,11 +1252,32 @@ async fn build_fingerprint(
 
     if vendor.is_none() && !private_mac {
         if let Some(ref oui_value) = oui {
-            if let Some(lookup_vendor) = lookup_vendor_via_maclookup(oui_value).await {
-                let mut cache = pending_vendor_cache.lock().await;
-                cache.insert(oui_value.clone(), lookup_vendor.clone());
-                vendor = Some(lookup_vendor);
-                sources.push("maclookup-app".to_string());
+            let recently_unknown = match storage.is_known_unknown_vendor(oui_value) {
+                Ok(known) => known,
+                Err(error) => {
+                    log::warn!("Failed to read OUI miss cache for {}: {}", oui_value, error);
+                    false
+                }
+            };
+
+            if !recently_unknown {
+                let lookup = match claim_vendor_lookup(&pending_vendor_cache, oui_value).await {
+                    VendorClaim::Done(result) => result,
+                    VendorClaim::Wait(receiver) => {
+                        receiver.await.unwrap_or(VendorLookup::Unavailable)
+                    }
+                    VendorClaim::Claimed => {
+                        let result = lookup_vendor_via_maclookup(oui_value).await;
+                        finish_vendor_lookup(&pending_vendor_cache, oui_value, result.clone())
+                            .await;
+                        result
+                    }
+                };
+
+                if let VendorLookup::Found(lookup_vendor) = lookup {
+                    vendor = Some(lookup_vendor);
+                    sources.push("maclookup-app".to_string());
+                }
             }
         }
     }
@@ -1660,29 +1743,57 @@ fn maclookup_url(oui: &str) -> String {
     format!("https://api.maclookup.app/v2/macs/{}", oui)
 }
 
-async fn lookup_vendor_via_maclookup(oui: &str) -> Option<String> {
-    let response = http_client()
+#[derive(Clone)]
+enum VendorLookup {
+    Found(String),
+    /// The service answered definitively that the OUI has no vendor.
+    NoMatch,
+    /// Network or server problem; ask again next time.
+    Unavailable,
+}
+
+fn vendor_from_maclookup_value(value: &Value) -> VendorLookup {
+    if let Some(vendor) = first_non_empty(vec![
+        string_at_path(value, &["company"]),
+        string_at_path(value, &["vendor"]),
+        string_at_path(value, &["organization"]),
+        string_at_path(value, &["vendorDetails", "companyName"]),
+        string_at_path(value, &["vendorDetails", "company"]),
+        string_at_path(value, &["vendorDetails", "organizationName"]),
+        string_at_path(value, &["blockDetails", "organizationName"]),
+    ]) {
+        return VendorLookup::Found(vendor);
+    }
+
+    if value.get("found").and_then(Value::as_bool) == Some(false) {
+        return VendorLookup::NoMatch;
+    }
+
+    VendorLookup::Unavailable
+}
+
+async fn lookup_vendor_via_maclookup(oui: &str) -> VendorLookup {
+    let response = match http_client()
         .get(maclookup_url(oui))
         .timeout(std::time::Duration::from_secs(2))
         .send()
         .await
-        .ok()?;
+    {
+        Ok(response) => response,
+        Err(_) => return VendorLookup::Unavailable,
+    };
 
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return VendorLookup::NoMatch;
+    }
     if !response.status().is_success() {
-        return None;
+        return VendorLookup::Unavailable;
     }
 
-    let value: Value = response.json().await.ok()?;
-
-    first_non_empty(vec![
-        string_at_path(&value, &["company"]),
-        string_at_path(&value, &["vendor"]),
-        string_at_path(&value, &["organization"]),
-        string_at_path(&value, &["vendorDetails", "companyName"]),
-        string_at_path(&value, &["vendorDetails", "company"]),
-        string_at_path(&value, &["vendorDetails", "organizationName"]),
-        string_at_path(&value, &["blockDetails", "organizationName"]),
-    ])
+    match response.json::<Value>().await {
+        Ok(value) => vendor_from_maclookup_value(&value),
+        Err(_) => VendorLookup::Unavailable,
+    }
 }
 
 struct FingerbankQueryParams<'a> {
@@ -3369,6 +3480,74 @@ mod tests {
         let url = maclookup_url("3C:A6:2F");
 
         assert_eq!(url, "https://api.maclookup.app/v2/macs/3C:A6:2F");
+    }
+
+    #[tokio::test]
+    async fn one_oui_is_claimed_once_within_a_scan() {
+        let pending: SharedVendorCache = Arc::new(Mutex::new(PendingVendorLookups::default()));
+        let oui = "3C:A6:2F";
+
+        assert!(matches!(
+            claim_vendor_lookup(&pending, oui).await,
+            VendorClaim::Claimed
+        ));
+        let receiver = match claim_vendor_lookup(&pending, oui).await {
+            VendorClaim::Wait(receiver) => receiver,
+            _ => panic!("a second host joins the in-flight lookup"),
+        };
+        finish_vendor_lookup(&pending, oui, VendorLookup::Found("Acme".to_string())).await;
+        assert!(matches!(
+            receiver.await.expect("answer"),
+            VendorLookup::Found(ref vendor) if vendor == "Acme"
+        ));
+        assert!(matches!(
+            claim_vendor_lookup(&pending, oui).await,
+            VendorClaim::Done(VendorLookup::Found(ref vendor)) if vendor == "Acme"
+        ));
+
+        let pending: SharedVendorCache = Arc::new(Mutex::new(PendingVendorLookups::default()));
+        assert!(matches!(
+            claim_vendor_lookup(&pending, oui).await,
+            VendorClaim::Claimed
+        ));
+        let receiver = match claim_vendor_lookup(&pending, oui).await {
+            VendorClaim::Wait(receiver) => receiver,
+            _ => panic!("a second host joins the in-flight lookup"),
+        };
+        finish_vendor_lookup(&pending, oui, VendorLookup::NoMatch).await;
+        assert!(matches!(
+            receiver.await.expect("answer"),
+            VendorLookup::NoMatch
+        ));
+        assert!(matches!(
+            claim_vendor_lookup(&pending, oui).await,
+            VendorClaim::Done(VendorLookup::NoMatch)
+        ));
+    }
+
+    #[test]
+    fn maclookup_body_tells_found_from_unknown_and_failure() {
+        let found: Value =
+            serde_json::from_str(r#"{"success":true,"found":true,"company":"Acme"}"#)
+                .expect("fixture json");
+        assert!(matches!(
+            vendor_from_maclookup_value(&found),
+            VendorLookup::Found(ref vendor) if vendor == "Acme"
+        ));
+
+        let unknown: Value =
+            serde_json::from_str(r#"{"success":true,"found":false}"#).expect("fixture json");
+        assert!(matches!(
+            vendor_from_maclookup_value(&unknown),
+            VendorLookup::NoMatch
+        ));
+
+        let error: Value = serde_json::from_str(r#"{"success":false,"error":"rate limited"}"#)
+            .expect("fixture json");
+        assert!(matches!(
+            vendor_from_maclookup_value(&error),
+            VendorLookup::Unavailable
+        ));
     }
 
     #[test]
