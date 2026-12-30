@@ -147,6 +147,8 @@
   }
 
   function reachableOf(r: HostRow): string {
+    // The longer note needs 147 px, and the narrow inspector has 116.
+    if (r.stale && narrow) return 'No (not in last scan)';
     return reachableText(r.host, r.stale);
   }
 </script>

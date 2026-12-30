@@ -204,6 +204,20 @@ describe('narrow inspector', () => {
       Object.defineProperty(window, 'matchMedia', { configurable: true, writable: true, value: original });
     }
   });
+
+  it('shortens the note about a favorite that was not found', async () => {
+    const original = window.matchMedia;
+    const media = { matches: true, addEventListener: () => {}, removeEventListener: () => {} };
+    Object.defineProperty(window, 'matchMedia', { configurable: true, writable: true, value: () => media });
+
+    try {
+      render(InfoGeneral, { props: { row: hostRow(host(), { stale: true, favorite: true }) } });
+      await tick();
+      expect(value('Reachable')).toBe('No (not in last scan)');
+    } finally {
+      Object.defineProperty(window, 'matchMedia', { configurable: true, writable: true, value: original });
+    }
+  });
 });
 
 describe('checkboxes', () => {
