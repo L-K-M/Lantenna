@@ -89,6 +89,15 @@ fn panic_message(payload: &(dyn Any + Send)) -> &str {
         .unwrap_or("unknown panic")
 }
 
+// Runs after the event so the window does not wait for a busy disk; the data is already in memory.
+fn save_in_background(storage: Arc<Storage>, what: &'static str) {
+    drop(tauri::async_runtime::spawn_blocking(move || {
+        if let Err(error) = storage.save() {
+            log::error!("Failed to persist {}: {}", what, error);
+        }
+    }));
+}
+
 async fn scan_and_enrich(
     options: ScanOptions,
     cancel_token: Arc<AtomicBool>,
@@ -150,10 +159,9 @@ pub async fn start_scan(
 
         match outcome {
             Ok(Ok(scan_result)) => {
-                if let Err(error) = storage.save_scan_result(scan_result.clone()) {
-                    log::error!("Failed to persist scan result: {}", error);
-                }
+                storage.store_scan_result(scan_result.clone());
                 let _ = app.emit_to("main", "scan-complete", scan_result);
+                save_in_background(storage.clone(), "scan result");
             }
             Ok(Err(error)) => {
                 let payload = ScanErrorPayload {
@@ -274,6 +282,7 @@ pub async fn scan_host_ports(
             current_ip: Some(host.ip.clone()),
         },
     );
+    save_in_background(state.storage.clone(), "deep scan cache");
 
     Ok(host)
 }
