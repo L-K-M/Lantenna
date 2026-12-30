@@ -782,9 +782,11 @@ fn split_same_host_url(url: &str, source: Ipv4Addr) -> Option<(u16, String)> {
 
 /// One SSDP M-SEARCH, returning the first valid description URL per responder
 /// address.
-pub(crate) async fn sweep_ssdp_locations() -> HashMap<Ipv4Addr, String> {
+pub(crate) async fn sweep_ssdp_locations(
+    local_address: Option<Ipv4Addr>,
+) -> HashMap<Ipv4Addr, String> {
     let mut locations = HashMap::new();
-    let Ok(socket) = UdpSocket::bind("0.0.0.0:0").await else {
+    let Some(socket) = bind_announcement_socket(local_address) else {
         return locations;
     };
     let m_search = concat!(
@@ -1058,6 +1060,22 @@ pub(crate) fn pick_detected_name(
         return Some(existing);
     }
     title.map(|name| (name, "http-title".to_string()))
+}
+
+/// Binds a UDP socket for an announcement question. When `local` is given,
+/// the socket is bound to that interface's address and its outgoing multicast
+/// is pinned to it with `IP_MULTICAST_IF`, so a VPN default route does not
+/// carry the question away.
+pub(crate) fn bind_announcement_socket(local: Option<Ipv4Addr>) -> Option<UdpSocket> {
+    use socket2::{Domain, Protocol, SockAddr, Socket, Type};
+    let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP)).ok()?;
+    let bind_address = SocketAddr::new(IpAddr::V4(local.unwrap_or(Ipv4Addr::UNSPECIFIED)), 0);
+    socket.bind(&SockAddr::from(bind_address)).ok()?;
+    if let Some(local) = local {
+        socket.set_multicast_if_v4(&local).ok()?;
+    }
+    socket.set_nonblocking(true).ok()?;
+    UdpSocket::from_std(socket.into()).ok()
 }
 
 /// Reads the workstation name from a NetBIOS node status response.
