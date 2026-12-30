@@ -28,7 +28,7 @@ import { hostKindLabel, hostVendorFullLabel, hostVendorLabel } from '#lib/util/h
 import { hostMatchesQuery } from '#lib/util/hostSearch.ts';
 import { hostCautions, type HostCaution } from '#lib/util/hostSecurity.ts';
 import { getPortTarget, primaryPortTarget, type PortTarget } from '#lib/util/portTargets.ts';
-import { scanStore, type ScanStoreState } from '#lib/util/scanStore.ts';
+import { findInterfaceByKey, scanStore, type ScanStoreState } from '#lib/util/scanStore.ts';
 import { customNameFor, iconName, listName } from './hostNames';
 import { ipOrder, sortRows } from './hostSort';
 import { ui, type ShowScope } from './ui';
@@ -108,6 +108,10 @@ export interface HostModel {
   /** Whether the views show loadingText rather than emptyText while
    * they have no rows. */
   readonly loading: boolean;
+  /** First launch with a usable interface and no scan yet: the page
+   * shows its welcome panel instead of an empty-list placeholder.
+   * Optional so test fixtures written before it stay valid. */
+  readonly welcome?: boolean;
   readonly loadingText: string;
   readonly emptyText: string;
 }
@@ -119,6 +123,7 @@ const SCANNING_TEXT = 'Scanning…';
 const NO_FAVORITES_TEXT = 'No favorite hosts. To add one, click the star next to a host.';
 const NO_NEW_TEXT = 'No new hosts since the previous scan.';
 const NO_HOSTS_TEXT = 'No hosts yet. Click Scan to search your network.';
+const NO_HOSTS_FOUND_TEXT = 'No hosts were found. Click Scan to search again.';
 const ONLY_HOST_HIDDEN_TEXT = 'The only host is hidden. To see it, check “Show hidden hosts”.';
 
 function noMatchText(query: string): string {
@@ -234,7 +239,23 @@ function emptyTextFor(state: ScanStoreState, scope: ShowScope, hidden: ReadonlyS
 
   const allHidden = !state.showHiddenEntries && hosts.length > 0 && hosts.every((h) => hidden.has(h.ip));
   if (allHidden) return hosts.length === 1 ? ONLY_HOST_HIDDEN_TEXT : allHiddenText(hosts.length);
-  return NO_HOSTS_TEXT;
+  return state.lastScanAt !== null ? NO_HOSTS_FOUND_TEXT : NO_HOSTS_TEXT;
+}
+
+/** First launch: no scan yet, no hosts, no filters, an interface chosen
+ * and no failure or scan in progress. */
+function isWelcome(state: ScanStoreState, scope: ShowScope): boolean {
+  return (
+    scope === 'all' &&
+    state.query.trim() === '' &&
+    state.hosts.length === 0 &&
+    state.lastScanAt === null &&
+    !state.loading &&
+    !state.scanning &&
+    !state.stopping &&
+    state.error === null &&
+    findInterfaceByKey(state.interfaces, state.selectedInterface) !== null
+  );
 }
 
 /** The model for a store state, a Show scope and a sort. Pure but for
@@ -270,6 +291,8 @@ export function buildHostModel(state: ScanStoreState, scope: ShowScope, sort: Li
   const selectedHost =
     state.selectedHostIp === null ? undefined : underHiddenRule.find((h) => h.ip === state.selectedHostIp);
 
+  const welcome = isWelcome(state, scope);
+
   return {
     rows: sortRows(listed.map(rowFor), sort),
     universe: underHiddenRule.length,
@@ -280,7 +303,8 @@ export function buildHostModel(state: ScanStoreState, scope: ShowScope, sort: Li
     // the filters hide get the more specific empty texts.
     loading: state.loading || (state.scanning && state.hosts.length === 0),
     loadingText: state.loading ? READING_TEXT : SCANNING_TEXT,
-    emptyText: emptyTextFor(state, scope, hidden)
+    welcome,
+    emptyText: welcome ? '' : emptyTextFor(state, scope, hidden)
   };
 }
 
@@ -292,6 +316,7 @@ const EMPTY_MODEL: HostModel = {
   selected: null,
   loading: false,
   loadingText: SCANNING_TEXT,
+  welcome: false,
   emptyText: NO_HOSTS_TEXT
 };
 
