@@ -457,6 +457,7 @@ it('keeps the deep scan port totals when the result arrives', async () => {
     running: false,
     current_ip: '192.168.1.31'
   });
+  scanStore.destroy();
 });
 
 function macHost(ip: string, mac: string, name: string | null = null): Host {
