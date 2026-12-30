@@ -5953,7 +5953,8 @@ not-an-ip        0x1         0x0         00:00:00:00:00:00     *        eth0
             &services,
             None,
             &Arc::new(Storage::in_memory()),
-            Arc::new(Mutex::new(HashMap::new())),
+            Arc::new(Mutex::new(PendingVendorLookups::default())),
+            None,
         )
         .await;
         fingerprint
