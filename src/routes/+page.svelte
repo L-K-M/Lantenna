@@ -24,6 +24,7 @@
   import HostInfoPane from '#lib/components/HostInfoPane.svelte';
   import HostList from '#lib/components/HostList.svelte';
   import MenuBar from '#lib/components/MenuBar.svelte';
+  import WelcomePanel from '#lib/components/WelcomePanel.svelte';
   import WindowHeader from '#lib/components/WindowHeader.svelte';
 
   import { applySystemColors } from '#lib/app/colors.ts';
@@ -34,6 +35,7 @@
   import { MIN_H, MIN_W } from '#lib/app/layout.ts';
   import { installNativeMenu } from '#lib/app/nativeMenu.ts';
   import { isMac } from '#lib/app/platform.ts';
+  import { hostModel } from '#lib/app/hostModel.ts';
   import { ui } from '#lib/app/ui.ts';
   import { scheduleUpdateCheck } from '#lib/app/updates.ts';
   import { hostedWindow } from '#lib/app/views.ts';
@@ -124,6 +126,7 @@
     <div class="lan-main" class:lan-no-pane={!$ui.infoPaneShown}>
       <div class="lan-view">
         {#if $ui.viewMode === 'list'}<HostList />{:else}<HostIconView />{/if}
+        {#if $hostModel.welcome}<WelcomePanel />{/if}
       </div>
       <HostInfoPane />
     </div>

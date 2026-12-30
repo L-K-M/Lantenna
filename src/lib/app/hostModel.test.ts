@@ -271,6 +271,47 @@ describe('placeholders (3.4)', () => {
     expect(empty({})).toBe('No hosts yet. Click Scan to search your network.');
   });
 
+  it('welcomes a first launch and keeps other empty states to their texts', () => {
+    const EN0 = {
+      name: 'en0',
+      ip: '192.168.1.23',
+      cidr: 24,
+      subnet: '192.168.1.0/24',
+      host_count: 254,
+      is_default_route: true
+    };
+    const ready = { interfaces: [EN0], selectedInterface: 'en0|192.168.1.23' };
+    const welcome = (state: Parameters<typeof makeState>[0], scope: 'all' | 'favorites' | 'new' = 'all') =>
+      buildHostModel(makeState(state), scope, BY_IP);
+
+    expect(welcome(ready)).toMatchObject({ welcome: true, emptyText: '' });
+    expect(welcome({ ...ready, loading: true }).welcome).toBe(false);
+    expect(welcome({ ...ready, scanning: true }).welcome).toBe(false);
+    expect(welcome({ ...ready, error: 'Failed' }).welcome).toBe(false);
+    expect(welcome({ ...ready, lastScanAt: '2026-09-27T13:42:00Z' }).welcome).toBe(false);
+    expect(welcome({ ...ready, hosts: one }).welcome).toBe(false);
+    expect(welcome({ ...ready, query: 'zz' }).welcome).toBe(false);
+    expect(welcome(ready, 'favorites').welcome).toBe(false);
+    expect(welcome({ ...ready, selectedInterface: null }).welcome).toBe(false);
+    expect(welcome({ ...ready, interfaces: [] }).welcome).toBe(false);
+    expect(welcome({ ...ready, interfaces: [EN0], selectedInterface: 'en1|10.0.0.1' }).welcome).toBe(false);
+  });
+
+  it('says a finished scan found no hosts', () => {
+    const emptyText = (state: Parameters<typeof makeState>[0]) =>
+      buildHostModel(makeState(state), 'all', BY_IP).emptyText;
+
+    expect(emptyText({ lastScanAt: '2026-09-27T13:42:00Z' })).toBe(
+      'No hosts were found. Click Scan to search again.'
+    );
+    expect(
+      emptyText({ lastScanAt: '2026-09-27T13:42:00Z', lastScanCancelled: true })
+    ).toBe('No hosts were found. Click Scan to search again.');
+    expect(emptyText({ query: 'zz', lastScanAt: '2026-09-27T13:42:00Z' })).toBe(
+      'No hosts were found. Click Scan to search again.'
+    );
+  });
+
   it('groups the count of hidden hosts', () => {
     const many = Array.from({ length: 1234 }, (_, i) => makeHost(`10.0.${i >> 8}.${i & 255}`));
     expect(model({ hosts: many, hiddenIps: many.map((h) => h.ip) }).emptyText).toBe(
