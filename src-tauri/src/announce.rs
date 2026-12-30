@@ -28,7 +28,7 @@ const MAX_HTML_BYTES: usize = 32 * 1024;
 const UPNP_HTTP_TIMEOUT: Duration = Duration::from_millis(900);
 const TITLE_HTTP_TIMEOUT: Duration = Duration::from_millis(1000);
 const NETBIOS_TIMEOUT: Duration = Duration::from_millis(600);
-const SSDP_WAIT: Duration = Duration::from_millis(700);
+const SSDP_WAIT: Duration = Duration::from_millis(1300);
 
 /// Cleans a device-supplied name or model for storage and display: drops
 /// control, zero-width and bidirectional override characters, drops angle
@@ -115,16 +115,80 @@ pub(crate) fn friendly_model(raw: &str) -> String {
     clean
 }
 
-fn is_raop_prefix(value: &str) -> bool {
-    value.len() == 12 && value.chars().all(|ch| ch.is_ascii_hexdigit())
-}
-
-/// Strips the `AABBCCDDEEFF@` prefix of a RAOP instance name.
-fn raop_display_name(name: &str) -> &str {
-    match name.split_once('@') {
-        Some((prefix, rest)) if is_raop_prefix(prefix) => rest,
+/// Keeps the human part after an `@`, as in RAOP's `AABBCCDDEEFF@Living Room`
+/// and Sonos' `Sonos-5CAAFD102020@Kitchen`.
+fn at_display_name(name: &str) -> &str {
+    match name.rsplit_once('@') {
+        Some((prefix, rest)) if !prefix.is_empty() && !rest.trim().is_empty() => rest,
         _ => name,
     }
+}
+
+/// True for names that are only an identifier (RINCON IDs, GUIDs, MAC-like or
+/// long hexadecimal strings) rather than a name a person chose.
+fn looks_like_identifier(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if lower.contains("rincon_") || lower.starts_with("uuid:") {
+        return true;
+    }
+    if let Some(rest) = lower.strip_prefix("sonos") {
+        let compact = rest
+            .trim_start_matches(|ch: char| !ch.is_ascii_hexdigit())
+            .chars()
+            .take_while(|ch| ch.is_ascii_hexdigit())
+            .collect::<String>();
+        if compact.len() >= 8 {
+            return true;
+        }
+    }
+    let compact = name
+        .chars()
+        .filter(|ch| !matches!(ch, '-' | ':' | '.' | '_' | ' ' | '{' | '}'))
+        .collect::<String>();
+    compact.len() >= 12 && compact.chars().all(|ch| ch.is_ascii_hexdigit())
+}
+
+/// Cleans an mDNS instance name: takes the part after `@`, drops an Avahi
+/// `[hardware address]` bracket, sanitizes the text and refuses bare IDs.
+fn clean_mdns_name(raw: &str) -> Option<String> {
+    let raw = at_display_name(raw);
+    let raw = match raw.find('[') {
+        Some(index) => &raw[..index],
+        None => raw,
+    };
+    let name = sanitize_device_name(raw)?;
+    if looks_like_identifier(&name) {
+        return None;
+    }
+    Some(name)
+}
+
+/// Device kind implied by an Apple model identifier's friendly name, if it
+/// is one Lantenna can tell apart. AirPlay alone must not turn a Mac into a
+/// media device.
+pub(crate) fn apple_model_kind(model: &str) -> Option<&'static str> {
+    let lower = model.to_ascii_lowercase();
+    if lower.starts_with("macbook")
+        || lower.starts_with("imac")
+        || lower.starts_with("mac mini")
+        || lower.starts_with("mac studio")
+        || lower.starts_with("mac pro")
+        || lower.starts_with("mac (")
+        || lower == "mac"
+    {
+        return Some("Apple device");
+    }
+    if lower.starts_with("iphone")
+        || lower.starts_with("ipad")
+        || lower.starts_with("ipod")
+        || lower.starts_with("apple watch")
+    {
+        return Some("Mobile device");
+    }
+    if lower.starts_with("apple tv") || lower.starts_with("homepod") {
+        return Some("Media device");
+    }
+    None
 }
 
 /// True if `service_type` comes from the DNS-SD query list or is a service
@@ -192,8 +256,7 @@ fn instance_label(full_name: &str, service_type: &str) -> Option<String> {
             }
         }
     };
-    let raw = raop_display_name(raw);
-    sanitize_device_name(raw)
+    clean_mdns_name(raw)
 }
 
 fn parse_txt(data: &[u8]) -> HashMap<String, String> {
@@ -421,8 +484,8 @@ pub(crate) fn mdns_display_name(services: &[DiscoveredService]) -> Option<String
     const PRIORITY: [&str; 23] = [
         "_googlecast._tcp",
         "_airplay._tcp",
-        "_spotify-connect._tcp",
         "_sonos._tcp",
+        "_spotify-connect._tcp",
         "_ipp._tcp",
         "_printer._tcp",
         "_pdl-datastream._tcp",
@@ -451,16 +514,12 @@ pub(crate) fn mdns_display_name(services: &[DiscoveredService]) -> Option<String
         {
             if service_type == "_googlecast._tcp" {
                 if let Some(friendly) = service.properties.get("fn") {
-                    if let Some(name) = sanitize_device_name(friendly) {
+                    if let Some(name) = clean_mdns_name(friendly) {
                         return Some(name);
                     }
                 }
             }
-            if let Some(name) = service
-                .service_name
-                .as_deref()
-                .and_then(sanitize_device_name)
-            {
+            if let Some(name) = service.service_name.as_deref().and_then(clean_mdns_name) {
                 if !name.eq_ignore_ascii_case(service_type)
                     && !name.to_ascii_lowercase().ends_with(".local")
                 {
@@ -474,10 +533,7 @@ pub(crate) fn mdns_display_name(services: &[DiscoveredService]) -> Option<String
         if !is_name_service(&service.service_type) {
             return None;
         }
-        service
-            .service_name
-            .as_deref()
-            .and_then(sanitize_device_name)
+        service.service_name.as_deref().and_then(clean_mdns_name)
     })
 }
 
@@ -558,10 +614,12 @@ pub(crate) fn kind_from_upnp(description: &UpnpDescription) -> Option<&'static s
     if has_word("nas") || has_word("storage") || has_word("diskstation") {
         return Some("NAS/Storage");
     }
+    let network_switch = has_word("switch")
+        && (has_word("ethernet") || has_word("gigabit") || has_word("managed") || has_word("poe"));
     if has_word("router")
         || has_word("gateway")
         || has_word("modem")
-        || has_word("switch")
+        || network_switch
         || (has_word("access") && has_word("point"))
     {
         return Some("Network device");
@@ -748,14 +806,30 @@ pub(crate) async fn sweep_ssdp_locations() -> HashMap<Ipv4Addr, String> {
         return locations;
     }
 
-    let deadline = tokio::time::Instant::now() + SSDP_WAIT;
+    let started = tokio::time::Instant::now();
+    let deadline = started + SSDP_WAIT;
+    let second_send = started + SSDP_WAIT / 2;
+    let mut second_sent = false;
     let mut buffer = vec![0u8; 4096];
     loop {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let now = tokio::time::Instant::now();
+        let remaining = deadline.saturating_duration_since(now);
         if remaining.is_zero() {
             break;
         }
-        match timeout(remaining, socket.recv_from(&mut buffer)).await {
+        if !second_sent && now >= second_send {
+            let _ = socket.send_to(m_search.as_bytes(), multicast).await;
+            second_sent = true;
+        }
+        let wait_until = if second_sent {
+            deadline
+        } else {
+            deadline.min(second_send)
+        };
+        let wait = wait_until
+            .saturating_duration_since(now)
+            .max(Duration::from_millis(1));
+        match timeout(wait, socket.recv_from(&mut buffer)).await {
             Ok(Ok((read, source))) => {
                 let IpAddr::V4(ip) = source.ip() else {
                     continue;
@@ -767,7 +841,8 @@ pub(crate) async fn sweep_ssdp_locations() -> HashMap<Ipv4Addr, String> {
                     locations.insert(ip, location);
                 }
             }
-            _ => break,
+            Ok(Err(_)) => break,
+            Err(_) => {}
         }
     }
     locations
@@ -798,15 +873,18 @@ async fn read_bounded(
     data
 }
 
-fn response_body(response: &[u8]) -> Option<&str> {
-    let text = std::str::from_utf8(response).ok()?;
+fn response_body(response: &[u8]) -> Option<String> {
+    // The read stops at the block containing </title or at the byte limit,
+    // which can cut a multi-byte character; a page in Latin-1 is invalid
+    // UTF-8 throughout. Read it lossily so one trailing byte never drops it.
+    let text = String::from_utf8_lossy(response);
     let header_end = text.find("\r\n\r\n").map(|index| index + 4)?;
     let head = &text[..header_end];
     let status = head.lines().next()?;
     if !status.starts_with("HTTP/") || !status.contains(" 200") {
         return None;
     }
-    Some(&text[header_end..])
+    Some(text[header_end..].to_string())
 }
 
 /// Fetches and parses the UPnP description from a URL vetted by
@@ -833,7 +911,7 @@ pub(crate) async fn fetch_upnp_description(
         .ok()?;
     let response = read_bounded(&mut stream, MAX_UPNP_BYTES, UPNP_HTTP_TIMEOUT, |_| false).await;
     let body = response_body(&response)?;
-    let description = parse_upnp_description(body);
+    let description = parse_upnp_description(&body);
     (!description.is_empty()).then_some(description)
 }
 
@@ -850,18 +928,39 @@ pub(crate) fn parse_html_title(body: &str) -> Option<String> {
     let close = lower[open_end..].find("</title")? + open_end;
     let raw = decode_entities(&body[open_end..close]);
     let clean = sanitize_device_name(&raw)?;
-    let lowered = clean.to_ascii_lowercase();
-    const GENERIC: [&str; 8] = [
+    let key = clean
+        .chars()
+        .flat_map(|ch| ch.to_lowercase())
+        .filter(|ch| ch.is_alphanumeric())
+        .collect::<String>();
+    const GENERIC: [&str; 25] = [
         "untitled",
-        "untitled document",
-        "index of /",
-        "404 not found",
-        "it works!",
-        "welcome to nginx!",
-        "apache2 ubuntu default page: it works",
+        "untitleddocument",
+        "indexof",
+        "404notfound",
+        "itworks",
+        "welcometonginx",
+        "apache2ubuntudefaultpageitworks",
         "document",
+        "login",
+        "signin",
+        "logon",
+        "home",
+        "index",
+        "welcome",
+        "dashboard",
+        "status",
+        "loading",
+        "pleasewait",
+        "redirecting",
+        "webinterface",
+        "setup",
+        "error",
+        "default",
+        "webserver",
+        "maintenance",
     ];
-    if GENERIC.contains(&lowered.as_str()) {
+    if GENERIC.contains(&key.as_str()) {
         return None;
     }
     Some(clean)
@@ -914,7 +1013,7 @@ async fn fetch_title_from_port(ip: Ipv4Addr, port: u16) -> Option<String> {
     })
     .await;
     let body = response_body(&response)?;
-    parse_html_title(body)
+    parse_html_title(&body)
 }
 
 fn build_nbstat_query() -> Vec<u8> {
@@ -1272,6 +1371,127 @@ mod tests {
             Some(("Home Assistant".to_string(), "http-title".to_string()))
         );
         assert_eq!(pick(None, None, None, None, None), None);
+    }
+
+    #[test]
+    fn sonos_and_avahi_names_drop_ids_and_brackets() {
+        let services = vec![
+            DiscoveredService {
+                service_type: "_sonos._tcp".to_string(),
+                service_name: Some("Sonos-5CAAFD102020@Kitchen".to_string()),
+                port: None,
+                properties: HashMap::new(),
+            },
+            DiscoveredService {
+                service_type: "_spotify-connect._tcp".to_string(),
+                service_name: Some("sonosRINCON_5CAAFD102020".to_string()),
+                port: None,
+                properties: HashMap::new(),
+            },
+        ];
+        assert_eq!(mdns_display_name(&services).as_deref(), Some("Kitchen"));
+
+        let only_id = vec![DiscoveredService {
+            service_type: "_spotify-connect._tcp".to_string(),
+            service_name: Some("sonosRINCON_5CAAFD102020".to_string()),
+            port: None,
+            properties: HashMap::new(),
+        }];
+        assert_eq!(mdns_display_name(&only_id), None);
+
+        let guid = vec![DiscoveredService {
+            service_type: "_spotify-connect._tcp".to_string(),
+            service_name: Some("{5CAAFD10-2020-4030-8050-60708090A0B0}".to_string()),
+            port: None,
+            properties: HashMap::new(),
+        }];
+        assert_eq!(mdns_display_name(&guid), None);
+
+        let avahi = vec![DiscoveredService {
+            service_type: "_workstation._tcp".to_string(),
+            service_name: Some("nas [00:11:32:10:20:10]".to_string()),
+            port: None,
+            properties: HashMap::new(),
+        }];
+        assert_eq!(mdns_display_name(&avahi).as_deref(), Some("nas"));
+
+        assert!(!looks_like_identifier("Living Room"));
+        assert!(looks_like_identifier("00:11:32:10:20:10"));
+        assert!(looks_like_identifier("sonosRINCON_5CAAFD102020"));
+    }
+
+    #[test]
+    fn apple_model_kind_tells_computers_mobiles_and_media_apart() {
+        assert_eq!(apple_model_kind("MacBook Pro"), Some("Apple device"));
+        assert_eq!(apple_model_kind("Mac (Mac16,10)"), Some("Apple device"));
+        assert_eq!(apple_model_kind("iMac"), Some("Apple device"));
+        assert_eq!(apple_model_kind("iPhone"), Some("Mobile device"));
+        assert_eq!(apple_model_kind("iPad"), Some("Mobile device"));
+        assert_eq!(apple_model_kind("Apple TV"), Some("Media device"));
+        assert_eq!(apple_model_kind("HomePod"), Some("Media device"));
+        assert_eq!(apple_model_kind("RackMac"), None);
+    }
+
+    #[test]
+    fn common_page_titles_are_not_names() {
+        for title in [
+            "Login",
+            "Sign in!",
+            "Sign-In",
+            "Home",
+            "Index",
+            "Welcome",
+            "Dashboard",
+            "Status",
+            "Loading…",
+            "Please wait",
+            "Redirecting…",
+            "Web Interface",
+            "Setup",
+            "Error",
+        ] {
+            assert_eq!(
+                parse_html_title(&format!("<title>{}</title>", title)),
+                None,
+                "{title}"
+            );
+        }
+        assert_eq!(
+            parse_html_title("<title>Home Assistant</title>").as_deref(),
+            Some("Home Assistant")
+        );
+    }
+
+    #[test]
+    fn response_body_reads_cut_multibyte_pages_and_latin1() {
+        let mut response = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<title>\xe5\x8f\xb0\xe6\x89\x80</title>".to_vec();
+        // Cut in the middle of a three-byte character after the title.
+        response.extend_from_slice(&[0xE3, 0x81]);
+        let body = response_body(&response).expect("lossy body");
+        assert_eq!(parse_html_title(&body).as_deref(), Some("\u{53f0}\u{6240}"));
+
+        let latin1 = b"HTTP/1.1 200 OK\r\n\r\n<title>Caf\xe9</title>";
+        let body = response_body(latin1).expect("latin-1 body");
+        assert!(parse_html_title(&body).is_some());
+    }
+
+    #[test]
+    fn upnp_switch_needs_network_words() {
+        let wemo = UpnpDescription {
+            friendly_name: Some("WeMo Switch".to_string()),
+            model_name: Some("WeMo Switch".to_string()),
+            manufacturer: Some("Belkin".to_string()),
+        };
+        assert_eq!(kind_from_upnp(&wemo), None);
+
+        for model in ["Managed Ethernet Switch", "Gigabit Switch", "PoE Switch"] {
+            let switch = UpnpDescription {
+                friendly_name: Some(model.to_string()),
+                model_name: Some(model.to_string()),
+                manufacturer: None,
+            };
+            assert_eq!(kind_from_upnp(&switch), Some("Network device"), "{model}");
+        }
     }
 
     #[test]

@@ -318,10 +318,11 @@ mod tests {
         let scan = data.latest_scan.expect("stored scan");
         assert_eq!(scan.hosts[0].name.as_deref(), Some("printer.local"));
         assert_eq!(scan.hosts[0].name_source, None);
+        assert_eq!(scan.hosts[0].dns_name, None);
     }
 
     #[test]
-    fn version_1_1_0_readers_ignore_the_new_name_source_field() {
+    fn version_1_1_0_readers_ignore_new_host_name_fields() {
         #[derive(Deserialize)]
         struct Version110Host {
             ip: String,
@@ -336,6 +337,7 @@ mod tests {
             ip: "192.168.1.12".to_string(),
             name: Some("Studio Mac".to_string()),
             name_source: Some("mdns".to_string()),
+            dns_name: Some("studio-mac.home.arpa".to_string()),
             reachable: true,
             open_ports: Vec::new(),
             last_seen: "2026-09-27T12:00:00Z".to_string(),

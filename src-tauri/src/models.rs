@@ -28,6 +28,9 @@ pub struct Host {
     /// "http-title" or "reverse-dns". Missing in data from older versions.
     #[serde(default)]
     pub name_source: Option<String>,
+    /// Reverse DNS name when an announced name won. Missing in older files.
+    #[serde(default)]
+    pub dns_name: Option<String>,
     pub reachable: bool,
     pub open_ports: Vec<PortInfo>,
     pub last_seen: String,

@@ -303,3 +303,14 @@ describe('hostModel store', () => {
     expect(seen).toHaveLength(2);
   });
 });
+
+
+describe('Find DNS names', () => {
+  it('finds a host by the DNS name kept behind an announced name', () => {
+    const state = makeState({
+      hosts: [makeHost('10.0.0.5', { name: 'Office Laser Printer', dns_name: 'printer.home.arpa' })],
+      query: 'printer.home'
+    });
+    expect(buildHostModel(state, 'all', BY_IP).rows.map((row) => row.ip)).toEqual(['10.0.0.5']);
+  });
+});

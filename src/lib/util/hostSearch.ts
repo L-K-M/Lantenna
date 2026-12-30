@@ -7,6 +7,7 @@ function searchableText(host: Host, customName: string): string {
   return [
     host.ip,
     host.name,
+    host.dns_name,
     customName,
     fp?.vendor,
     fp?.manufacturer,

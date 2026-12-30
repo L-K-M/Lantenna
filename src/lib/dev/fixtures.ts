@@ -250,6 +250,8 @@ export interface NetworkHost {
   readonly name: string | null;
   /** Source of the name, when the backend knows it. */
   readonly nameSource?: string | null;
+  /** Reverse DNS name when an announced name wins. */
+  readonly dnsName?: string | null;
   /** Every open port the device has; a scan finds those its profile
    * probes. */
   readonly ports: readonly PortSpec[];
@@ -398,6 +400,7 @@ export const HOME_HOSTS: readonly NetworkHost[] = [
   {
     ip: '192.168.1.40',
     name: 'Mac-Studio.local',
+    dnsName: 'studio-mac.home.arpa',
     ports: [p(22, 'SSH-2.0-OpenSSH_9.8'), p(88), p(445), p(7000)],
     fingerprint: fp(
       'F0:2F:4B:0C:88:13',
@@ -924,6 +927,12 @@ export function reportedHost(host: NetworkHost, profile: PortProfile, stage: Hos
     ip: host.ip,
     name: host.name,
     name_source: nameSourceOf(host),
+    dns_name:
+      host.dnsName !== undefined
+        ? host.dnsName
+        : nameSourceOf(host) === 'reverse-dns'
+          ? host.name
+          : null,
     reachable: true,
     open_ports: openPorts(host, ports),
     last_seen: seenAt,
@@ -938,6 +947,12 @@ export function snapshotOf(host: NetworkHost, now: number): Host {
     ip: host.ip,
     name: host.name,
     name_source: nameSourceOf(host),
+    dns_name:
+      host.dnsName !== undefined
+        ? host.dnsName
+        : nameSourceOf(host) === 'reverse-dns'
+          ? host.name
+          : null,
     reachable: true,
     open_ports: openPorts(host, portsForProfile('standard')),
     last_seen: seenAt,

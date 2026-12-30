@@ -41,6 +41,9 @@ export interface Host {
   /** Where the detected name came from: mDNS, UPnP, NetBIOS, an HTTP
    * title or reverse DNS. Absent in data saved by older versions. */
   name_source?: string | null;
+  /** The reverse DNS name when an announced name won. Absent in data
+   * saved by older versions. */
+  dns_name?: string | null;
   reachable: boolean;
   open_ports: PortInfo[];
   last_seen: string;
