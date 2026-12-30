@@ -1,3 +1,4 @@
+use crate::announce;
 use crate::default_route;
 use crate::models::{
     Host, NetworkInterface, PortProfile, ScanErrorPayload, ScanOptions, ScanPhase, ScanProgress,
@@ -95,7 +96,9 @@ async fn scan_and_enrich(
     app: &AppHandle,
     storage: Arc<Storage>,
 ) -> anyhow::Result<ScanResult> {
-    let mut scan_result = scanner::run_scan(
+    let listener = scanner::announcement_address_for_scan(&options)
+        .and_then(announce::start_announcement_listener);
+    let mut scan_result = match scanner::run_scan(
         options,
         cancel_token,
         |progress| {
@@ -105,9 +108,28 @@ async fn scan_and_enrich(
             let _ = app.emit_to("main", "host-found", host);
         },
     )
-    .await?;
+    .await
+    {
+        Ok(result) => result,
+        Err(error) => {
+            if let Some(listener) = listener {
+                listener.stop_now().await;
+            }
+            return Err(error);
+        }
+    };
 
-    scan_result.hosts = scanner::enrich_hosts_with_cache(scan_result.hosts, storage).await;
+    scan_result.hosts = match listener {
+        Some(listener) => {
+            let heard = if scan_result.cancelled {
+                listener.stop_now().await
+            } else {
+                listener.finish().await
+            };
+            scanner::enrich_hosts_with_announcements(scan_result.hosts, storage, heard).await
+        }
+        None => scanner::enrich_hosts_with_cache(scan_result.hosts, storage).await,
+    };
     Ok(scan_result)
 }
 
@@ -204,6 +226,8 @@ pub async fn scan_host_ports(
         PortProfile::Deep => 320,
     };
 
+    let listener =
+        scanner::announcement_address_for_host(&ip).and_then(announce::start_announcement_listener);
     let target_ip = ip.clone();
     let mut last_emitted_scanned = 0usize;
     let mut last_emit_at = Instant::now() - Duration::from_millis(250);
@@ -244,6 +268,9 @@ pub async fn scan_host_ports(
     {
         Ok(host) => host,
         Err(error) => {
+            if let Some(listener) = listener {
+                listener.stop_now().await;
+            }
             let _ = app.emit_to(
                 "main",
                 "host-scan-progress",
@@ -260,7 +287,13 @@ pub async fn scan_host_ports(
         }
     };
 
-    let host = scanner::enrich_host_with_cache(host, state.storage.clone()).await;
+    let host = match listener {
+        Some(listener) => {
+            let heard = listener.finish().await;
+            scanner::enrich_host_with_announcements(host, state.storage.clone(), heard).await
+        }
+        None => scanner::enrich_host_with_cache(host, state.storage.clone()).await,
+    };
 
     let _ = app.emit_to(
         "main",

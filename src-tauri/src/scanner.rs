@@ -1017,16 +1017,17 @@ async fn snapshot_pending_vendors(
         .collect()
 }
 
-/// The local interface address whose subnet contains the scanned hosts. When
-/// networks overlap, the longest prefix wins. `None` for a routed network or
-/// only loopback hosts, so the announcement question uses the system default.
-fn select_announcement_address(
-    hosts: &[Host],
+/// The local interface address whose subnet contains the given addresses.
+/// When networks overlap, the longest prefix wins. `None` for a routed
+/// network or only loopback addresses, so the announcement question uses the
+/// system default.
+fn select_announcement_address_for_ips(
+    ips: &[Ipv4Addr],
     interfaces: &[NetworkInterface],
 ) -> Option<Ipv4Addr> {
-    let host_ips = hosts
+    let host_ips = ips
         .iter()
-        .filter_map(|host| Ipv4Addr::from_str(&host.ip).ok())
+        .copied()
         .filter(|ip| !ip.is_loopback())
         .collect::<Vec<_>>();
     if host_ips.is_empty() {
@@ -1057,6 +1058,58 @@ fn select_announcement_address(
         }
     }
     best.map(|(_, _, address)| address)
+}
+
+fn select_announcement_address(
+    hosts: &[Host],
+    interfaces: &[NetworkInterface],
+) -> Option<Ipv4Addr> {
+    let ips = hosts
+        .iter()
+        .filter_map(|host| Ipv4Addr::from_str(&host.ip).ok())
+        .collect::<Vec<_>>();
+    select_announcement_address_for_ips(&ips, interfaces)
+}
+
+/// The interface address for a scan's announcement listener, chosen from the
+/// targets the scan will probe rather than from the hosts it later finds.
+pub fn announcement_address_for_scan(options: &ScanOptions) -> Option<Ipv4Addr> {
+    let interfaces = list_network_interfaces().ok()?;
+    announcement_address_for_scan_with(options, &interfaces)
+}
+
+fn announcement_address_for_scan_with(
+    options: &ScanOptions,
+    interfaces: &[NetworkInterface],
+) -> Option<Ipv4Addr> {
+    let selected = select_interface(
+        interfaces,
+        &options.interface_name,
+        options.subnet.as_deref(),
+    )
+    .ok()?;
+    let subnet = options
+        .subnet
+        .clone()
+        .unwrap_or_else(|| selected.subnet.clone());
+    let network = Ipv4Net::from_str(&subnet).ok()?;
+    let max_hosts = options
+        .max_hosts
+        .unwrap_or(selected.host_count as usize)
+        .clamp(1, 4096);
+    let local_ip = Ipv4Addr::from_str(&selected.ip).ok();
+    let targets = build_scan_targets(network, local_ip, max_hosts);
+    select_announcement_address_for_ips(&targets, interfaces)
+}
+
+/// The interface address whose subnet contains one host being scanned alone.
+pub fn announcement_address_for_host(ip: &str) -> Option<Ipv4Addr> {
+    let ip = Ipv4Addr::from_str(ip).ok()?;
+    if ip.is_loopback() {
+        return None;
+    }
+    let interfaces = list_network_interfaces().ok()?;
+    select_announcement_address_for_ips(&[ip], &interfaces)
 }
 
 async fn apply_announcements(
@@ -1126,24 +1179,32 @@ async fn apply_announcements(
 }
 
 pub async fn enrich_hosts_with_cache(hosts: Vec<Host>, storage: Arc<Storage>) -> Vec<Host> {
-    let arp_table = Arc::new(read_arp_table().await);
     let probe_announcements = hosts.iter().any(|host| !host.ip.starts_with("127."));
-    let announcement_address = if probe_announcements {
-        list_network_interfaces()
+    let heard = if probe_announcements {
+        let announcement_address = list_network_interfaces()
             .ok()
-            .and_then(|interfaces| select_announcement_address(&hosts, &interfaces))
-    } else {
-        None
-    };
-    let (mdns_services_by_host, ssdp_locations_by_host) = if probe_announcements {
+            .and_then(|interfaces| select_announcement_address(&hosts, &interfaces));
         let (mdns, ssdp) = tokio::join!(
             sweep_mdns_services(announcement_address),
             announce::sweep_ssdp_locations(announcement_address)
         );
-        (Arc::new(mdns), Arc::new(ssdp))
+        announce::HeardAnnouncements::from_sweeps(mdns, ssdp)
     } else {
-        (Arc::new(HashMap::new()), Arc::new(HashMap::new()))
+        announce::HeardAnnouncements::default()
     };
+    enrich_hosts_with_announcements(hosts, storage, heard).await
+}
+
+/// Enriches hosts with announcements already heard by a background listener,
+/// without waiting for another mDNS/SSDP sweep.
+pub async fn enrich_hosts_with_announcements(
+    hosts: Vec<Host>,
+    storage: Arc<Storage>,
+    heard: announce::HeardAnnouncements,
+) -> Vec<Host> {
+    let arp_table = Arc::new(read_arp_table().await);
+    let mdns_services_by_host = Arc::new(heard.mdns_services);
+    let ssdp_locations_by_host = Arc::new(heard.ssdp_locations);
     let pending_vendor_cache: SharedVendorCache = Arc::new(Mutex::new(HashMap::new()));
     let concurrency = enrichment_concurrency().min(hosts.len().max(1));
 
@@ -1208,26 +1269,35 @@ pub async fn enrich_hosts_with_cache(hosts: Vec<Host>, storage: Arc<Storage>) ->
 }
 
 pub async fn enrich_host_with_cache(host: Host, storage: Arc<Storage>) -> Host {
-    let arp_table = read_arp_table().await;
-    let mac = arp_table.get(&host.ip).cloned();
     let ip = Ipv4Addr::from_str(&host.ip).ok();
     let probe_announcements = ip.is_some_and(|ip| !ip.is_loopback());
-    let announcement_address = if probe_announcements {
-        list_network_interfaces().ok().and_then(|interfaces| {
+    let heard = if probe_announcements {
+        let announcement_address = list_network_interfaces().ok().and_then(|interfaces| {
             select_announcement_address(std::slice::from_ref(&host), &interfaces)
-        })
-    } else {
-        None
-    };
-    let (mdns_services_by_host, ssdp_locations_by_host) = if probe_announcements {
+        });
         let (mdns, ssdp) = tokio::join!(
             sweep_mdns_services(announcement_address),
             announce::sweep_ssdp_locations(announcement_address)
         );
-        (mdns, ssdp)
+        announce::HeardAnnouncements::from_sweeps(mdns, ssdp)
     } else {
-        (HashMap::new(), HashMap::new())
+        announce::HeardAnnouncements::default()
     };
+    enrich_host_with_announcements(host, storage, heard).await
+}
+
+/// Single-host enrichment using announcements already heard by a background
+/// listener, without running another sweep.
+pub async fn enrich_host_with_announcements(
+    host: Host,
+    storage: Arc<Storage>,
+    heard: announce::HeardAnnouncements,
+) -> Host {
+    let arp_table = read_arp_table().await;
+    let mac = arp_table.get(&host.ip).cloned();
+    let ip = Ipv4Addr::from_str(&host.ip).ok();
+    let mdns_services_by_host = heard.mdns_services;
+    let ssdp_locations_by_host = heard.ssdp_locations;
     let mdns_services = ip
         .and_then(|ip| mdns_services_by_host.get(&ip))
         .map(|services| services.as_slice())
@@ -2723,35 +2793,7 @@ async fn sweep_mdns_services(
     let Some(socket) = announce::bind_announcement_socket(local_address) else {
         return services_by_host;
     };
-    let queries = [
-        "_airplay._tcp.local",
-        "_raop._tcp.local",
-        "_googlecast._tcp.local",
-        "_spotify-connect._tcp.local",
-        "_sonos._tcp.local",
-        "_hap._tcp.local",
-        "_homekit._tcp.local",
-        "_printer._tcp.local",
-        "_ipp._tcp.local",
-        "_pdl-datastream._tcp.local",
-        "_smb._tcp.local",
-        "_afpovertcp._tcp.local",
-        "_nfs._tcp.local",
-        "_ssh._tcp.local",
-        "_sftp-ssh._tcp.local",
-        "_companion-link._tcp.local",
-        "_daap._tcp.local",
-        "_dacp._tcp.local",
-        "_eppc._tcp.local",
-        "_net-assistant._tcp.local",
-        "_rfb._tcp.local",
-        "_workstation._tcp.local",
-        "_device-info._tcp.local",
-        "_home-assistant._tcp.local",
-        "_esphomelib._tcp.local",
-        "_sleep-proxy._udp.local",
-    ];
-    let dns_packet = build_mdns_query(&queries);
+    let dns_packet = mdns_query_packet();
     let multicast_addr: SocketAddr = format!("{}:{}", MDNS_MULTICAST_ADDR, MDNS_PORT)
         .parse()
         .unwrap();
@@ -2787,8 +2829,12 @@ async fn sweep_mdns_services(
                     continue;
                 };
                 if let Some(parsed) = parse_mdns_response(&buf[..n]) {
-                    let services = services_by_host.entry(src_ip).or_default();
-                    announce::merge_services(services, parsed);
+                    if services_by_host.contains_key(&src_ip)
+                        || services_by_host.len() < announce::MAX_ANNOUNCEMENT_SENDERS
+                    {
+                        let services = services_by_host.entry(src_ip).or_default();
+                        announce::merge_services(services, parsed);
+                    }
                 }
             }
             Ok(Err(_)) => break,
@@ -2796,6 +2842,38 @@ async fn sweep_mdns_services(
         }
     }
     services_by_host
+}
+
+/// The DNS-SD PTR query packet for all services Lantenna reads.
+pub(crate) fn mdns_query_packet() -> Vec<u8> {
+    build_mdns_query(&[
+        "_airplay._tcp.local",
+        "_raop._tcp.local",
+        "_googlecast._tcp.local",
+        "_spotify-connect._tcp.local",
+        "_sonos._tcp.local",
+        "_hap._tcp.local",
+        "_homekit._tcp.local",
+        "_printer._tcp.local",
+        "_ipp._tcp.local",
+        "_pdl-datastream._tcp.local",
+        "_smb._tcp.local",
+        "_afpovertcp._tcp.local",
+        "_nfs._tcp.local",
+        "_ssh._tcp.local",
+        "_sftp-ssh._tcp.local",
+        "_companion-link._tcp.local",
+        "_daap._tcp.local",
+        "_dacp._tcp.local",
+        "_eppc._tcp.local",
+        "_net-assistant._tcp.local",
+        "_rfb._tcp.local",
+        "_workstation._tcp.local",
+        "_device-info._tcp.local",
+        "_home-assistant._tcp.local",
+        "_esphomelib._tcp.local",
+        "_sleep-proxy._udp.local",
+    ])
 }
 
 fn build_mdns_query(services: &[&str]) -> Vec<u8> {
@@ -3337,6 +3415,79 @@ mod tests {
         assert_eq!(select_announcement_address(&[routed], &interfaces), None);
         let loopback = host("127.0.0.1", None, &[]);
         assert_eq!(select_announcement_address(&[loopback], &interfaces), None);
+    }
+
+    #[test]
+    fn scan_announcement_address_uses_targets_and_interface_subnet() {
+        let interfaces = vec![
+            iface("eth0", "10.0.0.5", "10.0.0.0/8"),
+            iface("eth1", "10.1.0.1", "10.1.0.0/24"),
+        ];
+        let options = ScanOptions {
+            interface_name: "eth0".to_string(),
+            subnet: Some("10.1.0.0/24".to_string()),
+            port_profile: PortProfile::Quick,
+            discovery_mode: DiscoveryMode::Tcp,
+            timeout_ms: None,
+            max_hosts: Some(4),
+        };
+        assert_eq!(
+            announcement_address_for_scan_with(&options, &interfaces),
+            Some(Ipv4Addr::new(10, 1, 0, 1))
+        );
+        let routed = ScanOptions {
+            subnet: Some("172.16.0.0/24".to_string()),
+            ..options
+        };
+        assert_eq!(
+            announcement_address_for_scan_with(&routed, &interfaces),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn enrichment_uses_heard_announcements_without_sweeping() {
+        let storage = Arc::new(Storage::in_memory());
+        let service = DiscoveredService {
+            service_type: "_smb._tcp".to_string(),
+            service_name: Some("Heard NAS".to_string()),
+            port: Some(445),
+            properties: HashMap::new(),
+        };
+        let heard = announce::HeardAnnouncements::from_sweeps(
+            HashMap::from([(Ipv4Addr::LOCALHOST, vec![service])]),
+            HashMap::new(),
+        );
+        let started = std::time::Instant::now();
+        let enriched = enrich_hosts_with_announcements(
+            vec![host("127.0.0.1", Some("old-dns-name"), &[445])],
+            storage,
+            heard,
+        )
+        .await;
+        assert_eq!(enriched[0].name.as_deref(), Some("Heard NAS"));
+        assert_eq!(enriched[0].name_source.as_deref(), Some("mdns"));
+        assert!(started.elapsed() < Duration::from_millis(800));
+
+        let heard = announce::HeardAnnouncements::from_sweeps(
+            HashMap::from([(
+                Ipv4Addr::LOCALHOST,
+                vec![DiscoveredService {
+                    service_type: "_smb._tcp".to_string(),
+                    service_name: Some("Heard NAS".to_string()),
+                    port: Some(445),
+                    properties: HashMap::new(),
+                }],
+            )]),
+            HashMap::new(),
+        );
+        let single = enrich_host_with_announcements(
+            host("127.0.0.1", Some("old-dns-name"), &[445]),
+            Arc::new(Storage::in_memory()),
+            heard,
+        )
+        .await;
+        assert_eq!(single.name.as_deref(), Some("Heard NAS"));
     }
 
     #[tokio::test]
