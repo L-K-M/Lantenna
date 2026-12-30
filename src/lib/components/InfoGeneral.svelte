@@ -349,8 +349,8 @@
 
   .lan-caution-line {
     line-height: 13px;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    /* A narrow inspector wraps a long hint; the list scrolls when it is full. */
+    padding-left: 8px;
+    text-indent: -8px;
   }
 </style>
