@@ -1401,6 +1401,9 @@ async fn build_fingerprint(
     let (heuristic_type, heuristic_os, heuristic_model, heuristic_notes, heuristic_boost) =
         infer_device_profile(host, vendor.as_deref(), manufacturer.as_deref());
 
+    let announced_kind = announced_model
+        .as_deref()
+        .and_then(announce::apple_model_kind);
     let mdns_specific_type = mdns_type.as_deref().filter(|value| {
         matches!(
             *value,
@@ -1414,11 +1417,13 @@ async fn build_fingerprint(
         )
     });
     if device_type.is_none() {
-        device_type = if mdns_specific_type.is_some() {
-            mdns_type.clone()
+        if let Some(kind) = announced_kind {
+            device_type = Some(kind.to_string());
+        } else if mdns_specific_type.is_some() {
+            device_type = mdns_type.clone();
         } else {
-            heuristic_type.clone().or_else(|| mdns_type.clone())
-        };
+            device_type = heuristic_type.clone().or_else(|| mdns_type.clone());
+        }
     } else if matches!(device_type.as_deref(), Some("Apple device")) {
         if let Some(specific) = mdns_specific_type {
             device_type = Some(specific.to_string());
@@ -3319,6 +3324,37 @@ mod tests {
         let (bare_type, _, bare_model, _) = infer_device_from_mdns(&services(None));
         assert_eq!(bare_type.as_deref(), Some("Media device"));
         assert_eq!(bare_model.as_deref(), Some("Apple AirPlay device"));
+    }
+
+    #[tokio::test]
+    async fn airplay_model_overrides_ports_that_look_like_a_nas() {
+        let services = vec![
+            DiscoveredService {
+                service_type: "_airplay._tcp".to_string(),
+                service_name: Some("Studio Mac".to_string()),
+                port: Some(7000),
+                properties: HashMap::from([("model".to_string(), "Mac16,10".to_string())]),
+            },
+            DiscoveredService {
+                service_type: "_smb._tcp".to_string(),
+                service_name: Some("Studio Mac".to_string()),
+                port: Some(445),
+                properties: HashMap::new(),
+            },
+        ];
+        let studio_mac = host(
+            "127.0.0.1",
+            Some("Studio Mac"),
+            &[22, 445, 5000, 5900, 7000],
+        );
+        let storage = Arc::new(Storage::in_memory());
+        let pending = Arc::new(Mutex::new(HashMap::new()));
+
+        let (fingerprint, _) =
+            build_fingerprint(&studio_mac, None, &services, None, &storage, pending).await;
+
+        assert_eq!(fingerprint.device_type.as_deref(), Some("Apple device"));
+        assert_eq!(fingerprint.model_guess.as_deref(), Some("Mac (Mac16,10)"));
     }
 
     #[test]
