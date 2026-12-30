@@ -18,6 +18,7 @@
         "height": 760,
         "minWidth": 840,
         "minHeight": 560,
+        "visible": false,
         "decorations": false,
         "shadow": false,
         "hiddenTitle": true,

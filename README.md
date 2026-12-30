@@ -34,6 +34,8 @@ page, file server, remote login or screen sharing.
 - Help > Show Balloons explains every control.
 - View > as Icons shows the hosts as icons; View > Hide Host Information
   gives the list the whole window.
+- Lantenna remembers the window's size and place between launches,
+  keeping it on screen when a display is no longer attached.
 
 ## Platform support
 

@@ -74,6 +74,9 @@
     });
     hostedWindow.set(hosted);
     bindWindow(hosted);
+    // Restore the remembered window frame, then show the window (it
+    // starts hidden so it does not jump from the default size).
+    disposers.push(windowManager.startWindow());
 
     // Balloon Help (and the screen-reader description) for the window's
     // own boxes and title bar, which Osmium draws without balloons.
