@@ -337,6 +337,18 @@ describe('keyboard', () => {
     expect(document.activeElement).toBe(tileOf(container, '10.0.0.2'));
   });
 
+  it('does not toggle a favorite with Space without a selection or on auto-repeat', async () => {
+    const { container } = render(HostIconView);
+    const grid = gridOf(container);
+
+    await fireEvent.keyDown(grid, { key: ' ' });
+    expect(get(scanStore).favoriteIps).toEqual(['10.0.0.3', '10.0.0.50']);
+
+    scanStore.setSelectedHost('10.0.0.1');
+    await fireEvent.keyDown(grid, { key: ' ', repeat: true });
+    expect(get(scanStore).favoriteIps).toEqual(['10.0.0.3', '10.0.0.50']);
+  });
+
   it('toggles the selected host’s star with Space, but not while typing a name', async () => {
     scanStore.setSelectedHost('10.0.0.2');
     const { container } = render(HostIconView);
