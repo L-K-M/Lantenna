@@ -159,7 +159,7 @@ describe('waking', () => {
 
     await actions.wakeHost('192.168.1.31');
 
-    expect(native.invoke).toHaveBeenCalledWith('wake_host', { mac: '30:05:5C:12:34:56' });
+    expect(native.invoke).toHaveBeenCalledWith('wake_host', { mac: '30:05:5C:12:34:56', ip: '192.168.1.31' });
     expect(seen).toBe('192.168.1.31');
     expect(get(actions.wakingIp)).toBeNull();
     expect(feedback.setHostNote).toHaveBeenCalledWith(
@@ -179,6 +179,18 @@ describe('waking', () => {
     // The failure clears the host's older note instead of adding one.
     expect(feedback.setHostNote).not.toHaveBeenCalled();
     expect(feedback.clearHostNote).toHaveBeenCalledExactlyOnceWith('192.168.1.31');
+    expect(get(actions.wakingIp)).toBeNull();
+  });
+
+  it('tells the person when no connected network holds the host, instead of noting a packet sent', async () => {
+    native.invoke.mockRejectedValueOnce('10.20.9.9 is not on a network this computer is connected to');
+    await actions.wakeHost('192.168.1.31');
+
+    expect(feedback.stopAlert).toHaveBeenCalledWith(
+      'Lantenna couldn’t send the wake-up packet.',
+      'explained(10.20.9.9 is not on a network this computer is connected to) Check that this computer is connected to the network, then try again.'
+    );
+    expect(feedback.setHostNote).not.toHaveBeenCalled();
     expect(get(actions.wakingIp)).toBeNull();
   });
 

@@ -581,6 +581,18 @@ function isIpv4(ip: string): boolean {
   return /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/.test(ip);
 }
 
+/** Whether a broadcast from this computer reaches `ip`: it is on a network an
+ * interface of this computer is on, and that network is wider than a /31
+ * (point-to-point links and a VPN's /32 have no broadcast). */
+function onConnectedNetwork(ip: string, interfaces: readonly NetworkInterface[]): boolean {
+  const address = ipToNumber(ip);
+  return interfaces.some((item) => {
+    if (item.cidr < 1 || item.cidr > 30) return false;
+    const shift = 32 - item.cidr;
+    return (address >>> shift) === (ipToNumber(item.subnet.split('/')[0]) >>> shift);
+  });
+}
+
 export class MockBackend {
   readonly scenario: Scenario;
   private readonly deps: MockDeps;
@@ -780,6 +792,11 @@ export class MockBackend {
       case 'wake_host': {
         const mac = String(args.mac);
         if (!/^[0-9a-f]{2}([:-][0-9a-f]{2}){5}$/i.test(mac)) throw `Invalid MAC address '${mac}'`;
+        // As wol.rs: the packet goes onto the network holding the address, and
+        // an address on no connected network is refused rather than sent into the void.
+        const ip = String(args.ip ?? '');
+        if (!isIpv4(ip)) throw `Invalid IPv4 address '${ip}'`;
+        if (!onConnectedNetwork(ip, this.interfaces())) throw `${ip} is not on a network this computer is connected to`;
         await this.sleep(250);
         if (fail.has('wake')) throw 'Failed to enable UDP broadcast';
         return null;

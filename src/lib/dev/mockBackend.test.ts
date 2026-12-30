@@ -220,9 +220,12 @@ describe('app commands (inventory 4)', () => {
   });
 
   it('wakes a valid MAC address, and can fail', async () => {
-    await expect(setup('?speed=0').backend.handle('wake_host', { mac: '58:FD:B1:3C:77:0E' })).resolves.toBeNull();
-    await expect(setup('?speed=0').backend.handle('wake_host', { mac: 'nope' })).rejects.toBe("Invalid MAC address 'nope'");
-    await expect(setup('?speed=0&fail=wake').backend.handle('wake_host', { mac: '58-FD-B1-3C-77-0E' })).rejects.toBe(
+    const ip = '192.168.1.31';
+    await expect(setup('?speed=0').backend.handle('wake_host', { mac: '58:FD:B1:3C:77:0E', ip })).resolves.toBeNull();
+    await expect(setup('?speed=0').backend.handle('wake_host', { mac: 'nope', ip })).rejects.toBe(
+      "Invalid MAC address 'nope'"
+    );
+    await expect(setup('?speed=0&fail=wake').backend.handle('wake_host', { mac: '58-FD-B1-3C-77:0E', ip })).rejects.toBe(
       'Failed to enable UDP broadcast'
     );
   });
@@ -239,6 +242,29 @@ describe('app commands (inventory 4)', () => {
     await expect(
       setup('?speed=0&fail=save').backend.handle('save_network_report', { html: '<!doctype html>' })
     ).rejects.toBe('Permission denied');
+  });
+
+  it('wakes only on a network this computer is connected to, as the backend does', async () => {
+    const mac = '58:FD:B1:3C:77:0E';
+    const refused = ' is not on a network this computer is connected to';
+
+    // The home /24 and the wired /16.
+    await expect(setup('?speed=0').backend.handle('wake_host', { mac, ip: '192.168.1.31' })).resolves.toBeNull();
+    await expect(setup('?speed=0').backend.handle('wake_host', { mac, ip: '10.20.9.9' })).resolves.toBeNull();
+
+    // The VPN's /32, another private network, and no interfaces at all.
+    await expect(setup('?speed=0').backend.handle('wake_host', { mac, ip: '10.8.0.2' })).rejects.toBe(
+      `10.8.0.2${refused}`
+    );
+    await expect(setup('?speed=0').backend.handle('wake_host', { mac, ip: '172.16.0.1' })).rejects.toBe(
+      `172.16.0.1${refused}`
+    );
+    await expect(setup('?speed=0&scenario=no-interfaces').backend.handle('wake_host', { mac, ip: '192.168.1.31' }))
+      .rejects.toBe(`192.168.1.31${refused}`);
+
+    await expect(setup('?speed=0').backend.handle('wake_host', { mac, ip: '192.168.1.300' })).rejects.toBe(
+      "Invalid IPv4 address '192.168.1.300'"
+    );
   });
 
   it('reports no update, an update, or a failed check', async () => {
