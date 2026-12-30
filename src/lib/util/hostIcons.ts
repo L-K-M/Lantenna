@@ -35,7 +35,7 @@ function isWindowsLike(os: string): boolean {
 }
 
 function isMacLike(os: string): boolean {
-  return includesAny(os, ['mac', 'darwin', 'os x', 'ios']);
+  return includesAny(os, ['mac', 'darwin', 'os x']);
 }
 
 function isLinuxLike(os: string): boolean {
@@ -62,11 +62,10 @@ export function getHostIcon(host: Host, customName: string): IconInfo {
       (port.service || '').toLowerCase().includes('onvif')
   );
 
-  const hasKvmLikePort = host.open_ports.some(
-    (port) =>
-      [5900, 5901, 5902, 623].includes(port.port) ||
-      (port.service || '').toLowerCase().includes('vnc') ||
-      (port.service || '').toLowerCase().includes('ipmi')
+  // VNC alone is screen sharing, not a KVM device: Macs and Linux
+  // desktops serve it too. Keep IPMI (623) and the KVM name hints.
+  const hasIpmiPort = host.open_ports.some(
+    (port) => port.port === 623 || (port.service || '').toLowerCase().includes('ipmi')
   );
 
   if (
@@ -77,7 +76,7 @@ export function getHostIcon(host: Host, customName: string): IconInfo {
     return { src: cameraIcon, label: 'Camera', kind: 'camera' };
   }
 
-  if (includesAny(allHints, ['kvm', 'pikvm', 'ipkvm', 'ipmi', 'idrac', 'ilo', 'bmc']) || hasKvmLikePort) {
+  if (includesAny(allHints, ['kvm', 'pikvm', 'ipkvm', 'ipmi', 'idrac', 'ilo', 'bmc']) || hasIpmiPort) {
     return { src: kvmIcon, label: 'KVM device', kind: 'kvm' };
   }
 
@@ -88,6 +87,8 @@ export function getHostIcon(host: Host, customName: string): IconInfo {
       'rt be',
       'router',
       'gateway',
+      'network device',
+      'network appliance',
       'access point',
       'wifi',
       'wi fi',
@@ -105,7 +106,16 @@ export function getHostIcon(host: Host, customName: string): IconInfo {
     return { src: routerIcon, label: 'Network device', kind: 'router' };
   }
 
-  if (includesAny(allHints, ['phone', 'mobile', 'tablet', 'iphone', 'ipad', 'pixel', 'galaxy'])) {
+  // iOS/iPadOS and Android devices are mobile even when their name and
+  // device type give no hint, unless the device is clearly a TV box.
+  const mobileOs = includesAny(os, ['ios', 'ipados', 'android']);
+  const tvLike =
+    includesAny(nameHints, ['apple tv', 'android tv', 'google tv', 'chromecast', 'roku', 'fire tv']) ||
+    includesAny(deviceType, ['tv', 'media']);
+  if (
+    (mobileOs && !tvLike) ||
+    includesAny(allHints, ['phone', 'mobile', 'tablet', 'iphone', 'ipad', 'pixel', 'galaxy'])
+  ) {
     return { src: mobileIcon, label: 'Mobile device', kind: 'mobile' };
   }
 
@@ -117,7 +127,11 @@ export function getHostIcon(host: Host, customName: string): IconInfo {
     return { src: mediaIcon, label: 'TV / media device', kind: 'media' };
   }
 
-  if (includesAny(nameHints, ['macbook', 'imac', 'mac mini', 'mac studio']) || /\bmac\b/.test(nameHints)) {
+  if (
+    includesAny(nameHints, ['macbook', 'imac', 'mac mini', 'mac studio']) ||
+    /\bmac\b/.test(nameHints) ||
+    includesAny(allHints, ['apple device', 'apple os'])
+  ) {
     return { src: pcMacIcon, label: 'Apple host', kind: 'pc-mac' };
   }
 
