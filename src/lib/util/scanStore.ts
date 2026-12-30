@@ -22,7 +22,8 @@ import {
   migrateLegacyRecords,
   reconcileRecords,
   sanitizeHostSnapshot,
-  type DeviceRecords
+  type DeviceRecords,
+  type TouchedIpField
 } from './deviceIdentity';
 import { errorMessage } from './errors';
 import { lookUpMakersOnline } from './privacySettings';
@@ -523,6 +524,19 @@ function createScanStore() {
   let written: Record<string, string> = {};
   let identitiesByIp = new Map(Object.entries(initialReconciliation.identitiesByIp));
   let deepScanCancelled = false;
+  let rowsProvisional = false;
+  const touchedIpIdentities = new Map<string, Set<TouchedIpField>>();
+
+  function markTouchedIpIdentity(id: string, field: TouchedIpField): void {
+    if (!rowsProvisional) return;
+    if (!id.startsWith('ip:') || !isIdentityKey(id)) return;
+    let touched = touchedIpIdentities.get(id);
+    if (!touched) {
+      touched = new Set();
+      touchedIpIdentities.set(id, touched);
+    }
+    touched.add(field);
+  }
 
   function writeJsonIfChanged(key: string, value: unknown): void {
     let text: string;
@@ -571,7 +585,14 @@ function createScanStore() {
     extra: Partial<ScanStoreState> = {},
     authoritative = true
   ): ScanStoreState {
-    const reconciled = reconcileRecords(nextRecords, presentHosts, { authoritative });
+    const reconciled = reconcileRecords(nextRecords, presentHosts, {
+      authoritative,
+      touchedIpIdentities
+    });
+    if (authoritative) {
+      touchedIpIdentities.clear();
+      rowsProvisional = false;
+    }
     records = reconciled.records;
     identitiesByIp = new Map(Object.entries(reconciled.identitiesByIp));
 
@@ -931,6 +952,7 @@ function createScanStore() {
     setCustomName: (ip: string, nextName: string) => {
       update((state) => {
         const id = identityAtIp(state, ip);
+        markTouchedIpIdentity(id, 'name');
         const trimmed = nextName.trim();
         const customNames = { ...records.customNames };
         const lastKnownIps = { ...records.lastKnownIps };
@@ -954,6 +976,7 @@ function createScanStore() {
     toggleFavorite: (ip: string) => {
       update((state) => {
         const id = identityAtIp(state, ip);
+        markTouchedIpIdentity(id, 'favorite');
         const host = state.hosts.find((item) => item.ip === ip);
         const favoriteIds = new Set(records.favoriteIds);
         const favoriteSnapshots = { ...records.favoriteSnapshots };
@@ -985,6 +1008,7 @@ function createScanStore() {
     toggleHidden: (ip: string) => {
       update((state) => {
         const id = identityAtIp(state, ip);
+        markTouchedIpIdentity(id, 'hidden');
         const hiddenIds = new Set(records.hiddenIds);
         let selectedHostIp = state.selectedHostIp;
 
@@ -1047,6 +1071,7 @@ function createScanStore() {
         customPorts
       );
       activeBaselineIps = new Set(activeComparisonEnabled ? latestScanHostIps : []);
+      rowsProvisional = true;
 
       // Keep the current rows and dim them until the scan confirms each one,
       // instead of emptying the table and refilling it row by row.
