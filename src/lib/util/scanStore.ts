@@ -582,7 +582,6 @@ function createScanStore() {
         update((state) => {
           const scannedHosts = sortHosts(event.payload.hosts);
           const completedHostIps = uniqueSortedIps(scannedHosts.map((host) => host.ip));
-          const scannedIps = new Set(completedHostIps);
 
           const newHostIps = activeComparisonEnabled
             ? completedHostIps.filter((ip) => !activeBaselineIps.has(ip))
@@ -595,28 +594,17 @@ function createScanStore() {
           const customAddresses = (event.payload.options.custom_addresses ?? '').trim();
           const targetIps = new Set(event.payload.target_ips ?? []);
           const previouslyStale = new Set(state.staleFavoriteIps);
-          let preservedHosts: Host[] = [];
-          let staleFavoriteIps: string[];
-
-          if (customAddresses !== '') {
-            // Addresses outside the custom range were not looked for:
-            // keep their known hosts and preserve stale favorites.
-            if (targetIps.size > 0) {
-              preservedHosts = keepCustomScanHosts(state.hosts, scannedHosts, targetIps, previouslyStale);
-              staleFavoriteIps = state.favoriteIps.filter(
-                (ip) => !scannedIps.has(ip) && (targetIps.has(ip) || previouslyStale.has(ip))
-              );
-            } else {
-              preservedHosts = keepCustomScanHosts(state.hosts, scannedHosts, new Set(), previouslyStale);
-              staleFavoriteIps = state.favoriteIps.filter(
-                (ip) => !scannedIps.has(ip) && previouslyStale.has(ip)
-              );
-            }
-          } else {
-            staleFavoriteIps = calculateStaleFavoriteIps(state.favoriteIps, scannedHosts);
-          }
-
+          const preservedHosts =
+            customAddresses === ''
+              ? []
+              : keepCustomScanHosts(
+                  state.hosts,
+                  scannedHosts,
+                  targetIps.size > 0 ? targetIps : new Set(),
+                  previouslyStale
+                );
           const combinedHosts = sortHosts([...scannedHosts, ...preservedHosts]);
+          const staleFavoriteIps = calculateStaleFavoriteIps(state.favoriteIps, combinedHosts);
 
           return {
             ...state,

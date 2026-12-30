@@ -647,3 +647,37 @@ it('keeps a favorite outside the range stale after restarting from a custom scan
   expect(get(scanStore).lastScanHostIps).toEqual(['192.168.1.10']);
   scanStore.destroy();
 });
+
+
+it('shows a favorite whose device moved into a scanned range as not seen', async () => {
+  localStorage.setItem('lantenna.favoriteIps', JSON.stringify(['192.168.1.57']));
+  answers = {
+    get_network_interfaces: [EN0],
+    get_scan_results: result({ hosts: [host('192.168.1.57', 'aa-bb-cc-dd-ee-ff')] }),
+    start_scan: null
+  };
+  const { scanStore } = await freshStore();
+  await scanStore.init();
+  expect(get(scanStore).staleFavoriteIps).toEqual([]);
+
+  scanStore.setCustomScan({
+    addresses: '192.168.1.10-12',
+    ports: '',
+    summary: { addresses: 3, ports: null }
+  });
+  await scanStore.startScan();
+  emit(
+    'scan-complete',
+    result({
+      hosts: [host('192.168.1.12', 'AA:BB:CC:DD:EE:FF')],
+      options: { ...result().options, custom_addresses: '192.168.1.10-12', custom_ports: null },
+      target_ips: ['192.168.1.10', '192.168.1.11', '192.168.1.12']
+    })
+  );
+
+  const state = get(scanStore);
+  expect(state.staleFavoriteIps).toEqual(['192.168.1.57']);
+  expect(state.hosts.filter((host) => host.ip === '192.168.1.57')).toHaveLength(1);
+  expect(state.hosts.some((host) => host.ip === '192.168.1.12')).toBe(true);
+  scanStore.destroy();
+});

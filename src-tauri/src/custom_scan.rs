@@ -66,9 +66,6 @@ pub fn parse_port_option(input: Option<&str>) -> Result<Option<Vec<u16>>> {
     }
 }
 
-/// The hosts to store after a scan: the newly found hosts plus the hosts
-/// of the previous stored scan whose addresses were outside this scan's
-/// custom target. Hosts inside the target that were not found are gone.
 fn host_mac(host: &Host) -> Option<String> {
     host.fingerprint
         .as_ref()?
@@ -77,6 +74,13 @@ fn host_mac(host: &Host) -> Option<String> {
         .and_then(normalize_mac)
 }
 
+/// The hosts to store after a scan: the newly found hosts plus the hosts
+/// of the previous stored scan whose addresses were outside this scan's
+/// custom target. Hosts inside the target that were not found are gone.
+/// A kept host whose normalised MAC address belongs to a host this scan
+/// found has moved and is dropped, unless the previous list already had
+/// that MAC address at two or more addresses (one device with several
+/// addresses).
 pub fn merge_hosts_with_previous_scan(
     scanned: &[Host],
     previous: Option<&ScanResult>,
