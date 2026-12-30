@@ -27,6 +27,7 @@ import {
 } from 'osmium-ui';
 import type { HostViewMode, ScanApproach } from '#lib/types.ts';
 import { ANTENNA } from '#lib/osm/sprites.ts';
+import { clearHostHistory, hostHistory } from '#lib/util/hostHistory.ts';
 import {
   findInterfaceByKey,
   interfaceKey,
@@ -75,6 +76,7 @@ export type CommandId =
   | 'edit.copyDetectedName'
   | 'edit.copyMac'
   | 'edit.copyHostList'
+  | 'edit.clearHistory'
   | 'edit.find'
   | 'scan.toggle'
   | 'scan.interface'
@@ -136,7 +138,7 @@ const modal: Readable<boolean> = readable(false, (set) => {
 });
 
 export const commandContext: Readable<CommandContext> = derived(
-  [scanStore, scanProgress, ui, hostModel, keyboardFocus, modal, wakingIp, textSelection],
+  [scanStore, scanProgress, ui, hostModel, keyboardFocus, modal, wakingIp, textSelection, hostHistory],
   ([$store, $progress, $ui, $model, $focus, $modal, $wakingIp, $textSelected]) => ({
     store: $store,
     progress: $progress,
@@ -240,6 +242,11 @@ function describeIgnoringModal(ref: CommandRef, ctx: CommandContext, place: Comm
       return { title: 'Copy MAC Address', enabled: Boolean(row?.host.fingerprint?.mac_address) };
     case 'edit.copyHostList':
       return { title: 'Copy Host List', enabled: ctx.model.rows.length > 0 };
+    case 'edit.clearHistory':
+      return {
+        title: 'Clear Host History…',
+        enabled: Object.keys(get(hostHistory).hosts).length > 0
+      };
     case 'edit.find':
       return { title: 'Find', enabled: true, key: 'F' };
 
@@ -391,6 +398,9 @@ export function run(ref: CommandRef): void {
     case 'edit.copyHostList':
       void copyHostList();
       return;
+    case 'edit.clearHistory':
+      void clearHostHistoryWithConfirm();
+      return;
     case 'edit.find':
       focusFind();
       return;
@@ -476,6 +486,16 @@ export function run(ref: CommandRef): void {
 }
 
 // ---- actions that are only the commands' ---------------------------------
+
+async function clearHostHistoryWithConfirm(): Promise<void> {
+  const result = await noteAlert({
+    message: 'Clear Host History?',
+    explanation:
+      'Removes the recorded host history: first seen, last seen, sighting counts and port changes. Favorites, custom names and the last scan stay.',
+    buttons: { ok: 'Clear History', cancel: 'Cancel' }
+  });
+  if (result === 'ok') clearHostHistory();
+}
 
 async function showAbout(): Promise<void> {
   let version: string | null = null;
@@ -753,6 +773,8 @@ const MAC_EDIT_MENU: MenuSpec = {
     SEP,
     ...COPY_ENTRIES,
     SEP,
+    cmd('edit.clearHistory'),
+    SEP,
     cmd('edit.find')
   ]
 };
@@ -770,6 +792,8 @@ const LINUX_EDIT_MENU: MenuSpec = {
     cmd('edit.selectAll'),
     SEP,
     ...COPY_ENTRIES,
+    SEP,
+    cmd('edit.clearHistory'),
     SEP,
     cmd('edit.find')
   ]

@@ -267,6 +267,8 @@ it('builds the Mac OS 8 menu bar of 4.2 and sets it as the app menu', async () =
       'Copy MAC Address',
       'Copy Host List',
       '-',
+      '[Clear Host History…]',
+      '-',
       'Find CmdOrCtrl+F'
     ],
     Scan: [

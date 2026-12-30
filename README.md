@@ -30,6 +30,16 @@ page, file server, remote login or screen sharing.
 - View > as Icons shows the hosts as icons; View > Hide Host Information
   gives the list the whole window.
 
+## What Lantenna remembers
+
+Lantenna keeps its data on this computer only:
+
+- The latest scan, the OUI vendor cache and the optional Fingerbank cache are
+  stored in `scan_results.json` in the application data folder (`~/Library/Application Support/Lantenna` on macOS, `$XDG_DATA_HOME/Lantenna` or `~/.local/share/Lantenna` on Linux). The caches are bounded; Fingerbank answers expire after 90 days (7 days for "no match").
+- Favorites, custom names, hidden hosts, the chosen interface, view settings and host history live in the webview's `localStorage`.
+- Host history keeps, for each device, when it was first and last seen, how many scans saw it and which ports opened or were no longer found since the previous scan of the same depth. It is capped at the 500 most recently seen devices; older ones drop out automatically. Entries without a MAC address belong to the address, not to a device.
+- **Edit > Clear Host History…** removes the host history after asking for confirmation. Favorites, custom names, hidden hosts and the last scan stay. Clearing the application's data folder or site data removes everything else.
+
 ## Platform support
 
 The release workflow builds Lantenna for:

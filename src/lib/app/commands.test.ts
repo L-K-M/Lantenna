@@ -328,6 +328,8 @@ group('menu specs', () => {
         'Copy MAC Address',
         'Copy Host List',
         '-',
+        '[Clear Host History…]',
+        '-',
         'Find ⌘F'
       ],
       Scan: [
@@ -416,6 +418,8 @@ group('menu specs', () => {
       'Copy Detected Name',
       'Copy MAC Address',
       'Copy Host List',
+      '-',
+      '[Clear Host History…]',
       '-',
       'Find ⌘F'
     ]);
