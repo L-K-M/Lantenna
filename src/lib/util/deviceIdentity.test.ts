@@ -170,7 +170,8 @@ describe('reconcileRecords', () => {
         hiddenIds: [identityForHost(nas)],
         customNames: { [identityForHost(nas)]: 'NAS' },
         favoriteSnapshots: { [identityForHost(nas)]: nas },
-        lastKnownIps: { [identityForHost(nas)]: nas.ip }
+        lastKnownIps: { [identityForHost(nas)]: nas.ip },
+        sharedMacs: []
       },
       [nas, phone]
     );
@@ -194,7 +195,8 @@ describe('reconcileRecords', () => {
       hiddenIds: [],
       customNames: { [ipIdentity('192.168.1.30')]: 'Rack' },
       favoriteSnapshots: { [ipIdentity('192.168.1.30')]: anonymous },
-      lastKnownIps: { [ipIdentity('192.168.1.30')]: '192.168.1.30' }
+      lastKnownIps: { [ipIdentity('192.168.1.30')]: '192.168.1.30' },
+      sharedMacs: []
     };
 
     const result = reconcileRecords(records, [host('192.168.1.30', 'AA:BB:CC:DD:EE:30')]);
@@ -215,7 +217,8 @@ describe('reconcileRecords', () => {
         hiddenIds: [id],
         customNames: { [id]: 'NAS' },
         favoriteSnapshots: { [id]: nas },
-        lastKnownIps: { [id]: '192.168.1.10' }
+        lastKnownIps: { [id]: '192.168.1.10' },
+        sharedMacs: []
       },
       [phone]
     );
@@ -232,7 +235,7 @@ describe('reconcileRecords', () => {
     expect(free.customNames).toEqual({ '192.168.1.10': 'NAS' });
   });
 
-  it('keeps one shared-MAC device identifiable at its last known address', () => {
+  it('retires a shared MAC to address identities and remembers it', () => {
     const shared = '02:11:22:33:44:55';
     const h31 = host('192.168.1.31', shared);
     const h32 = host('192.168.1.32', shared);
@@ -244,16 +247,59 @@ describe('reconcileRecords', () => {
       customNames: { '192.168.1.31': 'Printer', '192.168.1.32': 'Living Room TV' }
     });
 
-    const result = reconcileRecords(records, [h31, h32, h33]);
+    const result = reconcileRecords(records, [h31, h33, h32]);
     expect(result.favoriteIps).toEqual(['192.168.1.31']);
     expect(result.hiddenIps).toEqual(['192.168.1.33']);
     expect(result.customNames).toEqual({
       '192.168.1.31': 'Printer',
       '192.168.1.32': 'Living Room TV'
     });
-    expect(result.identitiesByIp['192.168.1.31']).toBe('mac:02:11:22:33:44:55');
+    expect(result.records.sharedMacs).toEqual(['mac:02:11:22:33:44:55']);
+    expect(result.records.favoriteIds).toEqual(['ip:192.168.1.31']);
+    expect(result.identitiesByIp['192.168.1.31']).toBe('ip:192.168.1.31');
     expect(result.identitiesByIp['192.168.1.32']).toBe('ip:192.168.1.32');
     expect(result.identitiesByIp['192.168.1.33']).toBe('ip:192.168.1.33');
+  });
+
+  it('never merges a mac and an ip record that both hold user data', () => {
+    const macId = 'mac:AA:BB:CC:DD:EE:30';
+    const ipId = 'ip:192.168.1.30';
+    const record = host('192.168.1.30', 'AA:BB:CC:DD:EE:30');
+    const result = reconcileRecords(
+      {
+        favoriteIds: [macId, ipId],
+        hiddenIds: [],
+        customNames: { [macId]: 'Sweet Home', [ipId]: 'Old Name' },
+        favoriteSnapshots: {},
+        lastKnownIps: { [macId]: '192.168.1.30', [ipId]: '192.168.1.30' },
+        sharedMacs: []
+      },
+      [record]
+    );
+
+    expect(result.identitiesByIp['192.168.1.30']).toBe(macId);
+    expect(result.customNames).toEqual({ '192.168.1.30': 'Sweet Home' });
+    expect(result.records.favoriteIds).toEqual([ipId, macId].sort());
+    expect(result.records.customNames[ipId]).toBe('Old Name');
+  });
+
+  it('looks records up without renaming during a scan', () => {
+    const record = host('192.168.1.30', 'AA:BB:CC:DD:EE:30');
+    const result = reconcileRecords(
+      {
+        favoriteIds: ['ip:192.168.1.30'],
+        hiddenIds: [],
+        customNames: { 'ip:192.168.1.30': 'Rack' },
+        favoriteSnapshots: {},
+        lastKnownIps: { 'ip:192.168.1.30': '192.168.1.30' },
+        sharedMacs: []
+      },
+      [record],
+      { authoritative: false }
+    );
+
+    expect(result.records.favoriteIds).toEqual(['ip:192.168.1.30']);
+    expect(result.identitiesByIp['192.168.1.30']).toBe('ip:192.168.1.30');
   });
 
   it('does not give a later repeater the labels of other devices sharing its MAC', () => {
@@ -267,7 +313,8 @@ describe('reconcileRecords', () => {
       hiddenIds: [],
       customNames: { [id]: 'Repeater' },
       favoriteSnapshots: { [id]: repeater },
-      lastKnownIps: { [id]: '192.168.1.2' }
+      lastKnownIps: { [id]: '192.168.1.2' },
+      sharedMacs: []
     };
 
     const joined = reconcileRecords(records, [repeater, h31, h32]);
@@ -323,7 +370,8 @@ describe('reconcileRecords', () => {
         hiddenIds: [],
         customNames: { [id]: 'My Phone' },
         favoriteSnapshots: { [id]: phone },
-        lastKnownIps: { [id]: phone.ip }
+        lastKnownIps: { [id]: phone.ip },
+        sharedMacs: []
       },
       [phone]
     );
