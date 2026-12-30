@@ -138,6 +138,7 @@ async fn scan_and_enrich(
     app: &AppHandle,
     storage: Arc<Storage>,
 ) -> anyhow::Result<ScanResult> {
+    let online_lookups = options.online_lookups;
     let mut scan_result = scanner::run_scan(
         options,
         cancel_token,
@@ -150,7 +151,8 @@ async fn scan_and_enrich(
     )
     .await?;
 
-    scan_result.hosts = scanner::enrich_hosts_with_cache(scan_result.hosts, storage).await;
+    scan_result.hosts =
+        scanner::enrich_hosts_with_cache(scan_result.hosts, storage, online_lookups).await;
     Ok(scan_result)
 }
 
@@ -244,6 +246,7 @@ pub async fn get_scan_results(state: State<'_, AppState>) -> Result<Option<ScanR
 pub async fn scan_host_ports(
     ip: String,
     profile: PortProfile,
+    online_lookups: Option<bool>,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Host, String> {
@@ -252,6 +255,7 @@ pub async fn scan_host_ports(
     };
     let _running = HostScanGuard::new(state.scan_manager.clone());
 
+    let online_lookups = online_lookups.unwrap_or(true);
     let timeout_ms = match profile {
         PortProfile::Quick => 220,
         PortProfile::Standard => 280,
@@ -328,7 +332,7 @@ pub async fn scan_host_ports(
     let host = if cancelled {
         host
     } else {
-        scanner::enrich_host_with_cache(host, state.storage.clone()).await
+        scanner::enrich_host_with_cache(host, state.storage.clone(), online_lookups).await
     };
     let (scanned, total) = if cancelled {
         (last_scanned, last_total.max(1))

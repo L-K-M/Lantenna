@@ -139,6 +139,7 @@ group('describe', () => {
       { id: 'scan.depth', arg: 'balanced' },
       { id: 'scan.depth', arg: 'thorough' },
       'separator',
+      { id: 'scan.lookUpMakers' },
       { id: 'scan.sound' }
     ]);
   });
@@ -341,7 +342,7 @@ group('menu specs', () => {
       ['help', 'Help', null]
     ]);
     expect(Object.fromEntries(menus.map((m) => [m.title, dump(m.entries, ctx)]))).toEqual({
-      Lantenna: ['About Lantenna…', '-', 'Check for Updates…'],
+      Lantenna: ['About Lantenna…', '-', 'Check for Updates…', 'Check for Updates Automatically ✓'],
       File: ['Close Window ⌘W', '-', 'Save Network Survey ⌘S', '-', 'Quit ⌘Q'],
       Edit: [
         '[Undo] ⌘Z',
@@ -373,6 +374,7 @@ group('menu specs', () => {
         'Balanced ✓',
         'Thorough',
         '-',
+        'Look Up Makers Online ✓',
         'Sound Effects'
       ],
       Host: [
@@ -428,6 +430,7 @@ group('menu specs', () => {
       'About Lantenna…',
       '-',
       'Check for Updates…',
+      'Check for Updates Automatically ✓',
       '-',
       '<services>',
       '-',
@@ -562,4 +565,21 @@ group('osmiumMenuEntries', () => {
     const [dimmed] = osmiumMenuEntries([{ id: 'help.balloons' }], context({ modal: true }), 'menubar');
     expect(dimmed).toEqual({ title: 'Show Balloons' });
   });
+});
+
+it('reads the two privacy check states from the context', () => {
+  const ctx = context({ lookUpMakersOnline: false, checkUpdatesAutomatically: false });
+  expect(describe(ref('scan.lookUpMakers'), ctx)).toMatchObject({
+    title: 'Look Up Makers Online',
+    enabled: true,
+    checked: false
+  });
+  expect(describe(ref('app.checkUpdatesAutomatically'), ctx)).toMatchObject({
+    title: 'Check for Updates Automatically',
+    enabled: true,
+    checked: false
+  });
+  const on = context();
+  expect(describe(ref('scan.lookUpMakers'), on).checked).toBe(true);
+  expect(describe(ref('app.checkUpdatesAutomatically'), on).checked).toBe(true);
 });

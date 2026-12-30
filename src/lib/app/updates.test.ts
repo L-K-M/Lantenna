@@ -383,3 +383,18 @@ it('lets a manual check that finds the update join the launch offer', async () =
   expect(native.noteAlert).toHaveBeenCalledOnce();
   expect(opens()).toBe(1);
 });
+
+it('does not check at launch when automatic updates are off, but manual still works', async () => {
+  localStorage.setItem('lantenna.checkUpdatesAutomatically', 'off');
+  const m = await load();
+  dispose = m.scheduleUpdateCheck();
+  await m.scanStore.init();
+  await settle();
+
+  expect(checks()).toBe(0);
+  expect(native.noteAlert).not.toHaveBeenCalled();
+
+  await m.checkForUpdatesNow();
+  expect(checks()).toBe(1);
+  expect(native.noteAlert).toHaveBeenCalledWith(UPDATE_ALERT);
+});

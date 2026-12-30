@@ -481,3 +481,19 @@ it('clears host history only after confirmation', async () => {
     hostHistory.set(snapshot);
   }
 });
+
+it('toggles the two privacy choices', async () => {
+  const { checkUpdatesAutomatically, lookUpMakersOnline, setCheckUpdatesAutomatically, setLookUpMakersOnline } =
+    await import('#lib/util/privacySettings.ts');
+  setLookUpMakersOnline(true);
+  setCheckUpdatesAutomatically(true);
+
+  go('scan.lookUpMakers');
+  expect(get(lookUpMakersOnline)).toBe(false);
+  go('scan.lookUpMakers');
+  expect(get(lookUpMakersOnline)).toBe(true);
+  go('app.checkUpdatesAutomatically');
+  expect(get(checkUpdatesAutomatically)).toBe(false);
+  go('app.checkUpdatesAutomatically');
+  expect(get(checkUpdatesAutomatically)).toBe(true);
+});

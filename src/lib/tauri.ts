@@ -22,8 +22,12 @@ export class TauriService {
     return await invoke('get_scan_results');
   }
 
-  static async scanHostPorts(ip: string, profile: PortProfile): Promise<Host> {
-    return await invoke('scan_host_ports', { ip, profile });
+  static async scanHostPorts(
+    ip: string,
+    profile: PortProfile,
+    onlineLookups: boolean
+  ): Promise<Host> {
+    return await invoke('scan_host_ports', { ip, profile, onlineLookups });
   }
 
   static async openExternalUrl(url: string): Promise<void> {

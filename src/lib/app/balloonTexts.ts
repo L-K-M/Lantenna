@@ -87,7 +87,11 @@ export function columnBalloon(column: ColumnId): string {
     column === 'caution'
       ? ' A mark means an open service is worth a look; select the host and open its General tab for the reason.'
       : '';
-  return `${title} column\n\nClick here to sort the list by ${words}.${extra} To reverse the order, click the sort order button above the scroll bar.`;
+  const online =
+    column === 'vendor'
+      ? ' Makers that are not in the built-in list are looked up at maclookup.app, which gets the first half of the hardware address. Scan > Look Up Makers Online turns this off.'
+      : '';
+  return `${title} column\n\nClick here to sort the list by ${words}.${extra} To reverse the order, click the sort order button above the scroll bar.${online}`;
 }
 
 export const SORT_ORDER_BALLOON = 'Sort order button\n\nReverses the order of the list.';
@@ -165,3 +169,4 @@ export function openBalloon(dimmedFor: 'noTarget' | null): string {
     dimmedFor === 'noTarget' ? 'Not available because this host offers no service Lantenna can open.' : null
   );
 }
+

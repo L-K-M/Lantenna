@@ -50,6 +50,29 @@ Lantenna keeps its data on this computer only:
 - Host history keeps, for each device, when it was first and last seen, how many scans saw it and which ports opened or were no longer found since the previous scan of the same depth. It is capped at the 500 most recently seen devices; older ones drop out automatically. Entries without a MAC address belong to the address, not to a device.
 - **Edit > Clear Host History…** removes the host history after asking for confirmation. Favorites, custom names, hidden hosts and the last scan stay. Clearing the application's data folder or site data removes everything else.
 
+## What leaves your computer
+
+Two actions can contact the internet. Both are on by default and can be
+switched off in the menus.
+
+- **Scan > Look Up Makers Online**: when a device's maker is not already in
+  the built-in list or a cached answer, sends the first three octets (the
+  first half) of its hardware address to maclookup.app. Randomised (private)
+  addresses are never sent. If the `FINGERBANK_API_KEY` environment variable
+  is set, the full hardware address and the device's hostname (when known)
+  are also sent to Fingerbank; without that key Fingerbank is never
+  contacted. Switching the item off stops all such requests after normal and
+  deep scans; built-in and cached makers still show.
+- **Check for Updates Automatically** (beside Check for Updates… in the
+  Lantenna menu): asks github.com's release API at most once a day at
+  start-up for the latest release, sending Lantenna's version in the
+  User-Agent and your IP address as any web request does. Switching it off
+  stops the start-up check; Check for Updates… still checks on demand.
+
+Also, for every device found, Lantenna asks the configured name server for
+the name of that address; if that server is outside the local network (a
+public resolver, say), it sees those questions.
+
 ## Platform support
 
 The release workflow builds Lantenna for:

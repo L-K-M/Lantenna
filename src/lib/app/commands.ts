@@ -62,11 +62,18 @@ import { ipOrder } from './hostSort';
 import { cmdName, platform, type Platform } from './platform';
 import { ui, type ShowScope, type UiState } from './ui';
 import { checkForUpdatesNow } from './updates';
+import {
+  checkUpdatesAutomatically,
+  lookUpMakersOnline,
+  setCheckUpdatesAutomatically,
+  setLookUpMakersOnline
+} from '#lib/util/privacySettings.ts';
 import { FIND_FIELD_ID, hostedWindow } from './views';
 
 export type CommandId =
   | 'app.about'
   | 'app.checkUpdates'
+  | 'app.checkUpdatesAutomatically'
   | 'app.quit'
   | 'file.close'
   | 'file.saveReport'
@@ -88,6 +95,7 @@ export type CommandId =
   | 'scan.toggle'
   | 'scan.interface'
   | 'scan.depth'
+  | 'scan.lookUpMakers'
   | 'scan.sound'
   | 'host.open'
   | 'host.openUrl'
@@ -125,6 +133,8 @@ export interface CommandInfo {
 
 export interface CommandContext {
   store: ScanStoreState;
+  lookUpMakersOnline: boolean;
+  checkUpdatesAutomatically: boolean;
   progress: ScanProgressState;
   ui: UiState;
   model: HostModel;
@@ -146,9 +156,34 @@ const modal: Readable<boolean> = readable(false, (set) => {
 });
 
 export const commandContext: Readable<CommandContext> = derived(
-  [scanStore, scanProgress, ui, hostModel, keyboardFocus, modal, wakingIp, textSelection, hostHistory],
-  ([$store, $progress, $ui, $model, $focus, $modal, $wakingIp, $textSelected]) => ({
+  [
+    scanStore,
+    scanProgress,
+    ui,
+    hostModel,
+    keyboardFocus,
+    modal,
+    wakingIp,
+    textSelection,
+    lookUpMakersOnline,
+    checkUpdatesAutomatically,
+    hostHistory
+  ],
+  ([
+    $store,
+    $progress,
+    $ui,
+    $model,
+    $focus,
+    $modal,
+    $wakingIp,
+    $textSelected,
+    $lookUpMakersOnline,
+    $checkUpdatesAutomatically
+  ]) => ({
     store: $store,
+    lookUpMakersOnline: $lookUpMakersOnline,
+    checkUpdatesAutomatically: $checkUpdatesAutomatically,
     progress: $progress,
     ui: $ui,
     model: $model,
@@ -221,6 +256,12 @@ function describeIgnoringModal(ref: CommandRef, ctx: CommandContext, place: Comm
       return { title: 'About Lantenna…', enabled: true };
     case 'app.checkUpdates':
       return { title: 'Check for Updates…', enabled: true };
+    case 'app.checkUpdatesAutomatically':
+      return {
+        title: 'Check for Updates Automatically',
+        enabled: true,
+        checked: ctx.checkUpdatesAutomatically
+      };
     case 'app.quit':
       return { title: 'Quit', enabled: true, key: 'Q' };
     case 'file.close':
@@ -295,6 +336,12 @@ function describeIgnoringModal(ref: CommandRef, ctx: CommandContext, place: Comm
       if (title === null) return dimmed(ref.arg ?? '', { checked: false });
       return { title, enabled: !store.scanning, checked: store.scanApproach === ref.arg };
     }
+    case 'scan.lookUpMakers':
+      return {
+        title: 'Look Up Makers Online',
+        enabled: true,
+        checked: ctx.lookUpMakersOnline
+      };
     case 'scan.sound':
       return { title: 'Sound Effects', enabled: true, checked: ctx.ui.sound };
 
@@ -383,6 +430,9 @@ export function run(ref: CommandRef): void {
     case 'app.checkUpdates':
       void checkForUpdatesNow();
       return;
+    case 'app.checkUpdatesAutomatically':
+      setCheckUpdatesAutomatically(!ctx.checkUpdatesAutomatically);
+      return;
     case 'app.quit':
     case 'file.close':
       closeWindow();
@@ -449,6 +499,9 @@ export function run(ref: CommandRef): void {
       return;
     case 'scan.depth':
       scanStore.setScanApproach(ref.arg as ScanApproach);
+      return;
+    case 'scan.lookUpMakers':
+      setLookUpMakersOnline(!ctx.lookUpMakersOnline);
       return;
     case 'scan.sound':
       ui.setSound(!ctx.ui.sound);
@@ -712,6 +765,7 @@ function scanMenu(ctx: CommandContext): MenuSpec {
       ...(interfaces.length > 0 ? [...interfaces, SEP] : []),
       ...DEPTHS.map(([depth]) => cmd('scan.depth', depth)),
       SEP,
+      cmd('scan.lookUpMakers'),
       cmd('scan.sound')
     ]
   };
@@ -778,6 +832,7 @@ const MAC_APP_MENU: MenuSpec = {
     cmd('app.about'),
     SEP,
     cmd('app.checkUpdates'),
+    cmd('app.checkUpdatesAutomatically'),
     SEP,
     predefined('services'),
     SEP,
@@ -793,7 +848,12 @@ const LINUX_APP_MENU: MenuSpec = {
   id: 'app',
   title: 'Lantenna',
   icon: ANTENNA,
-  entries: [cmd('app.about'), SEP, cmd('app.checkUpdates')]
+  entries: [
+    cmd('app.about'),
+    SEP,
+    cmd('app.checkUpdates'),
+    cmd('app.checkUpdatesAutomatically')
+  ]
 };
 
 const MAC_FILE_MENU: MenuSpec = {

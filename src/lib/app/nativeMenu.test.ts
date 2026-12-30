@@ -242,6 +242,7 @@ it('builds the Mac OS 8 menu bar of 4.2 and sets it as the app menu', async () =
       'About Lantenna…',
       '-',
       'Check for Updates…',
+      'Check for Updates Automatically ✓',
       '-',
       '<Services>',
       '-',
@@ -283,6 +284,7 @@ it('builds the Mac OS 8 menu bar of 4.2 and sets it as the app menu', async () =
       'Balanced ✓',
       'Thorough',
       '-',
+      'Look Up Makers Online ✓',
       'Sound Effects'
     ],
     Host: [

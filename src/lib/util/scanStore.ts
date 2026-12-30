@@ -1,4 +1,4 @@
-import { writable } from 'svelte/store';
+import { get, writable } from 'svelte/store';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { TauriService } from '#lib/tauri.ts';
 import type {
@@ -23,6 +23,7 @@ import {
   type DeviceRecords
 } from './deviceIdentity';
 import { errorMessage } from './errors';
+import { lookUpMakersOnline } from './privacySettings';
 import { MAX_SCAN_HOSTS } from './scanLimits';
 import { scanEvents } from './scanEvents';
 import { readJson, readString, writeJson, writeString } from './storage';
@@ -936,6 +937,7 @@ function createScanStore() {
           subnet: selectedInterface.subnet,
           port_profile: scanSettings.portProfile,
           discovery_mode: scanSettings.discoveryMode,
+          online_lookups: get(lookUpMakersOnline),
           timeout_ms: scanSettings.timeoutMs,
           max_hosts: maxHosts
         });
@@ -1027,7 +1029,7 @@ function createScanStore() {
       };
 
       try {
-        const host = await TauriService.scanHostPorts(ip, profile);
+        const host = await TauriService.scanHostPorts(ip, profile, get(lookUpMakersOnline));
         if (deepScanCancelled) {
           finishHostScan(null);
           scanEvents.emit({ type: 'deep-scan-cancelled', ip });

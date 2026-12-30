@@ -127,11 +127,20 @@ Fingerbank requests send `key`, `mac` and (when known) `hostname`. The
   OS guess and notes follow the current open ports. Only network lookups are
   cached: OUI vendors per OUI, and Fingerbank answers per MAC for 90 days (7
   days for "no match" answers, so newly catalogued devices are picked up).
-- Vendor lookups on maclookup.app send only the OUI (first three octets), never
-  the full MAC.
+- Scan > Look Up Makers Online (on by default) controls both online
+  services. When it is off, no request goes to maclookup.app or Fingerbank
+  from a normal or a deep scan; the built-in OUI list and cached answers are
+  still used.
+- Vendor lookups on maclookup.app send only the OUI (first half of the
+  hardware address: the first three octets), never the full MAC. Addresses
+  already in the built-in list or cache are not requested.
+- Fingerbank is only queried when `FINGERBANK_API_KEY` is set; it receives
+  the full MAC address and the device hostname when one is known. The
+  Look Up Makers Online setting adds no key and stores none.
 - Locally administered MACs (bit `0x02` of the first octet: randomized
   "private" Wi-Fi addresses, VMs, containers) are never sent to maclookup.app
-  or Fingerbank. The UI shows their vendor as "Private address".
+  or Fingerbank, even when online lookups are on. The UI shows their vendor
+  as "Private address".
 
 ---
 

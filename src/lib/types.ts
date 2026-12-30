@@ -55,6 +55,7 @@ export interface ScanOptions {
   subnet: string | null;
   port_profile: PortProfile;
   discovery_mode: DiscoveryMode;
+  online_lookups?: boolean;
   timeout_ms: number | null;
   max_hosts: number | null;
 }
