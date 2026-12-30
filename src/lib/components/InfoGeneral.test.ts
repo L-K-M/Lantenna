@@ -62,6 +62,14 @@ describe('values', () => {
     expect(value('Last Seen')).toBe(formatLongDate('2026-09-27T13:42:00Z'));
   });
 
+  it('says where a detected name came from when the backend knows', () => {
+    render(InfoGeneral, {
+      props: { row: hostRow(host({ name: 'Office Laser Printer', name_source: 'mdns' })) }
+    });
+
+    expect(value('Detected Name')).toBe('Office Laser Printer (mDNS)');
+  });
+
   it('fills in what is unknown', () => {
     render(InfoGeneral, {
       props: {

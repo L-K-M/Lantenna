@@ -1,0 +1,1273 @@
+//! Device names and service announcements from the network.
+//!
+//! Everything here parses bytes supplied by an untrusted device, so every
+//! parser bounds its record count and sizes, and every string that can reach
+//! the UI goes through [`sanitize_device_name`]. The network helpers only talk
+//! to the address that announced the information: HTTP/UPnP fetches refuse
+//! redirects and any URL whose host is not the device's own IPv4 address.
+
+use crate::scanner::{parse_dns_name, DiscoveredService};
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpStream, UdpSocket};
+use tokio::time::timeout;
+
+/// Longest device name kept, in characters.
+const MAX_DEVICE_NAME_CHARS: usize = 80;
+/// DNS records read from one mDNS packet.
+const MAX_MDNS_RECORDS: usize = 96;
+/// Services kept per host after one mDNS sweep.
+const MAX_MDNS_SERVICES_PER_HOST: usize = 12;
+/// TXT entries read from one record.
+const MAX_TXT_ENTRIES: usize = 24;
+/// UPnP description XML and HTTP title bodies are bounded.
+const MAX_UPNP_BYTES: usize = 64 * 1024;
+const MAX_HTML_BYTES: usize = 32 * 1024;
+const UPNP_HTTP_TIMEOUT: Duration = Duration::from_millis(900);
+const TITLE_HTTP_TIMEOUT: Duration = Duration::from_millis(1000);
+const NETBIOS_TIMEOUT: Duration = Duration::from_millis(600);
+const SSDP_WAIT: Duration = Duration::from_millis(700);
+
+/// Cleans a device-supplied name or model for storage and display: drops
+/// control, zero-width and bidirectional override characters, drops angle
+/// brackets so it can never look like markup, collapses whitespace and caps
+/// the length.
+pub(crate) fn sanitize_device_name(raw: &str) -> Option<String> {
+    let cleaned = raw
+        .chars()
+        .filter(|ch| {
+            !ch.is_control()
+                && !matches!(
+                    ch,
+                    '\u{200B}'..='\u{200F}'
+                        | '\u{202A}'..='\u{202E}'
+                        | '\u{2060}'..='\u{2069}'
+                        | '\u{FEFF}'
+                        | '\u{00AD}'
+                        | '<'
+                        | '>'
+                )
+        })
+        .collect::<String>();
+    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let trimmed = collapsed.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    Some(
+        trimmed
+            .chars()
+            .take(MAX_DEVICE_NAME_CHARS)
+            .collect::<String>(),
+    )
+}
+
+/// Maps an Apple model identifier (`MacBookPro18,3`, `Mac16,10`,
+/// `AppleTV14,1`, `iPhone15,2`, ...) to a friendly model name. Unknown
+/// identifiers keep their sanitized text.
+pub(crate) fn friendly_model(raw: &str) -> String {
+    let clean = sanitize_device_name(raw).unwrap_or_default();
+    if clean.is_empty() {
+        return clean;
+    }
+
+    let lower = clean.to_ascii_lowercase();
+    let families: [(&str, &str); 14] = [
+        ("macbookpro", "MacBook Pro"),
+        ("macbookair", "MacBook Air"),
+        ("macbook", "MacBook"),
+        ("imac", "iMac"),
+        ("macmini", "Mac mini"),
+        ("macstudio", "Mac Studio"),
+        ("macpro", "Mac Pro"),
+        ("appletv", "Apple TV"),
+        ("audioaccessory", "HomePod"),
+        ("homepod", "HomePod"),
+        ("iphone", "iPhone"),
+        ("ipad", "iPad"),
+        ("watch", "Apple Watch"),
+        ("ipod", "iPod"),
+    ];
+
+    for (prefix, friendly) in families {
+        if let Some(rest) = lower.strip_prefix(prefix) {
+            if rest.starts_with(|ch: char| ch.is_ascii_digit()) {
+                return friendly.to_string();
+            }
+        }
+    }
+
+    if let Some(rest) = lower.strip_prefix("mac") {
+        if rest.starts_with(|ch: char| ch.is_ascii_digit()) {
+            return format!("Mac ({})", clean);
+        }
+    }
+
+    clean
+}
+
+fn is_raop_prefix(value: &str) -> bool {
+    value.len() == 12 && value.chars().all(|ch| ch.is_ascii_hexdigit())
+}
+
+/// Strips the `AABBCCDDEEFF@` prefix of a RAOP instance name.
+fn raop_display_name(name: &str) -> &str {
+    match name.split_once('@') {
+        Some((prefix, rest)) if is_raop_prefix(prefix) => rest,
+        _ => name,
+    }
+}
+
+/// True if `service_type` comes from the DNS-SD query list or is a service
+/// whose instance name is a useful device name. The wildcard `_services`
+/// browsing responses and `_http._tcp` (a web page, not a name) are excluded.
+fn is_name_service(service_type: &str) -> bool {
+    matches!(
+        service_type,
+        "_airplay._tcp"
+            | "_raop._tcp"
+            | "_googlecast._tcp"
+            | "_spotify-connect._tcp"
+            | "_hap._tcp"
+            | "_homekit._tcp"
+            | "_printer._tcp"
+            | "_ipp._tcp"
+            | "_pdl-datastream._tcp"
+            | "_smb._tcp"
+            | "_afpovertcp._tcp"
+            | "_nfs._tcp"
+            | "_ssh._tcp"
+            | "_sftp-ssh._tcp"
+            | "_companion-link._tcp"
+            | "_daap._tcp"
+            | "_dacp._tcp"
+            | "_eppc._tcp"
+            | "_net-assistant._tcp"
+            | "_rfb._tcp"
+            | "_workstation._tcp"
+            | "_device-info._tcp"
+            | "_home-assistant._tcp"
+            | "_esphomelib._tcp"
+            | "_sonos._tcp"
+    )
+}
+
+/// Extracts the DNS-SD service type (`_airplay._tcp`) from a record name
+/// such as `Living Room._airplay._tcp.local` or `_airplay._tcp.local`.
+pub(crate) fn extract_service_type(name: &str) -> Option<String> {
+    let labels = name.split('.').collect::<Vec<_>>();
+    for index in 1..labels.len() {
+        let label = labels[index];
+        if !label.eq_ignore_ascii_case("_tcp") && !label.eq_ignore_ascii_case("_udp") {
+            continue;
+        }
+        let service = labels[index - 1];
+        if service.starts_with('_') && service.len() > 1 {
+            return Some(format!("{}.{}", service, label).to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+fn instance_label(full_name: &str, service_type: &str) -> Option<String> {
+    let lower = full_name.to_ascii_lowercase();
+    let suffix = format!(".{}.local", service_type.to_ascii_lowercase());
+    let raw = match lower.strip_suffix(&suffix) {
+        Some(_) => &full_name[..full_name.len() - suffix.len()],
+        None => {
+            // Some responders omit `.local` or use a longer domain.
+            let marker = format!(".{}.", service_type.to_ascii_lowercase());
+            match lower.find(&marker) {
+                Some(index) => &full_name[..index],
+                None => full_name,
+            }
+        }
+    };
+    let raw = raop_display_name(raw);
+    sanitize_device_name(raw)
+}
+
+fn parse_txt(data: &[u8]) -> HashMap<String, String> {
+    let mut properties = HashMap::new();
+    let mut offset = 0usize;
+    let mut entries = 0usize;
+
+    while offset < data.len() && entries < MAX_TXT_ENTRIES {
+        let length = data[offset] as usize;
+        offset += 1;
+        if length == 0 {
+            continue;
+        }
+        let Some(end) = offset.checked_add(length) else {
+            break;
+        };
+        if end > data.len() {
+            break;
+        }
+        entries += 1;
+        let text = String::from_utf8_lossy(&data[offset..end]);
+        offset = end;
+
+        let Some((key, value)) = text.split_once('=') else {
+            continue;
+        };
+        let key = key
+            .trim()
+            .chars()
+            .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-'))
+            .take(32)
+            .collect::<String>()
+            .to_ascii_lowercase();
+        if key.is_empty() {
+            continue;
+        }
+        let Some(value) = sanitize_device_name(value) else {
+            continue;
+        };
+        properties.entry(key).or_insert(value);
+    }
+
+    properties
+}
+
+/// Parses one mDNS response packet into its services. The question section is
+/// skipped (`QDCOUNT` questions); PTR, SRV, TXT and A records in the answer,
+/// authority and additional sections are read. Malformed names, truncated
+/// records and compression loops return `None` or stop cleanly.
+pub(crate) fn parse_mdns_response(data: &[u8]) -> Option<Vec<DiscoveredService>> {
+    if data.len() < 12 {
+        return None;
+    }
+    let flags = u16::from_be_bytes([data[2], data[3]]);
+    if (flags & 0x8000) == 0 {
+        return None;
+    }
+    let question_count = u16::from_be_bytes([data[4], data[5]]) as usize;
+    let answer_count = u16::from_be_bytes([data[6], data[7]]) as usize;
+    let authority_count = u16::from_be_bytes([data[8], data[9]]) as usize;
+    let additional_count = u16::from_be_bytes([data[10], data[11]]) as usize;
+    let record_count = answer_count
+        .saturating_add(authority_count)
+        .saturating_add(additional_count);
+
+    let mut offset = 12usize;
+    for _ in 0..question_count.min(MAX_MDNS_RECORDS) {
+        let (_, next) = parse_dns_name(data, offset)?;
+        offset = next;
+        if offset + 4 > data.len() {
+            return None;
+        }
+        offset += 4;
+    }
+
+    // Keyed by instance fully qualified name, lowercased.
+    let mut entries: HashMap<String, DiscoveredService> = HashMap::new();
+    let mut order: Vec<String> = Vec::new();
+
+    for _ in 0..record_count.min(MAX_MDNS_RECORDS) {
+        if offset >= data.len() {
+            break;
+        }
+        let (owner, next) = parse_dns_name(data, offset)?;
+        offset = next;
+        if offset + 10 > data.len() {
+            break;
+        }
+        let record_type = u16::from_be_bytes([data[offset], data[offset + 1]]);
+        let rdlength = u16::from_be_bytes([data[offset + 8], data[offset + 9]]) as usize;
+        offset += 10;
+        let Some(rdata_start) = offset.checked_add(rdlength) else {
+            break;
+        };
+        if rdata_start > data.len() {
+            break;
+        }
+        let rdata_end = rdata_start;
+
+        match record_type {
+            12 => {
+                // PTR: owner is the service type, RDATA the instance name.
+                if let Some(service_type) = extract_service_type(&owner) {
+                    if let Some((instance, _)) = parse_dns_name(data, offset) {
+                        let Some(display) = instance_label(&instance, &service_type) else {
+                            offset = rdata_end;
+                            continue;
+                        };
+                        let key = instance.to_ascii_lowercase();
+                        if !entries.contains_key(&key) {
+                            if entries.len() >= MAX_MDNS_SERVICES_PER_HOST {
+                                offset = rdata_end;
+                                continue;
+                            }
+                            order.push(key.clone());
+                            entries.insert(
+                                key.clone(),
+                                DiscoveredService {
+                                    service_type,
+                                    service_name: Some(display),
+                                    port: None,
+                                    properties: HashMap::new(),
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+            33 => {
+                // SRV: priority, weight, port, target.
+                if rdlength >= 6 {
+                    if let Some(service_type) = extract_service_type(&owner) {
+                        let port = u16::from_be_bytes([data[offset + 4], data[offset + 5]]);
+                        let key = owner.to_ascii_lowercase();
+                        if !entries.contains_key(&key) && entries.len() < MAX_MDNS_SERVICES_PER_HOST
+                        {
+                            let display = instance_label(&owner, &service_type)
+                                .unwrap_or_else(|| service_type.clone());
+                            order.push(key.clone());
+                            entries.insert(
+                                key.clone(),
+                                DiscoveredService {
+                                    service_type,
+                                    service_name: Some(display),
+                                    port: None,
+                                    properties: HashMap::new(),
+                                },
+                            );
+                        }
+                        if let Some(entry) = entries.get_mut(&key) {
+                            entry.port = Some(port);
+                        }
+                    }
+                }
+            }
+            16 => {
+                // TXT belongs to an instance name that carries the service type.
+                if let Some(service_type) = extract_service_type(&owner) {
+                    let key = owner.to_ascii_lowercase();
+                    if !entries.contains_key(&key) && entries.len() < MAX_MDNS_SERVICES_PER_HOST {
+                        let display = instance_label(&owner, &service_type)
+                            .unwrap_or_else(|| service_type.clone());
+                        order.push(key.clone());
+                        entries.insert(
+                            key.clone(),
+                            DiscoveredService {
+                                service_type,
+                                service_name: Some(display),
+                                port: None,
+                                properties: HashMap::new(),
+                            },
+                        );
+                    }
+                    if let Some(entry) = entries.get_mut(&key) {
+                        for (property, value) in parse_txt(&data[offset..rdata_end]) {
+                            entry.properties.entry(property).or_insert(value);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        offset = rdata_end;
+    }
+
+    Some(
+        order
+            .into_iter()
+            .filter_map(|key| entries.remove(&key))
+            .collect(),
+    )
+}
+
+/// Merges services into a host's list, capped and deduplicated by service
+/// type and name.
+pub(crate) fn merge_services(
+    existing: &mut Vec<DiscoveredService>,
+    incoming: Vec<DiscoveredService>,
+) {
+    for service in incoming {
+        if existing.len() >= MAX_MDNS_SERVICES_PER_HOST {
+            break;
+        }
+        let duplicate = existing.iter().any(|known| {
+            known.service_type == service.service_type && known.service_name == service.service_name
+        });
+        if duplicate {
+            continue;
+        }
+        existing.push(service);
+    }
+}
+
+fn first_property(services: &[DiscoveredService], service_type: &str, key: &str) -> Option<String> {
+    services
+        .iter()
+        .filter(|service| service.service_type == service_type)
+        .find_map(|service| service.properties.get(key).cloned())
+}
+
+/// The best human name in a host's mDNS services, in precedence order:
+/// device-announced display names first, `_device-info` hostnames last.
+pub(crate) fn mdns_display_name(services: &[DiscoveredService]) -> Option<String> {
+    const PRIORITY: [&str; 23] = [
+        "_googlecast._tcp",
+        "_airplay._tcp",
+        "_spotify-connect._tcp",
+        "_sonos._tcp",
+        "_ipp._tcp",
+        "_printer._tcp",
+        "_pdl-datastream._tcp",
+        "_hap._tcp",
+        "_homekit._tcp",
+        "_smb._tcp",
+        "_afpovertcp._tcp",
+        "_home-assistant._tcp",
+        "_esphomelib._tcp",
+        "_companion-link._tcp",
+        "_device-info._tcp",
+        "_raop._tcp",
+        "_daap._tcp",
+        "_dacp._tcp",
+        "_eppc._tcp",
+        "_net-assistant._tcp",
+        "_rfb._tcp",
+        "_ssh._tcp",
+        "_sftp-ssh._tcp",
+    ];
+
+    for service_type in PRIORITY {
+        for service in services
+            .iter()
+            .filter(|service| service.service_type == service_type)
+        {
+            if service_type == "_googlecast._tcp" {
+                if let Some(friendly) = service.properties.get("fn") {
+                    if let Some(name) = sanitize_device_name(friendly) {
+                        return Some(name);
+                    }
+                }
+            }
+            if let Some(name) = service
+                .service_name
+                .as_deref()
+                .and_then(sanitize_device_name)
+            {
+                if !name.eq_ignore_ascii_case(service_type)
+                    && !name.to_ascii_lowercase().ends_with(".local")
+                {
+                    return Some(name);
+                }
+            }
+        }
+    }
+
+    services.iter().find_map(|service| {
+        if !is_name_service(&service.service_type) {
+            return None;
+        }
+        service
+            .service_name
+            .as_deref()
+            .and_then(sanitize_device_name)
+    })
+}
+
+/// The model name announced in mDNS TXT records, mapped to a friendly Apple
+/// model when the identifier is an Apple one.
+pub(crate) fn mdns_model(services: &[DiscoveredService]) -> Option<String> {
+    if let Some(model) = first_property(services, "_device-info._tcp", "model") {
+        let friendly = friendly_model(&model);
+        if !friendly.is_empty() {
+            return Some(friendly);
+        }
+    }
+    if let Some(model) = first_property(services, "_airplay._tcp", "model") {
+        let friendly = friendly_model(&model);
+        if !friendly.is_empty() {
+            return Some(friendly);
+        }
+    }
+    if let Some(model) = first_property(services, "_googlecast._tcp", "md") {
+        return Some(model);
+    }
+    if let Some(model) = first_property(services, "_ipp._tcp", "ty") {
+        return Some(model);
+    }
+    if let Some(model) = first_property(services, "_printer._tcp", "ty") {
+        return Some(model);
+    }
+    if let Some(model) = first_property(services, "_hap._tcp", "md") {
+        return Some(model);
+    }
+    if let Some(model) = first_property(services, "_hap._tcp", "model") {
+        return Some(model);
+    }
+    None
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct UpnpDescription {
+    pub friendly_name: Option<String>,
+    pub manufacturer: Option<String>,
+    pub model_name: Option<String>,
+}
+
+impl UpnpDescription {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.friendly_name.is_none() && self.manufacturer.is_none() && self.model_name.is_none()
+    }
+
+    pub(crate) fn model_or_name(&self) -> Option<String> {
+        self.model_name
+            .clone()
+            .or_else(|| self.friendly_name.clone())
+    }
+}
+
+/// Device kind suggested by a UPnP description's own words, if any.
+pub(crate) fn kind_from_upnp(description: &UpnpDescription) -> Option<&'static str> {
+    let text = format!(
+        "{} {}",
+        description.model_name.as_deref().unwrap_or_default(),
+        description.friendly_name.as_deref().unwrap_or_default()
+    )
+    .to_ascii_lowercase();
+    let has_word = |word: &str| {
+        text.split(|ch: char| !ch.is_ascii_alphanumeric())
+            .any(|part| part == word)
+    };
+
+    if has_word("printer") || has_word("laserjet") || has_word("deskjet") {
+        return Some("Printer");
+    }
+    if has_word("camera") || has_word("cctv") {
+        return Some("Camera");
+    }
+    if has_word("speaker") || has_word("soundbar") || has_word("tv") || has_word("television") {
+        return Some("Media device");
+    }
+    if has_word("nas") || has_word("storage") || has_word("diskstation") {
+        return Some("NAS/Storage");
+    }
+    if has_word("router")
+        || has_word("gateway")
+        || has_word("modem")
+        || has_word("switch")
+        || (has_word("access") && has_word("point"))
+    {
+        return Some("Network device");
+    }
+    None
+}
+
+/// Decodes the basic XML entities found in UPnP text and HTML titles.
+fn decode_entities(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(index) = rest.find('&') {
+        output.push_str(&rest[..index]);
+        let after = &rest[index..];
+        let Some(end) = after.find(';').filter(|end| *end <= 12) else {
+            output.push('&');
+            rest = &after[1..];
+            continue;
+        };
+        let entity = &after[1..end];
+        let decoded = match entity {
+            "amp" => Some('&'),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            _ if entity.starts_with("#x") || entity.starts_with("#X") => {
+                u32::from_str_radix(&entity[2..], 16)
+                    .ok()
+                    .and_then(char::from_u32)
+            }
+            _ if entity.starts_with('#') => {
+                entity[1..].parse::<u32>().ok().and_then(char::from_u32)
+            }
+            _ => None,
+        };
+        match decoded {
+            Some(ch) => {
+                output.push(ch);
+                rest = &after[end + 1..];
+            }
+            None => {
+                output.push('&');
+                rest = &after[1..];
+            }
+        }
+    }
+    output.push_str(rest);
+    output
+}
+
+fn extract_tag_text(body: &str, tag: &str) -> Option<String> {
+    let lower = body.to_ascii_lowercase();
+    let open = format!("<{}", tag.to_ascii_lowercase());
+    let mut search_from = 0usize;
+    while let Some(relative) = lower[search_from..].find(&open) {
+        let start = search_from + relative;
+        let name_end = start + open.len();
+        let next_byte = *lower.as_bytes().get(name_end)?;
+        if next_byte != b'>' && !next_byte.is_ascii_whitespace() {
+            search_from = name_end;
+            continue;
+        }
+        let open_end_rel = lower[start..].find('>')?;
+        let open_end = start + open_end_rel + 1;
+        let close = format!("</{}>", tag.to_ascii_lowercase());
+        let Some(close_rel) = lower[open_end..].find(&close) else {
+            search_from = open_end;
+            continue;
+        };
+        let raw = &body[open_end..open_end + close_rel];
+        let decoded = decode_entities(raw);
+        if let Some(clean) = sanitize_device_name(&decoded) {
+            return Some(clean);
+        }
+        search_from = open_end + close_rel + close.len();
+    }
+    None
+}
+
+/// Parses the few UPnP description fields Lantenna uses from its XML.
+pub(crate) fn parse_upnp_description(body: &str) -> UpnpDescription {
+    UpnpDescription {
+        friendly_name: extract_tag_text(body, "friendlyName"),
+        manufacturer: extract_tag_text(body, "manufacturer"),
+        model_name: extract_tag_text(body, "modelName"),
+    }
+}
+
+/// Parses the `LOCATION` header of an SSDP response, keeping only an HTTP URL
+/// on a literal IPv4 address equal to the responder's own address.
+pub(crate) fn parse_ssdp_location(data: &[u8], source: Ipv4Addr) -> Option<String> {
+    let text = std::str::from_utf8(data).ok()?;
+    let mut lines = text.lines();
+    let status = lines.next()?.trim();
+    if !status.starts_with("HTTP/") || !status.contains("200") {
+        return None;
+    }
+    for line in lines {
+        if line.trim().is_empty() {
+            break;
+        }
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        if !key.trim().eq_ignore_ascii_case("location") {
+            continue;
+        }
+        let value = value.trim();
+        return parse_same_host_http_url(value, source);
+    }
+    None
+}
+
+/// Returns the URL if it is plain HTTP on the given IPv4 address; anything
+/// else (other hosts, https, credentials, fragments, control characters) is
+/// refused.
+fn parse_same_host_http_url(value: &str, source: Ipv4Addr) -> Option<String> {
+    if value.len() > 512
+        || value
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        return None;
+    }
+    let rest = value
+        .strip_prefix("http://")
+        .or_else(|| value.strip_prefix("HTTP://"))?;
+    let (authority, path) = match rest.find('/') {
+        Some(index) => (&rest[..index], &rest[index..]),
+        None => (rest, "/"),
+    };
+    if authority.contains('@') {
+        return None;
+    }
+    let (host, port_text) = match authority.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (authority, None),
+    };
+    if host != source.to_string() {
+        return None;
+    }
+    let port = match port_text {
+        Some(text) => text.parse::<u16>().ok().filter(|port| *port != 0)?,
+        None => 80,
+    };
+    if !path.starts_with('/') || path.contains('#') {
+        return None;
+    }
+    Some(format!("http://{}:{}{}", source, port, path))
+}
+
+fn split_same_host_url(url: &str, source: Ipv4Addr) -> Option<(u16, String)> {
+    let valid = parse_same_host_http_url(url, source)?;
+    let rest = valid.strip_prefix("http://")?;
+    let (authority, path) = rest.split_once('/')?;
+    let (_, port) = authority.split_once(':')?;
+    Some((port.parse::<u16>().ok()?, format!("/{}", path)))
+}
+
+/// One SSDP M-SEARCH, returning the first valid description URL per responder
+/// address.
+pub(crate) async fn sweep_ssdp_locations() -> HashMap<Ipv4Addr, String> {
+    let mut locations = HashMap::new();
+    let Ok(socket) = UdpSocket::bind("0.0.0.0:0").await else {
+        return locations;
+    };
+    let m_search = concat!(
+        "M-SEARCH * HTTP/1.1\r\n",
+        "HOST: 239.255.255.250:1900\r\n",
+        "MAN: \"ssdp:discover\"\r\n",
+        "MX: 1\r\n",
+        "ST: ssdp:all\r\n",
+        "\r\n"
+    );
+    let Ok(multicast) = "239.255.255.250:1900".parse::<SocketAddr>() else {
+        return locations;
+    };
+    if socket
+        .send_to(m_search.as_bytes(), multicast)
+        .await
+        .is_err()
+    {
+        return locations;
+    }
+
+    let deadline = tokio::time::Instant::now() + SSDP_WAIT;
+    let mut buffer = vec![0u8; 4096];
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        match timeout(remaining, socket.recv_from(&mut buffer)).await {
+            Ok(Ok((read, source))) => {
+                let IpAddr::V4(ip) = source.ip() else {
+                    continue;
+                };
+                if locations.contains_key(&ip) {
+                    continue;
+                }
+                if let Some(location) = parse_ssdp_location(&buffer[..read], ip) {
+                    locations.insert(ip, location);
+                }
+            }
+            _ => break,
+        }
+    }
+    locations
+}
+
+async fn read_bounded(
+    stream: &mut TcpStream,
+    limit: usize,
+    budget: Duration,
+    stop: impl Fn(&[u8]) -> bool,
+) -> Vec<u8> {
+    let deadline = tokio::time::Instant::now() + budget;
+    let mut data = Vec::new();
+    let mut chunk = [0u8; 2048];
+    while data.len() < limit && !stop(&data) {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        match timeout(remaining, stream.read(&mut chunk)).await {
+            Ok(Ok(read)) if read > 0 => {
+                let take = read.min(limit.saturating_sub(data.len()));
+                data.extend_from_slice(&chunk[..take]);
+            }
+            _ => break,
+        }
+    }
+    data
+}
+
+fn response_body(response: &[u8]) -> Option<&str> {
+    let text = std::str::from_utf8(response).ok()?;
+    let header_end = text.find("\r\n\r\n").map(|index| index + 4)?;
+    let head = &text[..header_end];
+    let status = head.lines().next()?;
+    if !status.starts_with("HTTP/") || !status.contains(" 200") {
+        return None;
+    }
+    Some(&text[header_end..])
+}
+
+/// Fetches and parses the UPnP description from a URL vetted by
+/// [`parse_ssdp_location`]; the TCP connection always goes to `ip`.
+pub(crate) async fn fetch_upnp_description(
+    ip: Ipv4Addr,
+    location: &str,
+) -> Option<UpnpDescription> {
+    let (port, path) = split_same_host_url(location, ip)?;
+    let mut stream = timeout(
+        UPNP_HTTP_TIMEOUT,
+        TcpStream::connect(SocketAddr::new(IpAddr::V4(ip), port)),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    let request = format!(
+        "GET {} HTTP/1.0\r\nHost: {}:{}\r\nUser-Agent: lantenna\r\nConnection: close\r\n\r\n",
+        path, ip, port
+    );
+    timeout(UPNP_HTTP_TIMEOUT, stream.write_all(request.as_bytes()))
+        .await
+        .ok()?
+        .ok()?;
+    let response = read_bounded(&mut stream, MAX_UPNP_BYTES, UPNP_HTTP_TIMEOUT, |_| false).await;
+    let body = response_body(&response)?;
+    let description = parse_upnp_description(body);
+    (!description.is_empty()).then_some(description)
+}
+
+/// Extracts the first `<title>` text of an HTML document.
+pub(crate) fn parse_html_title(body: &str) -> Option<String> {
+    let lower = body.to_ascii_lowercase();
+    let start_tag = lower.find("<title")?;
+    let name_end = start_tag + "<title".len();
+    let next_byte = *lower.as_bytes().get(name_end)?;
+    if next_byte != b'>' && !next_byte.is_ascii_whitespace() {
+        return None;
+    }
+    let open_end = lower[start_tag..].find('>')? + start_tag + 1;
+    let close = lower[open_end..].find("</title")? + open_end;
+    let raw = decode_entities(&body[open_end..close]);
+    let clean = sanitize_device_name(&raw)?;
+    let lowered = clean.to_ascii_lowercase();
+    const GENERIC: [&str; 8] = [
+        "untitled",
+        "untitled document",
+        "index of /",
+        "404 not found",
+        "it works!",
+        "welcome to nginx!",
+        "apache2 ubuntu default page: it works",
+        "document",
+    ];
+    if GENERIC.contains(&lowered.as_str()) {
+        return None;
+    }
+    Some(clean)
+}
+
+fn preferred_title_ports() -> &'static [u16] {
+    &[80, 3000, 5000, 8000, 8008, 8080, 8081, 8123, 8888, 9000]
+}
+
+/// Fetches the web page title from a plain HTTP port the host has open.
+pub(crate) async fn fetch_http_title(ip: Ipv4Addr, host: &crate::models::Host) -> Option<String> {
+    let ports = preferred_title_ports();
+    let candidates = host
+        .open_ports
+        .iter()
+        .map(|port| port.port)
+        .filter(|port| ports.contains(port))
+        .take(2)
+        .collect::<Vec<_>>();
+    for port in candidates {
+        if let Some(title) = fetch_title_from_port(ip, port).await {
+            return Some(title);
+        }
+    }
+    None
+}
+
+async fn fetch_title_from_port(ip: Ipv4Addr, port: u16) -> Option<String> {
+    let mut stream = timeout(
+        Duration::from_millis(500),
+        TcpStream::connect(SocketAddr::new(IpAddr::V4(ip), port)),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    let request = format!(
+        "GET / HTTP/1.0\r\nHost: {}\r\nUser-Agent: lantenna\r\nConnection: close\r\n\r\n",
+        ip
+    );
+    timeout(
+        Duration::from_millis(500),
+        stream.write_all(request.as_bytes()),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    let response = read_bounded(&mut stream, MAX_HTML_BYTES, TITLE_HTTP_TIMEOUT, |data| {
+        let lower = String::from_utf8_lossy(data).to_ascii_lowercase();
+        lower.contains("</title")
+    })
+    .await;
+    let body = response_body(&response)?;
+    parse_html_title(body)
+}
+
+fn build_nbstat_query() -> Vec<u8> {
+    let mut packet = Vec::with_capacity(50);
+    packet.extend_from_slice(&[0x12, 0x34]); // transaction id
+    packet.extend_from_slice(&[0x00, 0x00]); // standard query
+    packet.extend_from_slice(&[0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]); // one question
+    let mut name = [0u8; 16];
+    name[0] = b'*';
+    packet.push(32);
+    // First-level encoding (RFC 1002, 4.1): each half byte is added to "A".
+    for byte in name {
+        packet.push(b'A' + (byte >> 4));
+        packet.push(b'A' + (byte & 0x0F));
+    }
+    packet.push(0);
+    packet.extend_from_slice(&[0x00, 0x21, 0x00, 0x01]); // NBSTAT, IN
+    packet
+}
+
+/// Reads the workstation name from a NetBIOS node status response.
+pub(crate) fn parse_nbstat_response(data: &[u8]) -> Option<String> {
+    if data.len() < 12 {
+        return None;
+    }
+    let flags = u16::from_be_bytes([data[2], data[3]]);
+    if (flags & 0x8000) == 0 {
+        return None;
+    }
+    let question_count = u16::from_be_bytes([data[4], data[5]]) as usize;
+    let answer_count = u16::from_be_bytes([data[6], data[7]]) as usize;
+    let mut offset = 12usize;
+    for _ in 0..question_count.min(8) {
+        let (_, next) = parse_dns_name(data, offset)?;
+        offset = next;
+        if offset + 4 > data.len() {
+            return None;
+        }
+        offset += 4;
+    }
+
+    for _ in 0..answer_count.min(8) {
+        if offset >= data.len() {
+            break;
+        }
+        let (_, next) = parse_dns_name(data, offset)?;
+        offset = next;
+        if offset + 10 > data.len() {
+            break;
+        }
+        let record_type = u16::from_be_bytes([data[offset], data[offset + 1]]);
+        let rdlength = u16::from_be_bytes([data[offset + 8], data[offset + 9]]) as usize;
+        offset += 10;
+        let end = offset.checked_add(rdlength)?;
+        if end > data.len() {
+            break;
+        }
+        if record_type == 0x0021 && rdlength >= 1 {
+            let count = (data[offset] as usize).min(32);
+            let mut best: Option<String> = None;
+            for index in 0..count {
+                let entry = offset + 1 + index * 18;
+                if entry + 18 > end {
+                    break;
+                }
+                let suffix = data[entry + 15];
+                let entry_flags = u16::from_be_bytes([data[entry + 16], data[entry + 17]]);
+                if entry_flags & 0x8000 != 0 {
+                    continue;
+                }
+                if suffix != 0x00 && suffix != 0x20 {
+                    continue;
+                }
+                let raw = &data[entry..entry + 15];
+                let trimmed = raw
+                    .iter()
+                    .take_while(|byte| **byte != 0)
+                    .copied()
+                    .collect::<Vec<u8>>();
+                let text = String::from_utf8_lossy(&trimmed);
+                let Some(name) = sanitize_device_name(text.trim()) else {
+                    continue;
+                };
+                if name == "*" || name.starts_with("__MSBROWSE") {
+                    continue;
+                }
+                if suffix == 0x00 {
+                    return Some(name);
+                }
+                best.get_or_insert(name);
+            }
+            if best.is_some() {
+                return best;
+            }
+        }
+        offset = end;
+    }
+    None
+}
+
+/// Asks a host for its NetBIOS workstation name (UDP 137, NBSTAT).
+pub(crate) async fn query_netbios_name(ip: Ipv4Addr, wait: Duration) -> Option<String> {
+    let socket = UdpSocket::bind("0.0.0.0:0").await.ok()?;
+    socket
+        .connect(SocketAddr::new(IpAddr::V4(ip), 137))
+        .await
+        .ok()?;
+    let query = build_nbstat_query();
+    let mut buffer = vec![0u8; 1024];
+    // Datagrams get lost: ask a second time when half of the wait is over.
+    for _ in 0..2 {
+        socket.send(&query).await.ok()?;
+        match timeout(wait.min(NETBIOS_TIMEOUT) / 2, socket.recv(&mut buffer)).await {
+            Ok(Ok(read)) => return parse_nbstat_response(&buffer[..read]),
+            Ok(Err(_)) => return None,
+            Err(_) => {}
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn encode_name(packet: &mut Vec<u8>, name: &str) {
+        for label in name.split('.') {
+            packet.push(label.len() as u8);
+            packet.extend_from_slice(label.as_bytes());
+        }
+        packet.push(0);
+    }
+
+    fn header(questions: u16, answers: u16, additional: u16) -> Vec<u8> {
+        let mut packet = vec![0x00, 0x00, 0x84, 0x00];
+        packet.extend_from_slice(&questions.to_be_bytes());
+        packet.extend_from_slice(&answers.to_be_bytes());
+        packet.extend_from_slice(&[0x00, 0x00]);
+        packet.extend_from_slice(&additional.to_be_bytes());
+        packet
+    }
+
+    fn txt(entries: &[&str]) -> Vec<u8> {
+        let mut data = Vec::new();
+        for entry in entries {
+            data.push(entry.len() as u8);
+            data.extend_from_slice(entry.as_bytes());
+        }
+        data
+    }
+
+    fn record(name: &str, record_type: u16, rdata: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        encode_name(&mut out, name);
+        out.extend_from_slice(&record_type.to_be_bytes());
+        out.extend_from_slice(&0x8001u16.to_be_bytes());
+        out.extend_from_slice(&120u32.to_be_bytes());
+        out.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
+        out.extend_from_slice(rdata);
+        out
+    }
+
+    #[test]
+    fn mdns_skips_repeated_questions_and_reads_ptr_srv_txt() {
+        // A legacy unicast reply repeats the questions, like a compliant
+        // responder to an ephemeral source port. Only the answer records may
+        // count.
+        let question = "_ipp._tcp.local";
+        let mut packet = header(1, 1, 2);
+        encode_name(&mut packet, question);
+        packet.extend_from_slice(&12u16.to_be_bytes());
+        packet.extend_from_slice(&1u16.to_be_bytes());
+
+        let mut ptr_data = Vec::new();
+        encode_name(&mut ptr_data, "Office Laser Printer._ipp._tcp.local");
+        packet.extend_from_slice(&record(question, 12, &ptr_data));
+
+        let mut srv_data = vec![0, 0, 0, 0];
+        srv_data.extend_from_slice(&631u16.to_be_bytes());
+        encode_name(&mut srv_data, "printer.local");
+        packet.extend_from_slice(&record(
+            "Office Laser Printer._ipp._tcp.local",
+            33,
+            &srv_data,
+        ));
+        packet.extend_from_slice(&record(
+            "Office Laser Printer._ipp._tcp.local",
+            16,
+            &txt(&["ty=Example Laser 2350", "note=Upstairs"]),
+        ));
+
+        let services = parse_mdns_response(&packet).expect("parsed packet");
+        assert_eq!(services.len(), 1);
+        assert_eq!(services[0].service_type, "_ipp._tcp");
+        assert_eq!(
+            services[0].service_name.as_deref(),
+            Some("Office Laser Printer")
+        );
+        assert_eq!(services[0].port, Some(631));
+        assert_eq!(
+            services[0].properties.get("ty").map(String::as_str),
+            Some("Example Laser 2350")
+        );
+        assert_eq!(
+            mdns_display_name(&services).as_deref(),
+            Some("Office Laser Printer")
+        );
+        assert_eq!(mdns_model(&services).as_deref(), Some("Example Laser 2350"));
+    }
+
+    #[test]
+    fn mdns_reads_cast_friendly_name_and_model_from_txt() {
+        let mut packet = header(0, 1, 1);
+        let mut ptr_data = Vec::new();
+        encode_name(&mut ptr_data, "Example-Cast-1f2e3d._googlecast._tcp.local");
+        packet.extend_from_slice(&record("_googlecast._tcp.local", 12, &ptr_data));
+        packet.extend_from_slice(&record(
+            "Example-Cast-1f2e3d._googlecast._tcp.local",
+            16,
+            &txt(&["fn=Living Room TV", "md=Chromecast"]),
+        ));
+
+        let services = parse_mdns_response(&packet).expect("parsed");
+        assert_eq!(
+            mdns_display_name(&services).as_deref(),
+            Some("Living Room TV")
+        );
+        assert_eq!(mdns_model(&services).as_deref(), Some("Chromecast"));
+    }
+
+    #[test]
+    fn mdns_maps_apple_model_identifiers() {
+        assert_eq!(friendly_model("MacBookPro18,3"), "MacBook Pro");
+        assert_eq!(friendly_model("AppleTV14,1"), "Apple TV");
+        assert_eq!(friendly_model("iPhone15,2"), "iPhone");
+        assert_eq!(friendly_model("Mac16,10"), "Mac (Mac16,10)");
+        assert_eq!(friendly_model("RackMac"), "RackMac");
+    }
+
+    #[test]
+    fn mdns_strips_raop_mac_prefix() {
+        assert_eq!(
+            instance_label("D0034B102019@Living Room._raop._tcp.local", "_raop._tcp").as_deref(),
+            Some("Living Room")
+        );
+    }
+
+    #[test]
+    fn mdns_sanitizes_hostile_instance_names_and_survives_pointer_loops() {
+        let mut packet = header(0, 1, 0);
+        let mut ptr_data = Vec::new();
+        encode_name(
+            &mut ptr_data,
+            "<img src=x onerror=alert(1)> \u{202E}gnp.exe._http._tcp.local",
+        );
+        packet.extend_from_slice(&record("_http._tcp.local", 12, &ptr_data));
+        let services = parse_mdns_response(&packet).expect("parsed");
+        let name = services[0].service_name.as_deref().unwrap();
+        assert!(!name.contains('<'));
+        assert!(!name.contains('\u{202E}'));
+        assert!(name.chars().count() <= MAX_DEVICE_NAME_CHARS);
+
+        let mut loop_packet = header(0, 1, 0);
+        loop_packet.extend_from_slice(&[0xC0, 0x0C, 0x00, 0x0C, 0x00, 0x01, 0, 0, 0, 120, 0, 2]);
+        loop_packet.extend_from_slice(&[0xC0, 0x0C]);
+        assert!(parse_mdns_response(&loop_packet).is_none());
+    }
+
+    #[test]
+    fn extract_service_type_keeps_the_service_label() {
+        assert_eq!(
+            extract_service_type("_airplay._tcp.local").as_deref(),
+            Some("_airplay._tcp")
+        );
+        assert_eq!(
+            extract_service_type("Living Room._airplay._tcp.local").as_deref(),
+            Some("_airplay._tcp")
+        );
+        assert_eq!(
+            extract_service_type("_services._dns-sd._udp.local").as_deref(),
+            Some("_dns-sd._udp")
+        );
+    }
+
+    #[test]
+    fn netbios_query_asks_for_the_wildcard_name_in_first_level_encoding() {
+        let query = build_nbstat_query();
+        assert_eq!(query.len(), 50);
+        assert_eq!(query[2..12], [0, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(query[12], 32);
+        // "*" and fifteen zero bytes.
+        assert_eq!(
+            query[13..45],
+            *["CK".to_string(), "AA".repeat(15)].concat().as_bytes()
+        );
+        assert_eq!(query[45..], [0, 0x00, 0x21, 0x00, 0x01]);
+    }
+
+    #[test]
+    fn netbios_parses_workstation_name_and_skips_groups() {
+        let mut response = vec![0x12, 0x34, 0x84, 0x00, 0, 0, 0, 1, 0, 0, 0, 0];
+        response.extend_from_slice(&[0x20]);
+        response.extend_from_slice(b"CKAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+        response.push(0);
+        response.extend_from_slice(&[0x00, 0x21, 0x00, 0x01, 0, 0, 0, 0]);
+        let mut names = Vec::new();
+        names.push(3u8);
+        for (name, kind, flags) in [
+            ("DESK-7Q2", 0x00u8, 0x0400u16),
+            ("DESK-7Q2", 0x20u8, 0x0400u16),
+            ("HOMEGROUP", 0x00u8, 0x8400u16),
+        ] {
+            let mut raw = [b' '; 15];
+            raw[..name.len()].copy_from_slice(name.as_bytes());
+            names.extend_from_slice(&raw);
+            names.push(kind);
+            names.extend_from_slice(&flags.to_be_bytes());
+        }
+        response.extend_from_slice(&(names.len() as u16).to_be_bytes());
+        response.extend_from_slice(&names);
+
+        assert_eq!(
+            parse_nbstat_response(&response).as_deref(),
+            Some("DESK-7Q2")
+        );
+    }
+
+    #[test]
+    fn upnp_description_extracts_fields_and_refuses_other_hosts() {
+        let xml = "<root><device><friendlyName>Home &amp; Router</friendlyName><manufacturer>Example Networks</manufacturer><modelName>Router 7590</modelName></device></root>";
+        let description = parse_upnp_description(xml);
+        assert_eq!(description.friendly_name.as_deref(), Some("Home & Router"));
+        assert_eq!(
+            description.manufacturer.as_deref(),
+            Some("Example Networks")
+        );
+        assert_eq!(description.model_name.as_deref(), Some("Router 7590"));
+        assert_eq!(kind_from_upnp(&description), Some("Network device"));
+
+        let source = Ipv4Addr::new(10, 77, 0, 1);
+        let ssdp = b"HTTP/1.1 200 OK\r\nLOCATION: http://10.77.0.1:49152/desc.xml\r\nST: upnp:rootdevice\r\n\r\n";
+        assert_eq!(
+            parse_ssdp_location(ssdp, source).as_deref(),
+            Some("http://10.77.0.1:49152/desc.xml")
+        );
+        let foreign = b"HTTP/1.1 200 OK\r\nLOCATION: http://10.0.0.9:80/desc.xml\r\n\r\n";
+        assert!(parse_ssdp_location(foreign, source).is_none());
+    }
+
+    #[test]
+    fn html_title_is_sanitized_and_bounded() {
+        assert_eq!(
+            parse_html_title("<html><head><TITLE> IP &amp; Camera </TITLE></head>").as_deref(),
+            Some("IP & Camera")
+        );
+        assert!(parse_html_title("<html><title>Untitled</title></html>").is_none());
+        let hostile = format!("<title>{}</title>", "<b>".repeat(200));
+        let title = parse_html_title(&hostile).expect("title");
+        assert!(!title.contains('<'));
+        assert!(title.chars().count() <= MAX_DEVICE_NAME_CHARS);
+    }
+}

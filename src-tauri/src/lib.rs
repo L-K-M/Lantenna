@@ -1,3 +1,4 @@
+mod announce;
 mod commands;
 mod default_route;
 mod models;

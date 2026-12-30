@@ -38,6 +38,9 @@ export interface DeviceFingerprint {
 export interface Host {
   ip: string;
   name: string | null;
+  /** Where the detected name came from: mDNS, UPnP, NetBIOS, an HTTP
+   * title or reverse DNS. Absent in data saved by older versions. */
+  name_source?: string | null;
   reachable: boolean;
   open_ports: PortInfo[];
   last_seen: string;
