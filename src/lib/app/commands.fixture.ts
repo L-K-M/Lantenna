@@ -4,6 +4,7 @@
 import type { Host, NetworkInterface } from '#lib/types.ts';
 import type { ScanProgressState, ScanStoreState } from '#lib/util/scanStore.ts';
 import { getPortTarget, primaryPortTarget } from '#lib/util/portTargets.ts';
+import { hostCautions } from '#lib/util/hostSecurity.ts';
 import type { CommandContext } from './commands';
 import type { FocusKind } from './focus';
 import type { HostModel, HostRow } from './hostModel';
@@ -85,6 +86,7 @@ export function row(h: Host, over: Partial<HostRow> = {}): HostRow {
     stale: false,
     pending: false,
     isNew: false,
+    cautions: hostCautions(h),
     targets,
     primaryTarget: primaryPortTarget(h),
     ...over

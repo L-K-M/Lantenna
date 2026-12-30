@@ -13,7 +13,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { centerText } from 'osmium-ui';
-  import { FAVORITE_BALLOON, HIDDEN_BALLOON, NAME_BALLOON } from '#lib/app/balloonTexts.ts';
+  import { CAUTION_BALLOON, FAVORITE_BALLOON, HIDDEN_BALLOON, NAME_BALLOON } from '#lib/app/balloonTexts.ts';
   import type { HostRow } from '#lib/app/hostModel.ts';
   import { commitName, nameFieldValue } from '#lib/app/nameCommit.ts';
   import { balloon, checkboxBalloon, highlight } from '#lib/osm/actions.ts';
@@ -155,6 +155,15 @@
     <label class="osm-checkbox lan-check lan-hidden" use:highlight use:checkboxBalloon={HIDDEN_BALLOON}>
       <input type="checkbox" checked={row.hidden} onchange={() => scanStore.toggleHidden(ip)} />Hidden
     </label>
+
+    {#if row.cautions.length > 0}
+      <div class="lan-cautions osm-small" role="note" aria-label="Worth a look">
+        <div class="lan-cautions-title" use:balloon={CAUTION_BALLOON}>Worth a look:</div>
+        {#each row.cautions as caution (caution.id)}
+          <div class="lan-caution-line">{caution.detail}</div>
+        {/each}
+      </div>
+    {/if}
   {/if}
 </div>
 
@@ -241,5 +250,25 @@
 
   .lan-hidden {
     top: 198px;
+  }
+
+  .lan-cautions {
+    position: absolute;
+    left: 10px;
+    right: 10px;
+    top: 218px;
+    bottom: 4px;
+    overflow: hidden;
+  }
+
+  .lan-cautions-title {
+    line-height: 13px;
+  }
+
+  .lan-caution-line {
+    line-height: 13px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 </style>

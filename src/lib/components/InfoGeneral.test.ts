@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { formatLongDate } from '#lib/util/format.ts';
+import { makePorts } from '../../test/hosts';
 import { fingerprint, host, hostRow } from './hostRow.fixture';
 import InfoGeneral from './InfoGeneral.svelte';
 
@@ -88,6 +89,17 @@ describe('values', () => {
   it('says a stale favorite was not found in the last scan', () => {
     render(InfoGeneral, { props: { row: hostRow(host(), { stale: true, favorite: true }) } });
     expect(value('Reachable')).toBe('No (not found in the last scan)');
+  });
+
+  it('lists the services worth a look, and nothing for a quiet host', () => {
+    const { unmount } = render(InfoGeneral, { props: { row: hostRow(host()) } });
+    expect(screen.queryByText('Worth a look:')).toBeNull();
+    unmount();
+
+    const telnet = host({ open_ports: makePorts([23, 'telnet'], [80, 'http']) });
+    render(InfoGeneral, { props: { row: hostRow(telnet) } });
+    expect(screen.getByText('Worth a look:')).toBeTruthy();
+    expect(screen.getByText('Telnet sends passwords in the clear.')).toBeTruthy();
   });
 });
 

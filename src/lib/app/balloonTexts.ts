@@ -70,7 +70,8 @@ const SORT_WORDS: Readonly<Record<Exclude<ColumnId, 'favorite'>, readonly [strin
   kind: ['Kind', 'kind'],
   vendor: ['Vendor', 'vendor'],
   ports: ['Ports', 'ports'],
-  lastSeen: ['Last Seen', 'last seen']
+  lastSeen: ['Last Seen', 'last seen'],
+  caution: ['Caution', 'worth a look']
 };
 
 /** A list column header's balloon; the star column's has its own text. */
@@ -80,7 +81,11 @@ export function columnBalloon(column: ColumnId): string {
   }
 
   const [title, words] = SORT_WORDS[column];
-  return `${title} column\n\nClick here to sort the list by ${words}. To reverse the order, click the sort order button above the scroll bar.`;
+  const extra =
+    column === 'caution'
+      ? ' A mark means an open service is worth a look; select the host and open its General tab for the reason.'
+      : '';
+  return `${title} column\n\nClick here to sort the list by ${words}.${extra} To reverse the order, click the sort order button above the scroll bar.`;
 }
 
 export const SORT_ORDER_BALLOON = 'Sort order button\n\nReverses the order of the list.';
@@ -106,6 +111,9 @@ export const HIDDEN_BALLOON =
 
 export const PORTS_BALLOON =
   'Port list\n\nThe open ports Lantenna found on this host. To open a service, double-click it.';
+
+export const CAUTION_BALLOON =
+  'Worth a look\n\nOpen services that are commonly left without a password or encryption. These are hints, not alarms: a service may be fine on a trusted network, but it is worth checking.';
 
 export const NOTES_BALLOON =
   'Sources and notes\n\nWhere each fingerprint clue came from, and what Lantenna concluded.';
