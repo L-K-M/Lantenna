@@ -978,13 +978,38 @@ async fn probe_port(
     None
 }
 
+/// Reverse DNS uses blocking `getnameinfo` calls. A 250 ms timeout drops the
+/// async future, not the lookup, so bound how many blocking lookups can exist
+/// at once: a dead resolver would otherwise leave one thread per host behind.
+const MAX_CONCURRENT_HOSTNAME_LOOKUPS: usize = 4;
+
+fn hostname_lookup_semaphore() -> &'static Arc<Semaphore> {
+    static SEMAPHORE: OnceLock<Arc<Semaphore>> = OnceLock::new();
+    SEMAPHORE.get_or_init(|| Arc::new(Semaphore::new(MAX_CONCURRENT_HOSTNAME_LOOKUPS)))
+}
+
+async fn bounded_blocking<T, F>(semaphore: Arc<Semaphore>, job: F) -> Option<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    let permit = semaphore.acquire_owned().await.ok()?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        job()
+    })
+    .await
+    .ok()
+}
+
 async fn resolve_hostname(ip: Ipv4Addr) -> Option<String> {
-    tauri::async_runtime::spawn_blocking(move || dns_lookup::lookup_addr(&IpAddr::V4(ip)).ok())
-        .await
-        .ok()
-        .flatten()
-        .map(|name| name.trim_end_matches('.').to_string())
-        .filter(|name| !name.is_empty())
+    bounded_blocking(hostname_lookup_semaphore().clone(), move || {
+        dns_lookup::lookup_addr(&IpAddr::V4(ip)).ok()
+    })
+    .await
+    .flatten()
+    .map(|name| name.trim_end_matches('.').to_string())
+    .filter(|name| !name.is_empty())
 }
 
 async fn resolve_hostname_with_timeout(ip: Ipv4Addr, max_wait: Duration) -> Option<String> {
@@ -2753,6 +2778,62 @@ mod tests {
             last_seen: Utc::now().to_rfc3339(),
             fingerprint: None,
         }
+    }
+
+    #[tokio::test]
+    async fn blocking_hostname_lookups_are_bounded_and_timed_out_waiters_do_not_start() {
+        use std::sync::atomic::AtomicUsize;
+
+        let semaphore = Arc::new(Semaphore::new(2));
+        let started = Arc::new(AtomicUsize::new(0));
+        let active = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+
+        let mut jobs = Vec::new();
+        for _ in 0..6 {
+            let semaphore = semaphore.clone();
+            let started = started.clone();
+            let active = active.clone();
+            let peak = peak.clone();
+            jobs.push(tokio::spawn(async move {
+                bounded_blocking(semaphore, move || {
+                    started.fetch_add(1, Ordering::SeqCst);
+                    let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                    peak.fetch_max(now, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(80));
+                    active.fetch_sub(1, Ordering::SeqCst);
+                })
+                .await
+            }));
+        }
+
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(started.load(Ordering::SeqCst), 2);
+        assert_eq!(peak.load(Ordering::SeqCst), 2);
+
+        let started_for_waiter = started.clone();
+        let timed_out = timeout(
+            Duration::from_millis(10),
+            bounded_blocking(semaphore.clone(), move || {
+                started_for_waiter.fetch_add(1, Ordering::SeqCst);
+            }),
+        )
+        .await;
+        assert!(
+            timed_out.is_err(),
+            "a waiter should time out while the slots are busy"
+        );
+        assert_eq!(
+            started.load(Ordering::SeqCst),
+            2,
+            "a waiter that timed out must not start its blocking job"
+        );
+
+        for job in jobs {
+            job.await.expect("lookup task");
+        }
+        assert_eq!(started.load(Ordering::SeqCst), 6);
+        assert!(peak.load(Ordering::SeqCst) <= 2);
     }
 
     #[test]
