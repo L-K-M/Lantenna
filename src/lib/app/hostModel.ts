@@ -106,9 +106,8 @@ export interface HostModel {
    * they have no rows. */
   readonly loading: boolean;
   /** First launch with a usable interface and no scan yet: the page
-   * shows its welcome panel instead of an empty-list placeholder.
-   * Optional so test fixtures written before it stay valid. */
-  readonly welcome?: boolean;
+   * shows its welcome panel instead of an empty-list placeholder. */
+  readonly welcome: boolean;
   readonly loadingText: string;
   readonly emptyText: string;
 }
