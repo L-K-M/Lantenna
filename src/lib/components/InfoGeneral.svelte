@@ -24,6 +24,8 @@
   let { row }: { row: HostRow | null } = $props();
 
   let field: HTMLInputElement | undefined = $state();
+  let cautionsScroll: HTMLDivElement | undefined = $state();
+  let cautionsOverflow = $state(false);
 
   // The draft belongs to `draftRow`. `shown` is the value the field last
   // took from the model: the draft differs from it only while the reader
@@ -50,6 +52,25 @@
     if (!sameHost || draft === shown) draft = value;
     shown = value;
   }
+
+  // Tell the reader when the hint list has more than fits: keep a footer
+  // with the total and make the list scrollable.
+  $effect(() => {
+    const el = cautionsScroll;
+    row?.cautions.length;
+    if (!el) {
+      cautionsOverflow = false;
+      return;
+    }
+
+    const measure = () => {
+      cautionsOverflow = el.scrollHeight > el.clientHeight + 1;
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  });
 
   /** Apply the draft to `target`'s custom name (2.7's rule) and show
    * the value the model will have. */
@@ -157,11 +178,17 @@
     </label>
 
     {#if row.cautions.length > 0}
-      <div class="lan-cautions osm-small" role="note" aria-label="Worth a look">
-        <div class="lan-cautions-title" use:balloon={CAUTION_BALLOON}>Worth a look:</div>
-        {#each row.cautions as caution (caution.id)}
-          <div class="lan-caution-line">{caution.detail}</div>
-        {/each}
+      <div class="lan-cautions osm-small" role="note" aria-label={`Worth a look (${row.cautions.length})`}>
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+        <div class="lan-cautions-scroll" role="region" tabindex="0" aria-label="Worth a look" bind:this={cautionsScroll}>
+          <div class="lan-cautions-title" use:balloon={CAUTION_BALLOON}>Worth a look ({row.cautions.length}):</div>
+          {#each row.cautions as caution (caution.id)}
+            <div class="lan-caution-line">{caution.detail}</div>
+          {/each}
+        </div>
+        {#if cautionsOverflow}
+          <div class="lan-caution-more" aria-hidden="true">{row.cautions.length} hints; scroll to see all.</div>
+        {/if}
       </div>
     {/if}
   {/if}
@@ -258,7 +285,48 @@
     right: 10px;
     top: 218px;
     bottom: 4px;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .lan-cautions-scroll {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+    padding-right: 4px;
+    scrollbar-width: thin;
+    scrollbar-color: #888 #fff;
+    outline: none;
+  }
+
+  .lan-cautions-scroll::-webkit-scrollbar {
+    width: 8px;
+  }
+
+  .lan-cautions-scroll::-webkit-scrollbar-track {
+    background: #fff;
+    border-left: 1px solid #ccc;
+  }
+
+  .lan-cautions-scroll::-webkit-scrollbar-thumb {
+    background: #888;
+    border: 1px solid #000;
+  }
+
+  :global(.osm-kbd) .lan-cautions-scroll:focus-visible {
+    outline: 2px solid var(--osm-focus-ring);
+    outline-offset: -2px;
+  }
+
+  .lan-caution-more {
+    flex: none;
+    line-height: 13px;
+    color: #555;
+    white-space: nowrap;
     overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .lan-cautions-title {
