@@ -246,6 +246,7 @@ group('describe', () => {
     });
     expect(describe(ref('view.mode', 'list'), ctx)).toEqual({ title: 'as List', enabled: true, checked: false });
     expect(describe(ref('view.mode', 'icons'), ctx)).toEqual({ title: 'as Icons', enabled: true, checked: true });
+    expect(describe(ref('view.mode', 'map'), ctx)).toEqual({ title: 'as Map', enabled: true, checked: false });
     expect(describe(ref('view.scope', 'new'), ctx)).toEqual({ title: 'New Hosts', enabled: true, checked: true });
     expect(describe(ref('view.scope', 'favorites'), ctx).title).toBe('Favorite Hosts');
     expect(describe(ref('view.infoPane'), ctx).title).toBe('Show Host Information');
@@ -376,6 +377,7 @@ group('menu specs', () => {
       View: [
         'as List ✓',
         'as Icons',
+        'as Map',
         '-',
         'All Hosts ✓',
         'Favorite Hosts',
@@ -475,6 +477,7 @@ group('menu specs', () => {
       '-',
       'as List ✓',
       'as Icons',
+      'as Map',
       '-',
       'All Hosts ✓',
       'Favorite Hosts',

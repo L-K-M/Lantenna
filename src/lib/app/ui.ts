@@ -71,7 +71,10 @@ function loadState(): UiState {
   const tab = readString(INFO_TAB_KEY);
 
   return {
-    viewMode: readString(VIEW_MODE_KEY) === 'icons' ? 'icons' : 'list',
+    viewMode: (() => {
+      const mode = readString(VIEW_MODE_KEY);
+      return mode === 'icons' || mode === 'map' ? mode : 'list';
+    })(),
     scope: 'all',
     infoPaneShown: readString(INFO_PANE_KEY) !== 'hidden',
     infoTab: INFO_TABS.find((t) => t === tab) ?? 'general',

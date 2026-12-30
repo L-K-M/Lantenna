@@ -296,6 +296,7 @@ it('builds the Mac OS 8 menu bar of 4.2 and sets it as the app menu', async () =
     View: [
       'as List ✓',
       'as Icons',
+      'as Map',
       '-',
       'All Hosts ✓',
       'Favorite Hosts',

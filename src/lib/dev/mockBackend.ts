@@ -177,7 +177,7 @@ export function parseScenario(search: string, platform: Platform): Scenario {
   }
 
   const select = params.get('select');
-  const view = pick<HostViewMode | ''>('view', ['list', 'icons'], '');
+  const view = pick<HostViewMode | ''>('view', ['list', 'icons', 'map'], '');
   const tab = pick<InfoTab | ''>('tab', ['general', 'ports', 'fingerprint'], '');
 
   const scenario: Scenario = {

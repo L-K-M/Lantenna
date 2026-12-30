@@ -25,6 +25,7 @@
   import HostIconView from '#lib/components/HostIconView.svelte';
   import HostInfoPane from '#lib/components/HostInfoPane.svelte';
   import HostList from '#lib/components/HostList.svelte';
+  import HostSubnetMap from '#lib/components/HostSubnetMap.svelte';
   import MenuBar from '#lib/components/MenuBar.svelte';
   import WelcomePanel from '#lib/components/WelcomePanel.svelte';
   import WindowHeader from '#lib/components/WindowHeader.svelte';
@@ -143,8 +144,8 @@
     <WindowHeader />
     <div class="lan-main" class:lan-no-pane={!$ui.infoPaneShown}>
       <div class="lan-view">
-        {#if $ui.viewMode === 'list'}<HostList />{:else}<HostIconView />{/if}
-        {#if $hostModel.welcome}<WelcomePanel />{/if}
+        {#if $ui.viewMode === 'list'}<HostList />{:else if $ui.viewMode === 'icons'}<HostIconView />{:else}<HostSubnetMap />{/if}
+        {#if $hostModel.welcome && $ui.viewMode !== 'map'}<WelcomePanel />{/if}
       </div>
       <HostInfoPane />
     </div>
@@ -199,7 +200,8 @@
   }
 
   .lan-view > :global(.lan-list),
-  .lan-view > :global(.lan-icons) {
+  .lan-view > :global(.lan-icons),
+  .lan-view > :global(.lan-map) {
     position: absolute;
     inset: 0;
   }

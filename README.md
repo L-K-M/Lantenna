@@ -32,8 +32,9 @@ page, file server, remote login or screen sharing.
   JSON. File > Save Network Survey (⌘S) writes a printable HTML report to
   your Downloads folder.
 - Help > Show Balloons explains every control.
-- View > as Icons shows the hosts as icons; View > Hide Host Information
-  gives the list the whole window.
+- View > as Icons shows the hosts as icons; View > as Map shows a 16 x 16
+  grid of the local /24 with one cell per address. View > Hide Host
+  Information gives the list the whole window.
 - Lantenna remembers the window's size and place between launches,
   keeping it on screen when a display is no longer attached.
 

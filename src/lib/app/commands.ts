@@ -168,7 +168,8 @@ const HELP_URL = 'https://github.com/L-K-M/Lantenna#readme';
 
 const VIEW_MODES: readonly (readonly [HostViewMode, string])[] = [
   ['list', 'as List'],
-  ['icons', 'as Icons']
+  ['icons', 'as Icons'],
+  ['map', 'as Map']
 ];
 
 function titleOf<T extends string>(table: readonly (readonly [T, string])[], value: string | undefined) {

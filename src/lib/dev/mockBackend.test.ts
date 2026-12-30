@@ -89,6 +89,7 @@ describe('parseScenario', () => {
       'linux'
     );
 
+    expect(parseScenario('?view=map', 'mac').view).toBe('map');
     expect(scenario).toMatchObject({
       name: 'stopping',
       shaded: true,

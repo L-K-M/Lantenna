@@ -326,6 +326,17 @@ function loseFocusOnRemoval(): () => void {
   };
 }
 
+it('shows the subnet map when View > as Map is chosen', async () => {
+  ui.setViewMode('map');
+  const { container } = render(Page);
+  const win = mountedWindow(container);
+  await waitFor(() => expect(win.querySelector('.lan-view .lan-map')).not.toBeNull());
+  expect(win.querySelector('.lan-view .lan-map-none')).not.toBeNull();
+  expect(win.querySelector('.lan-view .lan-list')).toBeNull();
+  expect(win.querySelector('.lan-view .lan-icons')).toBeNull();
+  ui.setViewMode('list');
+});
+
 it('switches from icons back to the list while the icon grid has the keyboard', async () => {
   ui.setViewMode('icons');
   const { container } = render(Page);
