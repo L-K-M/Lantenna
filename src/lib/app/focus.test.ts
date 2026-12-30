@@ -24,6 +24,7 @@ function build(): Record<string, HTMLElement> {
   document.body.innerHTML = `
     <div class="lan-list"><div id="grid" tabindex="0"><button id="star" tabindex="-1"></button></div></div>
     <div class="lan-icons"><div id="tile" tabindex="0"></div></div>
+    <div class="lan-map"><div id="cell" tabindex="0"></div></div>
     <input id="find" class="osm-edit">
     <label class="osm-checkbox"><input id="check" type="checkbox"></label>
     <div class="lan-list"><input id="inList"></div>
@@ -31,14 +32,14 @@ function build(): Record<string, HTMLElement> {
     <button id="scan">Scan</button>`;
   const byId = (id: string) => document.getElementById(id)!;
   return Object.fromEntries(
-    ['grid', 'star', 'tile', 'find', 'check', 'inList', 'notes', 'scan'].map((id) => [id, byId(id)])
+    ['grid', 'star', 'tile', 'cell', 'find', 'check', 'inList', 'notes', 'scan'].map((id) => [id, byId(id)])
   );
 }
 
 it('classifies the list, the icon grid, text fields and the rest', () => {
   const el = build();
   const kinds: Record<string, FocusKind> = {
-    grid: 'list', star: 'list', tile: 'icons', find: 'text', check: 'other', inList: 'text',
+    grid: 'list', star: 'list', tile: 'icons', cell: 'icons', find: 'text', check: 'other', inList: 'text',
     notes: 'readonly-text', scan: 'other'
   };
 

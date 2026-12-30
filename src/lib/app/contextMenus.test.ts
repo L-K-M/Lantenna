@@ -112,6 +112,7 @@ it('shows the empty-space menu and runs the chosen item', async () => {
     '-',
     'as List ✓',
     'as Icons',
+    'as Map',
     '-',
     'All Hosts ✓',
     'Favorite Hosts',

@@ -2,7 +2,7 @@ export type PortProfile = 'quick' | 'standard' | 'deep';
 export type DiscoveryMode = 'tcp' | 'hybrid';
 export type ScanApproach = 'fast' | 'balanced' | 'thorough';
 export type ScanPhase = 'discovery' | 'ping' | 'ports' | 'fingerprint';
-export type HostViewMode = 'list' | 'icons';
+export type HostViewMode = 'list' | 'icons' | 'map';
 
 export interface NetworkInterface {
   name: string;

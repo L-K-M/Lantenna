@@ -45,7 +45,7 @@ it('starts from the defaults of spec 3.5', async () => {
 });
 
 it('restores remembered settings and ignores malformed ones', async () => {
-  storage.values.set('lantenna.viewMode', 'icons');
+  storage.values.set('lantenna.viewMode', 'map');
   storage.values.set('lantenna.infoPane', 'hidden');
   storage.values.set('lantenna.infoTab', 'ports');
   storage.values.set('lantenna.listSort', JSON.stringify({ column: 'ip', order: 'reversed' }));
@@ -54,7 +54,7 @@ it('restores remembered settings and ignores malformed ones', async () => {
   let ui = await freshUi();
 
   expect(get(ui)).toMatchObject({
-    viewMode: 'icons',
+    viewMode: 'map',
     infoPaneShown: false,
     infoTab: 'ports',
     listSort: { column: 'ip', order: 'reversed' },
