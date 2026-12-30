@@ -10,10 +10,16 @@
 //! `updateChecker.ts` + `UpdateNotice.svelte`.
 
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 
 /// The GitHub repository whose releases are checked.
 const OWNER: &str = "L-K-M";
 const REPO: &str = "Lantenna";
+/// A release payload is only a few kilobytes; cap it so a slow or hostile
+/// response cannot hold memory or the request open.
+const MAX_RELEASE_BYTES: usize = 512 * 1024;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Deserialize)]
 struct GitHubRelease {
@@ -47,6 +53,9 @@ pub async fn check_self_update() -> Result<Option<UpdateInfo>, String> {
             "/",
             env!("CARGO_PKG_VERSION")
         ))
+        .connect_timeout(CONNECT_TIMEOUT)
+        .timeout(REQUEST_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::limited(3))
         .build()
         .map_err(|e| e.to_string())?;
 
@@ -68,12 +77,20 @@ pub async fn check_self_update() -> Result<Option<UpdateInfo>, String> {
         ));
     }
 
-    let release: GitHubRelease = response.json().await.map_err(|e| e.to_string())?;
+    let body = read_limited_body(response, MAX_RELEASE_BYTES).await?;
+    let release: GitHubRelease = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
     if release.draft {
         return Ok(None);
     }
 
     if is_newer(&release.tag_name, env!("CARGO_PKG_VERSION")) {
+        if !allowed_release_url(&release.html_url) {
+            log::warn!(
+                "Ignoring release URL outside the repository releases: {}",
+                release.html_url
+            );
+            return Ok(None);
+        }
         Ok(Some(UpdateInfo {
             version: normalize(&release.tag_name),
             url: release.html_url,
@@ -84,14 +101,54 @@ pub async fn check_self_update() -> Result<Option<UpdateInfo>, String> {
     }
 }
 
-/// Opens a release page in the user's default browser. Restricted to http(s) so the
-/// frontend can only ever hand it a web link. Bundled here so this update feature is a
-/// self-contained drop-in (no dependency on the app's own URL-opener command).
+async fn read_limited_body(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    if let Some(length) = response.content_length() {
+        if length > max_bytes as u64 {
+            return Err("The release response is too large".to_string());
+        }
+    }
+
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
+        if body.len().saturating_add(chunk.len()) > max_bytes {
+            return Err("The release response is too large".to_string());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+/// True only for Lantenna's own release pages over HTTPS, so a release
+/// payload or direct invoke cannot make the app open an arbitrary site.
+fn allowed_release_url(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    if parsed.scheme() != "https" || parsed.host_str() != Some("github.com") {
+        return false;
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    let root = format!("/{OWNER}/{REPO}/releases");
+    parsed.path() == root
+        || parsed
+            .path()
+            .strip_prefix(&root)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// Opens a release page in the user's default browser. Restricted to HTTPS
+/// pages of this repository's releases. Bundled here so this update feature
+/// is a self-contained drop-in (no dependency on the app's own URL-opener
+/// command).
 #[tauri::command]
 pub fn open_release_url(url: String) -> Result<(), String> {
-    let lower = url.to_lowercase();
-    if !(lower.starts_with("https://") || lower.starts_with("http://")) {
-        return Err("Only http(s) URLs may be opened".to_string());
+    if !allowed_release_url(&url) {
+        return Err("Only Lantenna release pages on GitHub may be opened".to_string());
     }
     open::that(&url).map_err(|e| e.to_string()).map(|_| ())
 }
@@ -128,7 +185,33 @@ fn is_newer(latest: &str, current: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_newer;
+    use super::{allowed_release_url, is_newer};
+
+    #[test]
+    fn only_repository_release_pages_are_allowed() {
+        assert!(allowed_release_url(
+            "https://github.com/L-K-M/Lantenna/releases/tag/v1.1.0"
+        ));
+        assert!(allowed_release_url(
+            "https://github.com/L-K-M/Lantenna/releases"
+        ));
+        assert!(!allowed_release_url(
+            "https://github.com/someone/else/releases/tag/v1.1.0"
+        ));
+        assert!(!allowed_release_url(
+            "https://evil.example/L-K-M/Lantenna/releases/tag/v1.1.0"
+        ));
+        assert!(!allowed_release_url(
+            "http://github.com/L-K-M/Lantenna/releases/tag/v1.1.0"
+        ));
+        assert!(!allowed_release_url("file:///etc/passwd"));
+        assert!(!allowed_release_url(
+            "https://github.com/L-K-M/Lantenna/releases/../../other"
+        ));
+        assert!(!allowed_release_url(
+            "https://user@github.com/L-K-M/Lantenna/releases/tag/v1.1.0"
+        ));
+    }
 
     #[test]
     fn compares_versions_numerically() {
