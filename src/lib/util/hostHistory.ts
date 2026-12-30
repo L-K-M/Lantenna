@@ -380,7 +380,7 @@ export function historyNotesFor(
     count: number
   ): string | null => {
     if (count <= 0) return null;
-    const shown = ports.slice(0, MAX_NOTE_PORTS).map(formatCount).join(', ');
+    const shown = ports.slice(0, MAX_NOTE_PORTS).join(', ');
     const hidden = Math.max(0, count - Math.min(ports.length, MAX_NOTE_PORTS));
     return hidden > 0 ? `${label} ${shown} and ${formatCount(hidden)} more` : `${label} ${shown}`;
   };

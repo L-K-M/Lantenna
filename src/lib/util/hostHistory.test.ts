@@ -123,7 +123,7 @@ describe('host history', () => {
       noLongerFoundPorts: [9090]
     });
     expect(historyNotesFor(final, balancedAgain)).toContain(
-      'no longer found 9,090.'
+      'no longer found 9090.'
     );
   });
 
@@ -205,7 +205,7 @@ describe('host history', () => {
     expect(opened.hosts[id]!.openedPorts).toHaveLength(12);
     expect(opened.hosts[id]!.lastPortsByProfile.standard).toHaveLength(100);
     expect(historyNotesFor(opened, wide)).toContain(
-      'Ports changed since the previous scan: opened 8,000, 8,001, 8,002, 8,003, 8,004, 8,005, 8,006, 8,007, 8,008, 8,009, 8,010, 8,011 and 88 more.'
+      'Ports changed since the previous scan: opened 8000, 8001, 8002, 8003, 8004, 8005, 8006, 8007, 8008, 8009, 8010, 8011 and 88 more.'
     );
 
     const closed = recordHosts(opened, [printer], '2026-09-29T13:00:00Z', 'standard');
@@ -216,7 +216,7 @@ describe('host history', () => {
       noLongerFoundPortsCount: 100
     });
     expect(historyNotesFor(closed, printer)).toContain(
-      'no longer found 8,000, 8,001, 8,002, 8,003, 8,004, 8,005, 8,006, 8,007, 8,008, 8,009, 8,010, 8,011 and 88 more.'
+      'no longer found 8000, 8001, 8002, 8003, 8004, 8005, 8006, 8007, 8008, 8009, 8010, 8011 and 88 more.'
     );
 
     const oneMore = host(
@@ -380,7 +380,7 @@ describe('host history', () => {
     expect(entry.noLongerFoundPortsCount).toBe(0);
     const printer = host('192.168.1.31', null, [80, 631]);
     expect(loaded.historyNotesFor(get(loaded.hostHistory), printer)).toContain(
-      'opened 8,000, 8,001, 8,002, 8,003, 8,004, 8,005, 8,006, 8,007, 8,008, 8,009, 8,010, 8,011 and 18 more.'
+      'opened 8000, 8001, 8002, 8003, 8004, 8005, 8006, 8007, 8008, 8009, 8010, 8011 and 18 more.'
     );
   });
 
