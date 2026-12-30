@@ -26,6 +26,8 @@ page, file server, remote login or screen sharing.
   has the keyboard, ⌘C copies the selected host's IP address and ⌘⌫
   (Control-Backspace on Linux) hides or shows it.
 - Click a star to make a host a favorite; the Favorites menu jumps to it.
+  With the host list or icon view focused, Space toggles the selected
+  host's favorite too.
 - Help > Show Balloons explains every control.
 - View > as Icons shows the hosts as icons; View > Hide Host Information
   gives the list the whole window.

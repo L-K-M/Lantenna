@@ -342,6 +342,45 @@ describe('keyboard', () => {
     tileOf(container, '10.0.0.3').focus();
     expect(get(scanStore).selectedHostIp).toBe('10.0.0.3');
   });
+  it('toggles the selected host as a favorite with Space', async () => {
+    const { container } = render(HostIconView);
+    scanStore.setSelectedHost('10.0.0.1');
+    const tile = tileOf(container, '10.0.0.1');
+    tile.focus();
+
+    await fireEvent.keyDown(tile, { key: ' ' });
+    expect(get(scanStore).favoriteIps).toContain('10.0.0.1');
+    await nextFrame();
+    expect(document.activeElement).toBe(tileOf(container, '10.0.0.1'));
+
+    await fireEvent.keyDown(document.activeElement!, { key: ' ' });
+    expect(get(scanStore).favoriteIps).not.toContain('10.0.0.1');
+    await nextFrame();
+  });
+
+  it('does not toggle Space without a selection or on auto-repeat', async () => {
+    const { container } = render(HostIconView);
+    const grid = gridOf(container);
+
+    await fireEvent.keyDown(grid, { key: ' ' });
+    expect(get(scanStore).favoriteIps).toEqual(['10.0.0.3', '10.0.0.50']);
+
+    scanStore.setSelectedHost('10.0.0.1');
+    await fireEvent.keyDown(grid, { key: ' ', repeat: true });
+    expect(get(scanStore).favoriteIps).toEqual(['10.0.0.3', '10.0.0.50']);
+  });
+
+  it('keeps Space inside a type-select sequence instead of toggling a favorite', async () => {
+    const { container } = render(HostIconView);
+    const grid = gridOf(container);
+
+    await fireEvent.keyDown(grid, { key: 'p' });
+    expect(get(scanStore).selectedHostIp).toBe('10.0.0.2');
+    await fireEvent.keyDown(grid, { key: ' ' });
+    expect(get(scanStore).favoriteIps).not.toContain('10.0.0.2');
+    expect(get(scanStore).selectedHostIp).toBe('10.0.0.2');
+  });
+
 
   it('keeps the keyboard in the grid when the focused tile moves or goes', async () => {
     const { container } = render(HostIconView);

@@ -336,9 +336,15 @@
     }
 
     if (e.key.length !== 1) return;
-    // Space on its own is not a name's start (it would scroll the grid).
+    // Space on its own toggles the selected host's favorite, like the
+    // list's star; while a name is being typed it is part of the name.
     e.preventDefault();
-    if (e.key === ' ' && !typing()) return;
+    if (e.key === ' ' && !typing()) {
+      if (e.repeat) return;
+      const ip = rows[selectedIndex()]?.ip;
+      if (ip) scanStore.toggleFavorite(ip);
+      return;
+    }
 
     typed = (typing() ? typed : '') + e.key.toLowerCase();
     typedAt = Date.now();
