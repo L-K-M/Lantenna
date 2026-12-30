@@ -111,7 +111,7 @@
             style:--osm-value={percent / 100}
           >
             <div class="osm-progress-track"><div class="osm-progress-fill"></div></div>
-          </div><span class="lan-confidence-label" aria-hidden="true">{label}</span>
+          </div><span class="lan-percent" aria-hidden="true">{label}</span>
         </div>
       {/if}
     </div>
@@ -174,8 +174,7 @@
     margin-top: 2px;
   }
 
-  .lan-confidence-label {
-    flex: none;
+  .lan-percent {
     margin-left: 6px;
   }
 
