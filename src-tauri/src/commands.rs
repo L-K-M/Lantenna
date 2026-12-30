@@ -278,21 +278,50 @@ pub async fn scan_host_ports(
     Ok(host)
 }
 
-#[tauri::command]
-pub async fn open_external_url(url: String) -> Result<(), String> {
-    let normalized = url.to_lowercase();
-    let allowed = normalized.starts_with("http://")
-        || normalized.starts_with("https://")
-        || normalized.starts_with("smb://")
-        || normalized.starts_with("ssh://")
-        || normalized.starts_with("ftp://")
-        || normalized.starts_with("vnc://")
-        || normalized.starts_with("telnet://")
-        || normalized.starts_with("rtsp://");
+const EXTERNAL_URL_SCHEMES: [&str; 8] = [
+    "http", "https", "smb", "ssh", "ftp", "vnc", "telnet", "rtsp",
+];
+const MAX_EXTERNAL_URL_LENGTH: usize = 2048;
 
-    if !allowed {
+fn validate_external_url(url: &str) -> Result<(), String> {
+    if url.is_empty()
+        || url.len() > MAX_EXTERNAL_URL_LENGTH
+        || url
+            .chars()
+            .any(|character| character.is_ascii_control() || character.is_whitespace())
+    {
+        return Err("Unsupported URL".to_string());
+    }
+
+    let lower = url.to_ascii_lowercase();
+    let Some(separator) = lower.find("://") else {
+        return Err("Unsupported URL".to_string());
+    };
+    if !EXTERNAL_URL_SCHEMES.contains(&&lower[..separator]) {
         return Err("Unsupported URL scheme".to_string());
     }
+    let rest = &url[separator + 3..];
+    if rest.is_empty() || rest.starts_with('/') {
+        return Err("URL has no host".to_string());
+    }
+
+    let parsed = reqwest::Url::parse(url).map_err(|_| "Unsupported URL".to_string())?;
+    if !EXTERNAL_URL_SCHEMES.contains(&parsed.scheme()) {
+        return Err("Unsupported URL scheme".to_string());
+    }
+    if parsed.host_str().is_none() {
+        return Err("URL has no host".to_string());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("URL credentials are not allowed".to_string());
+    }
+
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn open_external_url(url: String) -> Result<(), String> {
+    validate_external_url(&url)?;
 
     open::that(&url)
         .map_err(|error| error.to_string())
@@ -315,6 +344,36 @@ pub async fn wake_host(mac: String) -> Result<(), String> {
 mod tests {
     use super::*;
     use std::panic::{catch_unwind, AssertUnwindSafe};
+
+    #[test]
+    fn validates_external_urls_strictly() {
+        for allowed in [
+            "http://192.168.1.31",
+            "https://github.com/L-K-M/Lantenna#readme",
+            "https://192.168.1.31:8443/",
+            "HTTP://192.168.1.31",
+            "smb://192.168.1.31",
+            "ssh://192.168.1.31:2222",
+            "ftp://192.168.1.31",
+            "vnc://192.168.1.31",
+            "telnet://192.168.1.31",
+            "rtsp://192.168.1.31:554",
+        ] {
+            assert!(validate_external_url(allowed).is_ok(), "{}", allowed);
+        }
+
+        for rejected in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "http://",
+            "http:///path",
+            "http://192.168.1.31\n--flag",
+            " http://192.168.1.31",
+            "http://user:pass@192.168.1.31",
+        ] {
+            assert!(validate_external_url(rejected).is_err(), "{}", rejected);
+        }
+    }
 
     #[test]
     fn scan_run_guard_releases_manager_when_scan_panics() {

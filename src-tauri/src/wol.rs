@@ -41,6 +41,12 @@ fn parse_mac_octets(mac: &str) -> Option<[u8; 6]> {
         *slot = u8::from_str_radix(part, 16).ok()?;
     }
 
+    // A magic packet targets one network card: reject multicast, broadcast and
+    // all-zero addresses.
+    if octets.iter().all(|octet| *octet == 0) || (octets[0] & 0x01) != 0 {
+        return None;
+    }
+
     Some(octets)
 }
 
@@ -80,6 +86,9 @@ mod tests {
         assert_eq!(parse_mac_octets("AA:BB:CC:00:11:22:33"), None);
         assert_eq!(parse_mac_octets("GG:BB:CC:00:11:22"), None);
         assert_eq!(parse_mac_octets("AAA:BB:CC:00:11:22"), None);
+        assert_eq!(parse_mac_octets("FF:FF:FF:FF:FF:FF"), None);
+        assert_eq!(parse_mac_octets("01:00:5E:00:00:01"), None);
+        assert_eq!(parse_mac_octets("00:00:00:00:00:00"), None);
     }
 
     #[test]
