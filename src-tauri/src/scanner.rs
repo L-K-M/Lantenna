@@ -10,7 +10,7 @@ use if_addrs::{get_if_addrs, IfAddr};
 use ipnet::Ipv4Net;
 use ndb_oui::OuiDb;
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 #[cfg(not(target_os = "linux"))]
@@ -344,7 +344,7 @@ where
     });
     let can_read_neighbour_table = try_read_arp_table().await.is_some();
     let use_fast_on_link = can_read_neighbour_table && !on_link.is_empty();
-    let tcp_targets = if use_fast_on_link {
+    let mut tcp_targets = if use_fast_on_link {
         routed
     } else {
         let mut all = on_link.clone();
@@ -362,12 +362,21 @@ where
         let fast_started = Instant::now();
         let icmp_socket_available = icmp::socket_available();
         let mut processed = 0usize;
+        let mut pending: VecDeque<PendingAddress> = on_link
+            .iter()
+            .map(|ip| PendingAddress {
+                ip: *ip,
+                attempts: 0,
+            })
+            .collect();
 
-        for batch in on_link.chunks(ON_LINK_BATCH_SIZE) {
-            if is_cancelled() {
-                break;
-            }
-            let batch_targets = batch.to_vec();
+        while !pending.is_empty() && !is_cancelled() {
+            let (batch_entries, rest) = take_on_link_batch(pending, ON_LINK_BATCH_SIZE);
+            pending = rest;
+            let batch_targets = batch_entries
+                .iter()
+                .map(|entry| entry.ip)
+                .collect::<Vec<Ipv4Addr>>();
             let batch_started = Instant::now();
             let complete_before = try_read_arp_table()
                 .await
@@ -377,8 +386,11 @@ where
             // A datagram to every address makes the kernel resolve its
             // neighbour entry. Chunks keep this to a few milliseconds.
             let mut poke_handles = Vec::new();
-            for chunk in batch.chunks(32) {
-                let chunk = chunk.to_vec();
+            for chunk in batch_entries.chunks(32) {
+                let chunk = chunk
+                    .iter()
+                    .map(|entry| entry.ip)
+                    .collect::<Vec<Ipv4Addr>>();
                 poke_handles.push(tokio::task::spawn_blocking(move || {
                     if let Ok(socket) = std::net::UdpSocket::bind("0.0.0.0:0") {
                         for ip in chunk {
@@ -432,6 +444,7 @@ where
                 .await
                 .map(|table| ipv4_set_from_table(&table))
                 .unwrap_or_default();
+            let listed_after = try_read_neighbour_addresses().await;
 
             // Without a ping socket every live address has already shown up
             // in the neighbour table. One round of the ping program over
@@ -461,21 +474,30 @@ where
             }
 
             let answered_ips = answered.keys().copied().collect::<HashSet<Ipv4Addr>>();
-            let decision = decide_neighbours(
-                &batch_targets,
+            let decision = decide_on_link_batch(
+                &batch_entries,
                 &complete_before,
                 &complete_after,
                 &answered_ips,
+                listed_after.as_ref(),
             );
 
             log::debug!(
-                "on-link batch: {} addresses, {} alive, {} unproven, {} gone, {:.0} ms",
-                batch_targets.len(),
+                "on-link batch: {} addresses, {} alive, {} unproven, {} gone, {} retry, {} tcp, {:.0} ms",
+                batch_entries.len(),
                 decision.alive.len(),
                 decision.unproven.len(),
                 decision.gone.len(),
+                decision.retry.len(),
+                decision.tcp_fallback.len(),
                 batch_started.elapsed().as_secs_f64() * 1000.0
             );
+
+            for entry in decision.retry {
+                pending.push_back(entry);
+            }
+            tcp_targets.extend(decision.tcp_fallback.iter().copied());
+            let finalized = decision.alive.len() + decision.unproven.len() + decision.gone.len();
 
             let mut batch_found: Vec<(Ipv4Addr, Option<Duration>)> = Vec::new();
             for ip in decision.alive {
@@ -506,7 +528,7 @@ where
                 on_host(host.clone());
                 hosts.insert(ipv4_to_u32(ip), host);
             }
-            processed += batch.len();
+            processed += finalized;
             report_progress(scan_progress(
                 ScanPhase::Discovery,
                 processed.min(total),
@@ -517,6 +539,7 @@ where
             ));
         }
 
+        tcp_targets.sort_by_key(|ip| ipv4_to_u32(*ip));
         scanned = processed;
         log::debug!(
             "on-link discovery finished after {:.0} ms",
@@ -926,6 +949,88 @@ fn decide_neighbours(
     decision
 }
 
+/// An address waiting for on-link discovery, with how many batches it has
+/// already been in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PendingAddress {
+    ip: Ipv4Addr,
+    attempts: u8,
+}
+
+/// Takes the next batch from the front of the queue and counts the attempt.
+/// The remaining queue keeps its order, nearest addresses first.
+fn take_on_link_batch(
+    mut queue: VecDeque<PendingAddress>,
+    batch_size: usize,
+) -> (Vec<PendingAddress>, VecDeque<PendingAddress>) {
+    let count = batch_size.min(queue.len());
+    let mut batch = Vec::with_capacity(count);
+    for _ in 0..count {
+        let mut entry = queue.pop_front().expect("count is bounded by queue length");
+        entry.attempts = entry.attempts.saturating_add(1);
+        batch.push(entry);
+    }
+    (batch, queue)
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct BatchDecision {
+    alive: Vec<Ipv4Addr>,
+    unproven: Vec<Ipv4Addr>,
+    gone: Vec<Ipv4Addr>,
+    /// Never asked and still under the attempt limit: put at the back of the
+    /// queue for a later batch.
+    retry: Vec<PendingAddress>,
+    /// Never asked after all attempts: hand to the TCP discovery sweep.
+    tcp_fallback: Vec<Ipv4Addr>,
+}
+
+/// Decides one on-link batch. `table_lines` is the set of addresses that had
+/// any line in `/proc/net/arp` after the wait, complete or flags 0x0. On
+/// systems where incomplete lines cannot be read it is `None`, and every
+/// target counts as asked (macOS `arp` omits unresolved entries, so absence
+/// there proves nothing).
+fn decide_on_link_batch(
+    batch: &[PendingAddress],
+    complete_before: &HashSet<Ipv4Addr>,
+    complete_after: &HashSet<Ipv4Addr>,
+    answered: &HashSet<Ipv4Addr>,
+    table_lines: Option<&HashSet<Ipv4Addr>>,
+) -> BatchDecision {
+    let targets = batch
+        .iter()
+        .map(|entry| entry.ip)
+        .collect::<Vec<Ipv4Addr>>();
+    let base = decide_neighbours(&targets, complete_before, complete_after, answered);
+    let attempts = batch
+        .iter()
+        .map(|entry| (entry.ip, entry.attempts))
+        .collect::<HashMap<Ipv4Addr, u8>>();
+    let mut decision = BatchDecision {
+        alive: base.alive,
+        unproven: base.unproven,
+        ..BatchDecision::default()
+    };
+
+    for ip in base.gone {
+        let never_asked =
+            table_lines.is_some_and(|lines| !lines.contains(&ip) && !complete_before.contains(&ip));
+        if !never_asked {
+            decision.gone.push(ip);
+            continue;
+        }
+
+        let attempts = attempts.get(&ip).copied().unwrap_or(0);
+        if attempts < MAX_ON_LINK_ATTEMPTS {
+            decision.retry.push(PendingAddress { ip, attempts });
+        } else {
+            decision.tcp_fallback.push(ip);
+        }
+    }
+
+    decision
+}
+
 /// After the later wait, an unproven host stays only if its neighbour entry
 /// is still complete; a failed re-check means the kernel proved it gone.
 fn split_unproven(
@@ -1119,8 +1224,12 @@ const CALIBRATION_TIMEOUT_MIN: Duration = Duration::from_millis(800);
 
 /// On-link discovery works in batches so Linux's bounded neighbour table
 /// (about 1,024 entries) is not flooded; each batch gets its own table
-/// snapshot, wait and retry.
-const ON_LINK_BATCH_SIZE: usize = 500;
+/// snapshot, wait and retry. Three batches of 300 fit beside the entries a
+/// home network already has.
+const ON_LINK_BATCH_SIZE: usize = 300;
+/// An address that was never asked is requeued this many times in total
+/// before the TCP discovery sweep takes it over.
+const MAX_ON_LINK_ATTEMPTS: u8 = 4;
 const ECHO_ATTEMPT_TIMEOUT: Duration = Duration::from_millis(700);
 const ECHO_RETRY_TIMEOUT: Duration = Duration::from_millis(750);
 const NEIGHBOUR_TABLE_WAIT: Duration = Duration::from_millis(1400);
@@ -2149,6 +2258,44 @@ fn parse_proc_net_arp(table: &str) -> HashMap<String, String> {
             (flags & ATF_COM != 0).then(|| (ip.to_string(), mac))
         })
         .collect()
+}
+
+/// Every address that has a line in `/proc/net/arp`, complete or not. An
+/// address the kernel was asked to resolve stays listed as incomplete
+/// (flags 0x0) for about three seconds, which proves the request was made.
+#[cfg(any(target_os = "linux", test))]
+fn parse_proc_net_arp_listed(table: &str) -> HashSet<Ipv4Addr> {
+    table
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            let fields = line.split_whitespace().collect::<Vec<&str>>();
+            let ip = Ipv4Addr::from_str(fields.first()?).ok()?;
+            u32::from_str_radix(fields.get(2)?.strip_prefix("0x")?, 16).ok()?;
+            Some(ip)
+        })
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+async fn try_read_neighbour_addresses() -> Option<HashSet<Ipv4Addr>> {
+    const TABLE: &str = "/proc/net/arp";
+
+    match tokio::fs::read_to_string(TABLE).await {
+        Ok(table) => Some(parse_proc_net_arp_listed(&table)),
+        Err(error) => {
+            log::warn!("no neighbour table: {TABLE}: {error}");
+            None
+        }
+    }
+}
+
+/// macOS and Windows `arp` output omitted unresolved entries, so absence from
+/// it is not proof that an address was never asked; callers treat every
+/// target as asked there.
+#[cfg(not(target_os = "linux"))]
+async fn try_read_neighbour_addresses() -> Option<HashSet<Ipv4Addr>> {
+    None
 }
 
 /// Reads the kernel's neighbour table: MAC addresses by IPv4 address. Losing it
@@ -3530,6 +3677,118 @@ mod tests {
 
         assert_eq!(kept, vec![target(3), target(5)]);
         assert_eq!(dropped, vec![target(4)]);
+    }
+
+    #[test]
+    fn no_table_line_requeues_an_address_then_hands_it_to_tcp_after_four_tries() {
+        let ip = Ipv4Addr::new(10, 77, 1, 20);
+        let empty = HashSet::new();
+        let lines = HashSet::new();
+
+        let first = PendingAddress { ip, attempts: 1 };
+        let decision = decide_on_link_batch(&[first], &empty, &empty, &empty, Some(&lines));
+        assert_eq!(decision.retry, vec![first]);
+        assert!(decision.gone.is_empty());
+        assert!(decision.tcp_fallback.is_empty());
+
+        let last = PendingAddress {
+            ip,
+            attempts: MAX_ON_LINK_ATTEMPTS,
+        };
+        let decision = decide_on_link_batch(&[last], &empty, &empty, &empty, Some(&lines));
+        assert_eq!(decision.tcp_fallback, vec![ip]);
+        assert!(decision.retry.is_empty());
+        assert!(decision.gone.is_empty());
+    }
+
+    #[test]
+    fn incomplete_table_line_means_the_address_is_gone() {
+        let ip = Ipv4Addr::new(10, 77, 1, 21);
+        let lines = [ip].into_iter().collect::<HashSet<_>>();
+        let empty = HashSet::new();
+
+        let decision = decide_on_link_batch(
+            &[PendingAddress { ip, attempts: 1 }],
+            &empty,
+            &empty,
+            &empty,
+            Some(&lines),
+        );
+
+        assert_eq!(decision.gone, vec![ip]);
+        assert!(decision.retry.is_empty());
+        assert!(decision.tcp_fallback.is_empty());
+    }
+
+    #[test]
+    fn answered_without_a_line_is_alive() {
+        let ip = Ipv4Addr::new(10, 77, 1, 22);
+        let answered = [ip].into_iter().collect::<HashSet<_>>();
+        let empty = HashSet::new();
+        let lines = HashSet::new();
+
+        let decision = decide_on_link_batch(
+            &[PendingAddress { ip, attempts: 1 }],
+            &empty,
+            &empty,
+            &answered,
+            Some(&lines),
+        );
+
+        assert_eq!(decision.alive, vec![ip]);
+        assert!(decision.retry.is_empty());
+        assert!(decision.gone.is_empty());
+    }
+
+    #[test]
+    fn batch_queue_keeps_near_addresses_first_and_retries_at_the_back() {
+        let ip = |last: u8| Ipv4Addr::new(10, 77, 0, last);
+        let queue = (1..=5)
+            .map(|last| PendingAddress {
+                ip: ip(last),
+                attempts: 0,
+            })
+            .collect::<VecDeque<_>>();
+
+        let (batch, rest) = take_on_link_batch(queue, 2);
+        assert_eq!(
+            batch.iter().map(|entry| entry.ip).collect::<Vec<_>>(),
+            vec![ip(1), ip(2)]
+        );
+        assert_eq!(
+            batch.iter().map(|entry| entry.attempts).collect::<Vec<_>>(),
+            vec![1, 1]
+        );
+        assert_eq!(
+            rest.iter().map(|entry| entry.ip).collect::<Vec<_>>(),
+            vec![ip(3), ip(4), ip(5)]
+        );
+
+        let mut after_retry = rest;
+        after_retry.push_back(PendingAddress {
+            ip: batch[1].ip,
+            attempts: batch[1].attempts,
+        });
+        let (next, _) = take_on_link_batch(after_retry, 2);
+        assert_eq!(
+            next.iter().map(|entry| entry.ip).collect::<Vec<_>>(),
+            vec![ip(3), ip(4)]
+        );
+    }
+
+    #[test]
+    fn parse_neighbour_lines_includes_incomplete_entries() {
+        let table = "IP address       HW type     Flags       HW address            Mask     Device
+192.0.2.1        0x1         0x2         02:fc:00:00:00:05     *        eth0
+192.0.2.55       0x1         0x0         00:00:00:00:00:00     *        eth0
+not-an-ip        0x1         0x0         00:00:00:00:00:00     *        eth0
+";
+
+        let listed = parse_proc_net_arp_listed(table);
+
+        assert!(listed.contains(&Ipv4Addr::new(192, 0, 2, 1)));
+        assert!(listed.contains(&Ipv4Addr::new(192, 0, 2, 55)));
+        assert_eq!(listed.len(), 2);
     }
 
     #[test]
