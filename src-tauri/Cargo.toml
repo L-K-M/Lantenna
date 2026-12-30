@@ -30,7 +30,8 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 open = "5"
 log = "0.4"
 env_logger = "0.11"
-# Bind announcement sockets to the selected interface and set IP_MULTICAST_IF.
+# Bind announcement sockets to the selected interface (IP_MULTICAST_IF), and
+# datagram ICMP sockets for pings on macOS and Linux.
 socket2 = "0.6"
 
 [target.'cfg(target_os = "linux")'.dependencies]
