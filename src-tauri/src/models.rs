@@ -101,6 +101,12 @@ fn default_discovery_mode() -> DiscoveryMode {
     DiscoveryMode::Hybrid
 }
 
+/// Stored scan results from version 1.1.0 have no `online_lookups` field;
+/// they were made when online lookups were always on.
+fn default_online_lookups() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScanOptions {
     pub interface_name: String,
@@ -108,6 +114,9 @@ pub struct ScanOptions {
     pub port_profile: PortProfile,
     #[serde(default = "default_discovery_mode")]
     pub discovery_mode: DiscoveryMode,
+    /// Whether maclookup.app and Fingerbank may be contacted for this scan.
+    #[serde(default = "default_online_lookups")]
+    pub online_lookups: bool,
     pub timeout_ms: Option<u64>,
     pub max_hosts: Option<usize>,
 }
@@ -159,4 +168,47 @@ pub struct SystemColors {
     pub accent_text_color: Option<String>,
     pub highlight_color: Option<String>,
     pub highlight_text_color: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scan_options_from_version_1_1_0_default_online_lookups_on() {
+        let legacy = r#"{
+            "interface_name":"en0",
+            "subnet":"192.168.1.0/24",
+            "port_profile":"standard",
+            "discovery_mode":"hybrid",
+            "timeout_ms":450,
+            "max_hosts":254
+        }"#;
+        let options: ScanOptions = serde_json::from_str(legacy).expect("legacy options parse");
+        assert!(options.online_lookups);
+    }
+
+    #[test]
+    fn older_versions_ignore_the_online_lookups_field() {
+        #[derive(Deserialize)]
+        struct LegacyOptions {
+            interface_name: String,
+            port_profile: PortProfile,
+        }
+
+        let options = ScanOptions {
+            interface_name: "en0".to_string(),
+            subnet: None,
+            port_profile: PortProfile::Quick,
+            discovery_mode: DiscoveryMode::Tcp,
+            online_lookups: false,
+            timeout_ms: None,
+            max_hosts: None,
+        };
+        let json = serde_json::to_string(&options).expect("serializes");
+        let legacy: LegacyOptions =
+            serde_json::from_str(&json).expect("older versions still parse");
+        assert_eq!(legacy.interface_name, "en0");
+        assert!(matches!(legacy.port_profile, PortProfile::Quick));
+    }
 }

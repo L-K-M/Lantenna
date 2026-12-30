@@ -395,3 +395,19 @@ it('does nothing for an Osmium menu item chosen after its meaning changed', () =
   stop.action();
   expect(scanStore.cancelScan).toHaveBeenCalledOnce();
 });
+
+it('toggles the two privacy choices', async () => {
+  const { checkUpdatesAutomatically, lookUpMakersOnline, setCheckUpdatesAutomatically, setLookUpMakersOnline } =
+    await import('#lib/util/privacySettings.ts');
+  setLookUpMakersOnline(true);
+  setCheckUpdatesAutomatically(true);
+
+  go('scan.lookUpMakers');
+  expect(get(lookUpMakersOnline)).toBe(false);
+  go('scan.lookUpMakers');
+  expect(get(lookUpMakersOnline)).toBe(true);
+  go('app.checkUpdatesAutomatically');
+  expect(get(checkUpdatesAutomatically)).toBe(false);
+  go('app.checkUpdatesAutomatically');
+  expect(get(checkUpdatesAutomatically)).toBe(true);
+});

@@ -132,3 +132,9 @@ export function openBalloon(dimmedFor: 'noTarget' | null): string {
     dimmedFor === 'noTarget' ? 'Not available because this host offers no service Lantenna can open.' : null
   );
 }
+
+export const LOOK_UP_MAKERS_BALLOON =
+  'Look Up Makers Online\n\nWhen checked and a maker is not already known, Lantenna sends the first half of each hardware address to maclookup.app. Randomised (private) addresses are never sent. If FINGERBANK_API_KEY is set, it also sends the full hardware address and hostname to Fingerbank. When unchecked, neither service is contacted; the built-in list and cached answers still show makers.';
+
+export const CHECK_UPDATES_AUTOMATICALLY_BALLOON =
+  'Check for Updates Automatically\n\nWhen checked, Lantenna asks github.com once a day whether a newer version exists, sending this version and your IP address. When unchecked, no request is made at start-up; Check for Updates… still asks immediately.';

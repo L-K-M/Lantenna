@@ -49,6 +49,7 @@ import {
   wakeHost,
   wakingIp
 } from './actions';
+import { CHECK_UPDATES_AUTOMATICALLY_BALLOON, LOOK_UP_MAKERS_BALLOON } from './balloonTexts';
 import { DEPTHS, SCOPES } from './choices';
 import { noteAlert, stopAlert } from './feedback';
 import { keyboardFocus, type FocusKind } from './focus';
@@ -58,11 +59,18 @@ import { ipOrder } from './hostSort';
 import { cmdName, platform, type Platform } from './platform';
 import { ui, type ShowScope, type UiState } from './ui';
 import { checkForUpdatesNow } from './updates';
+import {
+  checkUpdatesAutomatically,
+  lookUpMakersOnline,
+  setCheckUpdatesAutomatically,
+  setLookUpMakersOnline
+} from '#lib/util/privacySettings.ts';
 import { FIND_FIELD_ID, hostedWindow } from './views';
 
 export type CommandId =
   | 'app.about'
   | 'app.checkUpdates'
+  | 'app.checkUpdatesAutomatically'
   | 'app.quit'
   | 'file.close'
   | 'edit.undo'
@@ -79,6 +87,7 @@ export type CommandId =
   | 'scan.toggle'
   | 'scan.interface'
   | 'scan.depth'
+  | 'scan.lookUpMakers'
   | 'host.open'
   | 'host.openUrl'
   | 'host.getInfo'
@@ -109,6 +118,7 @@ export interface CommandInfo {
   readonly title: string;
   readonly enabled: boolean;
   readonly checked?: boolean;
+  readonly balloon?: string;
   /** A one-character key equivalent (Osmium menu keys are one character). */
   readonly key?: string;
 }
@@ -136,7 +146,18 @@ const modal: Readable<boolean> = readable(false, (set) => {
 });
 
 export const commandContext: Readable<CommandContext> = derived(
-  [scanStore, scanProgress, ui, hostModel, keyboardFocus, modal, wakingIp, textSelection],
+  [
+    scanStore,
+    scanProgress,
+    ui,
+    hostModel,
+    keyboardFocus,
+    modal,
+    wakingIp,
+    textSelection,
+    lookUpMakersOnline,
+    checkUpdatesAutomatically
+  ],
   ([$store, $progress, $ui, $model, $focus, $modal, $wakingIp, $textSelected]) => ({
     store: $store,
     progress: $progress,
@@ -210,6 +231,13 @@ function describeIgnoringModal(ref: CommandRef, ctx: CommandContext, place: Comm
       return { title: 'About Lantenna…', enabled: true };
     case 'app.checkUpdates':
       return { title: 'Check for Updates…', enabled: true };
+    case 'app.checkUpdatesAutomatically':
+      return {
+        title: 'Check for Updates Automatically',
+        enabled: true,
+        checked: get(checkUpdatesAutomatically),
+        balloon: CHECK_UPDATES_AUTOMATICALLY_BALLOON
+      };
     case 'app.quit':
       return { title: 'Quit', enabled: true, key: 'Q' };
     case 'file.close':
@@ -268,6 +296,13 @@ function describeIgnoringModal(ref: CommandRef, ctx: CommandContext, place: Comm
       if (title === null) return dimmed(ref.arg ?? '', { checked: false });
       return { title, enabled: !store.scanning, checked: store.scanApproach === ref.arg };
     }
+    case 'scan.lookUpMakers':
+      return {
+        title: 'Look Up Makers Online',
+        enabled: true,
+        checked: get(lookUpMakersOnline),
+        balloon: LOOK_UP_MAKERS_BALLOON
+      };
 
     case 'host.open':
       return { title: 'Open', enabled: row?.primaryTarget != null, key: 'O' };
@@ -354,6 +389,9 @@ export function run(ref: CommandRef): void {
     case 'app.checkUpdates':
       void checkForUpdatesNow();
       return;
+    case 'app.checkUpdatesAutomatically':
+      setCheckUpdatesAutomatically(!get(checkUpdatesAutomatically));
+      return;
     case 'app.quit':
     case 'file.close':
       closeWindow();
@@ -404,6 +442,9 @@ export function run(ref: CommandRef): void {
       return;
     case 'scan.depth':
       scanStore.setScanApproach(ref.arg as ScanApproach);
+      return;
+    case 'scan.lookUpMakers':
+      setLookUpMakersOnline(!get(lookUpMakersOnline));
       return;
 
     case 'host.open':
@@ -652,6 +693,8 @@ function scanMenu(ctx: CommandContext): MenuSpec {
       cmd('scan.toggle'),
       SEP,
       ...(interfaces.length > 0 ? [...interfaces, SEP] : []),
+      cmd('scan.lookUpMakers'),
+      SEP,
       ...DEPTHS.map(([depth]) => cmd('scan.depth', depth))
     ]
   };
@@ -716,6 +759,7 @@ const MAC_APP_MENU: MenuSpec = {
     cmd('app.about'),
     SEP,
     cmd('app.checkUpdates'),
+    cmd('app.checkUpdatesAutomatically'),
     SEP,
     predefined('services'),
     SEP,
@@ -731,7 +775,12 @@ const LINUX_APP_MENU: MenuSpec = {
   id: 'app',
   title: 'Lantenna',
   icon: ANTENNA,
-  entries: [cmd('app.about'), SEP, cmd('app.checkUpdates')]
+  entries: [
+    cmd('app.about'),
+    SEP,
+    cmd('app.checkUpdates'),
+    cmd('app.checkUpdatesAutomatically')
+  ]
 };
 
 const MAC_FILE_MENU: MenuSpec = { id: 'file', title: 'File', entries: [cmd('file.close')] };

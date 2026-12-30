@@ -30,6 +30,25 @@ page, file server, remote login or screen sharing.
 - View > as Icons shows the hosts as icons; View > Hide Host Information
   gives the list the whole window.
 
+## What leaves your computer
+
+Two actions can contact the internet. Both are on by default and can be
+switched off in the menus.
+
+- **Scan > Look Up Makers Online**: when a device's maker is not already in
+  the built-in list or a cached answer, sends the first three octets (the
+  first half) of its hardware address to maclookup.app. Randomised (private)
+  addresses are never sent. If the `FINGERBANK_API_KEY` environment variable
+  is set, the full hardware address and the device's hostname (when known)
+  are also sent to Fingerbank; without that key Fingerbank is never
+  contacted. Switching the item off stops all such requests after normal and
+  deep scans; built-in and cached makers still show.
+- **Check for Updates Automatically** (beside Check for Updates… in the
+  Lantenna menu): asks github.com's release API at most once a day at
+  start-up for the latest release, sending Lantenna's version in the
+  User-Agent and your IP address as any web request does. Switching it off
+  stops the start-up check; Check for Updates… still checks on demand.
+
 ## Platform support
 
 The release workflow builds Lantenna for:

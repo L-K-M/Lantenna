@@ -117,6 +117,8 @@ group('describe', () => {
     expect(menuBarSpec(reading)[3]!.entries).toEqual([
       { id: 'scan.toggle' },
       'separator',
+      { id: 'scan.lookUpMakers' },
+      'separator',
       { id: 'scan.depth', arg: 'fast' },
       { id: 'scan.depth', arg: 'balanced' },
       { id: 'scan.depth', arg: 'thorough' }
@@ -312,7 +314,7 @@ group('menu specs', () => {
       ['help', 'Help', null]
     ]);
     expect(Object.fromEntries(menus.map((m) => [m.title, dump(m.entries, ctx)]))).toEqual({
-      Lantenna: ['About Lantenna…', '-', 'Check for Updates…'],
+      Lantenna: ['About Lantenna…', '-', 'Check for Updates…', 'Check for Updates Automatically ✓'],
       File: ['Close Window ⌘W', '-', 'Quit ⌘Q'],
       Edit: [
         '[Undo] ⌘Z',
@@ -335,6 +337,8 @@ group('menu specs', () => {
         '-',
         'en0 (192.168.1.0/24) ✓',
         'en7 (10.0.0.0/16)',
+        '-',
+        'Look Up Makers Online ✓',
         '-',
         'Fast',
         'Balanced ✓',
@@ -392,6 +396,7 @@ group('menu specs', () => {
       'About Lantenna…',
       '-',
       'Check for Updates…',
+      'Check for Updates Automatically ✓',
       '-',
       '<services>',
       '-',

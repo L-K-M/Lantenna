@@ -1007,7 +1007,19 @@ async fn snapshot_pending_vendors(
         .collect()
 }
 
+/// Keeps the two-argument signature for callers outside the app (the
+/// scanner test program); the app passes the user's choice through
+/// `enrich_hosts_with_cache_options`.
+#[allow(dead_code)]
 pub async fn enrich_hosts_with_cache(hosts: Vec<Host>, storage: Arc<Storage>) -> Vec<Host> {
+    enrich_hosts_with_cache_options(hosts, storage, true).await
+}
+
+pub async fn enrich_hosts_with_cache_options(
+    hosts: Vec<Host>,
+    storage: Arc<Storage>,
+    online_lookups: bool,
+) -> Vec<Host> {
     let arp_table = Arc::new(read_arp_table().await);
     let mdns_services_by_host = Arc::new(sweep_mdns_services().await);
     let pending_vendor_cache: SharedVendorCache = Arc::new(Mutex::new(HashMap::new()));
@@ -1028,8 +1040,16 @@ pub async fn enrich_hosts_with_cache(hosts: Vec<Host>, storage: Arc<Storage>) ->
                 .and_then(|ip| mdns_services_by_host.get(&ip))
                 .map(|services| services.as_slice())
                 .unwrap_or_default();
-            let (fingerprint, fingerbank_result) =
-                build_fingerprint(&host, mac, mdns_services, &storage, pending_vendor_cache).await;
+            let (fingerprint, fingerbank_result) = build_fingerprint(
+                &host,
+                mac,
+                mdns_services,
+                &storage,
+                pending_vendor_cache,
+                online_lookups,
+                http_client(),
+            )
+            .await;
             host.fingerprint = Some(fingerprint);
             (index, host, fingerbank_result)
         }
@@ -1063,7 +1083,16 @@ pub async fn enrich_hosts_with_cache(hosts: Vec<Host>, storage: Arc<Storage>) ->
     enriched_hosts
 }
 
-pub async fn enrich_host_with_cache(mut host: Host, storage: Arc<Storage>) -> Host {
+#[allow(dead_code)]
+pub async fn enrich_host_with_cache(host: Host, storage: Arc<Storage>) -> Host {
+    enrich_host_with_cache_options(host, storage, true).await
+}
+
+pub async fn enrich_host_with_cache_options(
+    mut host: Host,
+    storage: Arc<Storage>,
+    online_lookups: bool,
+) -> Host {
     let arp_table = read_arp_table().await;
     let mac = arp_table.get(&host.ip).cloned();
     let mdns_services_by_host = sweep_mdns_services().await;
@@ -1080,6 +1109,8 @@ pub async fn enrich_host_with_cache(mut host: Host, storage: Arc<Storage>) -> Ho
         mdns_services,
         &storage,
         pending_vendor_cache.clone(),
+        online_lookups,
+        http_client(),
     )
     .await;
     host.fingerprint = Some(fingerprint);
@@ -1109,6 +1140,8 @@ async fn build_fingerprint(
     mdns_services: &[DiscoveredService],
     storage: &Arc<Storage>,
     pending_vendor_cache: SharedVendorCache,
+    online_lookups: bool,
+    http: &reqwest::Client,
 ) -> (DeviceFingerprint, Option<(String, FingerbankResult)>) {
     let mut sources = Vec::new();
     let mut notes = Vec::new();
@@ -1156,9 +1189,9 @@ async fn build_fingerprint(
         }
     }
 
-    if vendor.is_none() && !private_mac {
+    if online_lookups && vendor.is_none() && !private_mac {
         if let Some(ref oui_value) = oui {
-            if let Some(lookup_vendor) = lookup_vendor_via_maclookup(oui_value).await {
+            if let Some(lookup_vendor) = lookup_vendor_via_maclookup(oui_value, http).await {
                 let mut cache = pending_vendor_cache.lock().await;
                 cache.insert(oui_value.clone(), lookup_vendor.clone());
                 vendor = Some(lookup_vendor);
@@ -1191,18 +1224,21 @@ async fn build_fingerprint(
 
         let fingerbank = match cached {
             Some(result) => Some(result),
-            None => match lookup_fingerbank(mac, host.name.as_deref()).await {
-                FingerbankLookup::Found(result) => {
-                    fingerbank_to_cache = Some((mac.to_string(), result.clone()));
-                    Some(result)
+            None if online_lookups => {
+                match lookup_fingerbank(mac, host.name.as_deref(), http).await {
+                    FingerbankLookup::Found(result) => {
+                        fingerbank_to_cache = Some((mac.to_string(), result.clone()));
+                        Some(result)
+                    }
+                    FingerbankLookup::NoMatch => {
+                        let no_match = FingerbankResult::no_match(Utc::now().to_rfc3339());
+                        fingerbank_to_cache = Some((mac.to_string(), no_match));
+                        None
+                    }
+                    FingerbankLookup::Unavailable => None,
                 }
-                FingerbankLookup::NoMatch => {
-                    let no_match = FingerbankResult::no_match(Utc::now().to_rfc3339());
-                    fingerbank_to_cache = Some((mac.to_string(), no_match));
-                    None
-                }
-                FingerbankLookup::Unavailable => None,
-            },
+            }
+            None => None,
         }
         .filter(|result| !result.is_no_match());
 
@@ -1609,12 +1645,14 @@ fn local_oui_vendor(mac: &str) -> Option<String> {
     ])
 }
 
+const HTTP_USER_AGENT: &str = concat!(env!("CARGO_PKG_NAME"), "/", env!("CARGO_PKG_VERSION"));
+
 fn http_client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
         reqwest::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(2))
-            .user_agent("lantenna/0.1")
+            .user_agent(HTTP_USER_AGENT)
             .build()
             .expect("failed to build HTTP client")
     })
@@ -1628,8 +1666,8 @@ fn maclookup_url(oui: &str) -> String {
     format!("https://api.maclookup.app/v2/macs/{}", oui)
 }
 
-async fn lookup_vendor_via_maclookup(oui: &str) -> Option<String> {
-    let response = http_client()
+async fn lookup_vendor_via_maclookup(oui: &str, http: &reqwest::Client) -> Option<String> {
+    let response = http
         .get(maclookup_url(oui))
         .timeout(std::time::Duration::from_secs(2))
         .send()
@@ -1670,16 +1708,22 @@ enum FingerbankLookup {
     Unavailable,
 }
 
-async fn lookup_fingerbank_with_params(params: FingerbankQueryParams<'_>) -> FingerbankLookup {
-    lookup_fingerbank_response(params)
+async fn lookup_fingerbank_with_params(
+    params: FingerbankQueryParams<'_>,
+    http: &reqwest::Client,
+) -> FingerbankLookup {
+    lookup_fingerbank_response(params, http)
         .await
         .unwrap_or(FingerbankLookup::Unavailable)
 }
 
-async fn lookup_fingerbank_response(params: FingerbankQueryParams<'_>) -> Option<FingerbankLookup> {
+async fn lookup_fingerbank_response(
+    params: FingerbankQueryParams<'_>,
+    http: &reqwest::Client,
+) -> Option<FingerbankLookup> {
     let api_key = std::env::var("FINGERBANK_API_KEY").ok()?;
 
-    let mut request = http_client()
+    let mut request = http
         .get("https://api.fingerbank.org/api/v2/combinations/interrogate")
         .query(&[("key", api_key.as_str()), ("mac", params.mac)]);
 
@@ -1767,15 +1811,22 @@ async fn lookup_fingerbank_response(params: FingerbankQueryParams<'_>) -> Option
     }))
 }
 
-async fn lookup_fingerbank(mac: &str, hostname: Option<&str>) -> FingerbankLookup {
-    lookup_fingerbank_with_params(FingerbankQueryParams {
-        mac,
-        hostname,
-        dhcp_fingerprint: None,
-        dhcp_vendor: None,
-        user_agents: None,
-        fqdn: None,
-    })
+async fn lookup_fingerbank(
+    mac: &str,
+    hostname: Option<&str>,
+    http: &reqwest::Client,
+) -> FingerbankLookup {
+    lookup_fingerbank_with_params(
+        FingerbankQueryParams {
+            mac,
+            hostname,
+            dhcp_fingerprint: None,
+            dhcp_vendor: None,
+            user_agents: None,
+            fqdn: None,
+        },
+        http,
+    )
     .await
 }
 
@@ -2897,6 +2948,71 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn disabled_online_lookups_never_call_the_http_client() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind loopback listener");
+        let addr = listener.local_addr().expect("local addr");
+        let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = accepted.clone();
+        let server = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                counter.fetch_add(1, Ordering::SeqCst);
+                drop(stream);
+            }
+        });
+
+        let client = reqwest::Client::builder()
+            .proxy(reqwest::Proxy::all(format!("http://{addr}")).expect("proxy"))
+            .timeout(Duration::from_millis(300))
+            .build()
+            .expect("test client");
+        let storage = Arc::new(Storage::in_memory());
+        let sample = host("192.168.1.31", Some("printer"), &[80]);
+        let pending = Arc::new(Mutex::new(HashMap::new()));
+
+        let (fingerprint, _) = build_fingerprint(
+            &sample,
+            Some("4C:12:34:56:78:9A".to_string()),
+            &[],
+            &storage,
+            pending,
+            false,
+            &client,
+        )
+        .await;
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(
+            accepted.load(Ordering::SeqCst),
+            0,
+            "no request leaves when online lookups are off"
+        );
+        assert!(fingerprint.mac_address.is_some());
+
+        // Built-in vendors still appear without any request.
+        let pending = Arc::new(Mutex::new(HashMap::new()));
+        let (apple, _) = build_fingerprint(
+            &sample,
+            Some("A4:83:E7:10:20:30".to_string()),
+            &[],
+            &storage,
+            pending,
+            false,
+            &client,
+        )
+        .await;
+        assert!(apple.vendor.is_some() || apple.manufacturer.is_some());
+        assert_eq!(accepted.load(Ordering::SeqCst), 0);
+
+        // The same client records a call when a lookup is made, so the zero
+        // above is a real absence of requests.
+        let _ = lookup_vendor_via_maclookup("4C:12:34", &client).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(accepted.load(Ordering::SeqCst) >= 1);
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn probe_reads_ssh_banner_on_the_probe_connection() {
         let (port, accepted) = loopback_server(|mut stream| async move {
             let _ = stream
@@ -3256,6 +3372,15 @@ mod tests {
         assert!(is_locally_administered_mac("02:42:ac:11:00:02"));
         assert!(!is_locally_administered_mac("A4:83:E7:10:20:30"));
         assert!(!is_locally_administered_mac("not-a-mac"));
+    }
+
+    #[test]
+    fn online_requests_use_the_app_name_and_version() {
+        assert_eq!(
+            HTTP_USER_AGENT,
+            format!("{}/{}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"))
+        );
+        assert!(!HTTP_USER_AGENT.contains("/0.1"));
     }
 
     #[test]

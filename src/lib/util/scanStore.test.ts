@@ -318,3 +318,48 @@ it('saves its state under the unchanged keys and formats', async () => {
   expect(localStorage.getItem('lantenna.selectedInterface')).toBeNull();
   scanStore.destroy();
 });
+
+it('passes the online maker lookup choice to scans and deep scans', async () => {
+  const scanned: Host = { ...host('192.168.1.31'), open_ports: [] };
+  answers = {
+    get_network_interfaces: [EN0],
+    get_scan_results: null,
+    start_scan: null,
+    scan_host_ports: scanned
+  };
+  const { scanStore } = await freshStore();
+  const privacy = await import('./privacySettings');
+  await scanStore.init();
+
+  await scanStore.startScan();
+  expect(native.invoke).toHaveBeenCalledWith('start_scan', {
+    options: expect.objectContaining({ online_lookups: true })
+  });
+  emit('scan-complete', result());
+
+  privacy.setLookUpMakersOnline(false);
+  await scanStore.startScan();
+  const startCalls = native.invoke.mock.calls.filter(([command]) => command === 'start_scan');
+  expect(startCalls.at(-1)?.[1]).toEqual({
+    options: expect.objectContaining({ online_lookups: false })
+  });
+  emit('scan-complete', result());
+
+  await scanStore.refreshHostPorts('192.168.1.31');
+  const deepCalls = native.invoke.mock.calls.filter(([command]) => command === 'scan_host_ports');
+  expect(deepCalls.at(-1)?.[1]).toEqual({
+    ip: '192.168.1.31',
+    profile: 'deep',
+    onlineLookups: false
+  });
+
+  privacy.setLookUpMakersOnline(true);
+  await scanStore.refreshHostPorts('192.168.1.31');
+  const nextDeep = native.invoke.mock.calls.filter(([command]) => command === 'scan_host_ports');
+  expect(nextDeep.at(-1)?.[1]).toEqual({
+    ip: '192.168.1.31',
+    profile: 'deep',
+    onlineLookups: true
+  });
+  scanStore.destroy();
+});

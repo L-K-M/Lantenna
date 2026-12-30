@@ -1,6 +1,14 @@
 import { expect, it } from 'vitest';
 import { COLUMN_IDS } from './columns';
-import { columnBalloon, openBalloon, scanBalloon, showHiddenBalloon, wakeBalloon } from './balloonTexts';
+import {
+  CHECK_UPDATES_AUTOMATICALLY_BALLOON,
+  LOOK_UP_MAKERS_BALLOON,
+  columnBalloon,
+  openBalloon,
+  scanBalloon,
+  showHiddenBalloon,
+  wakeBalloon
+} from './balloonTexts';
 import { cmdName } from './platform';
 
 it('adds the dimmed note only for its own reason', () => {
@@ -21,4 +29,12 @@ it('describes every column header', () => {
   for (const id of COLUMN_IDS) expect(columnBalloon(id)).toMatch(/ column\n\nClick here to /);
   expect(columnBalloon('ip')).toContain('sort the list by IP address.');
   expect(columnBalloon('favorite')).toMatch(/^Favorites column/);
+});
+
+it('says what the privacy check items send and to whom', () => {
+  expect(LOOK_UP_MAKERS_BALLOON).toContain('sends the first half of each hardware address to maclookup.app');
+  expect(LOOK_UP_MAKERS_BALLOON).toContain('Randomised (private) addresses are never sent');
+  expect(LOOK_UP_MAKERS_BALLOON).toContain('Fingerbank');
+  expect(CHECK_UPDATES_AUTOMATICALLY_BALLOON).toContain('asks github.com once a day');
+  expect(CHECK_UPDATES_AUTOMATICALLY_BALLOON).toContain('no request');
 });
