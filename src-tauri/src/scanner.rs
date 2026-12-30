@@ -2200,6 +2200,22 @@ async fn lookup_fingerbank(mac: &str, hostname: Option<&str>) -> FingerbankLooku
     .await
 }
 
+/// A Fast scan asks for these 29 ports; a host with this many of them open
+/// accepts nearly everything and its port signatures are not evidence.
+const EVERY_PORT_TRAP_MIN_FAST_PORTS: usize = 26;
+
+/// True when the host accepted almost every port a Fast scan asks for. A real
+/// home server can have many services (SMB, Plex, database, MQTT, streams,
+/// metrics) but not most of this fixed set.
+fn accepts_almost_every_port(ports: &HashSet<u16>) -> bool {
+    let open_fast_ports = SIGNATURE_PORTS
+        .iter()
+        .chain(QUICK_EXTRA_PORTS.iter())
+        .filter(|port| ports.contains(port))
+        .count();
+    open_fast_ports >= EVERY_PORT_TRAP_MIN_FAST_PORTS
+}
+
 fn infer_device_profile(
     host: &Host,
     vendor_hint: Option<&str>,
@@ -2226,14 +2242,47 @@ fn infer_device_profile(
     let vendor_hints = normalize_hint_text(vendor_hint.unwrap_or_default());
     let manufacturer_hints = normalize_hint_text(manufacturer_hint.unwrap_or_default());
     let hint_text = format!("{} {} {}", host_hints, vendor_hints, manufacturer_hints);
+    let banner_hints = host
+        .open_ports
+        .iter()
+        .filter_map(|port| port.banner.as_deref())
+        .take(8)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let banner_hints = normalize_hint_text(&banner_hints);
+    let banner_has = |needle: &str| banner_hints.contains(needle);
 
     let contains_hint = |needles: &[&str]| contains_any_hint(&hint_text, needles);
     // Name hints with no port evidence behind them must match whole words:
     // "pineapple" is not Apple, and "ipadmin" is not an iPad.
     let contains_word_hint = |needles: &[&str]| contains_any_word_hint(&hint_text, needles);
 
-    let has = |port: u16| ports.contains(&port);
-    let has_any = |group: &[u16]| group.iter().any(|port| ports.contains(port));
+    let ignore_ports = accepts_almost_every_port(&ports);
+    if ignore_ports {
+        notes
+            .push("answers on almost every probed port; port-based signatures ignored".to_string());
+    }
+    let has = |port: u16| !ignore_ports && ports.contains(&port);
+    let has_any = |group: &[u16]| !ignore_ports && group.iter().any(|port| ports.contains(port));
+    let port_5000_is_airplay = has(5000)
+        && (has(7000)
+            || host.open_ports.iter().any(|port| {
+                port.port == 5000
+                    && port
+                        .banner
+                        .as_deref()
+                        .is_some_and(|banner| banner.to_ascii_lowercase().contains("airtunes"))
+            }));
+    let has_nas_management = has(5001) || (has(5000) && !port_5000_is_airplay);
+    let apple_hint = contains_word_hint(&[
+        "apple",
+        "macbook",
+        "macbookpro",
+        "macbookair",
+        "imac",
+        "mac mini",
+        "mac studio",
+    ]);
 
     if has_any(&[9100, 515, 631])
         || contains_hint(&[
@@ -2252,25 +2301,17 @@ fn infer_device_profile(
         notes.push("printer signature detected (IPP/LPD/JetDirect)".to_string());
     }
 
-    if has_any(&[37777, 37778])
-        || contains_hint(&[
-            "dahua",
-            "amcrest",
-            "hikvision",
-            "qsee",
-            "surveillance",
-            "nvr",
-            "dvr",
-        ])
-    {
+    if has_any(&[37777, 37778]) || contains_word_hint(&["dvr", "nvr", "surveillance"]) {
         set_if_none(&mut inferred_type, "Camera/NVR");
-        set_if_none(&mut inferred_model, "Dahua/Amcrest-style DVR/NVR");
+        if has_any(&[37777, 37778]) || contains_word_hint(&["dahua", "amcrest"]) {
+            set_if_none(&mut inferred_model, "Dahua/Amcrest-style DVR/NVR");
+        }
         confidence_boost = confidence_boost.saturating_add(24);
-        notes.push("DVR/NVR signature detected (ports 37777/37778)".to_string());
+        notes.push("DVR/NVR signature detected (ports 37777/37778 or name)".to_string());
     }
 
     if has_any(&[554, 8554])
-        || contains_hint(&[
+        || contains_word_hint(&[
             "camera",
             "ipcam",
             "onvif",
@@ -2283,7 +2324,17 @@ fn infer_device_profile(
     {
         set_if_none(&mut inferred_type, "Camera");
         confidence_boost = confidence_boost.saturating_add(16);
-        notes.push("RTSP/ONVIF profile suggests camera device".to_string());
+        if has_any(&[554, 8554]) {
+            notes.push("RTSP/ONVIF port suggests camera device".to_string());
+        } else {
+            notes.push("camera name or vendor hint detected".to_string());
+        }
+    }
+
+    if has(623) || contains_word_hint(&["kvm", "pikvm", "ipkvm", "ipmi", "idrac", "ilo", "bmc"]) {
+        set_if_none(&mut inferred_type, "KVM device");
+        confidence_boost = confidence_boost.saturating_add(18);
+        notes.push("KVM/IPMI port or name hint detected".to_string());
     }
 
     if has_any(&[8291, 8728, 8729]) || contains_hint(&["mikrotik", "routeros", "winbox"]) {
@@ -2300,6 +2351,12 @@ fn infer_device_profile(
         notes.push("Plex signature detected (port 32400)".to_string());
     }
 
+    if has(8009) || (has(8008) && contains_word_hint(&["google", "chromecast", "cast"])) {
+        set_if_none(&mut inferred_type, "Media device");
+        confidence_boost = confidence_boost.saturating_add(16);
+        notes.push("Google Cast port detected (8008/8009)".to_string());
+    }
+
     if has(62078) || contains_word_hint(&["iphone", "ipad", "apple watch"]) {
         set_if_none(&mut inferred_type, "Mobile device");
         set_if_none(&mut inferred_os, "Apple iOS/iPadOS family");
@@ -2308,8 +2365,15 @@ fn infer_device_profile(
         notes.push("Apple mobile sync port (62078) or device name detected".to_string());
     }
 
-    if (has_any(&[5000, 5001]) && contains_hint(&["synology", "diskstation", "dsm", "nas"]))
-        || (has_any(&[5000, 5001]) && has_any(&[445, 139]))
+    if has(5000) && has(7000) && apple_hint && !has_any(&[22, 445, 548, 5900]) {
+        set_if_none(&mut inferred_type, "Media device");
+        set_if_none(&mut inferred_model, "Apple TV");
+        confidence_boost = confidence_boost.saturating_add(16);
+        notes.push("AirPlay receiver ports (5000/7000) suggest an Apple TV".to_string());
+    }
+
+    if (has_nas_management && contains_hint(&["synology", "diskstation", "dsm", "nas"]))
+        || (has_nas_management && has_any(&[445, 139]))
     {
         set_if_none(&mut inferred_type, "NAS/Storage");
         if contains_hint(&["synology", "diskstation", "dsm"]) {
@@ -2411,11 +2475,25 @@ fn infer_device_profile(
         notes.push("SSH-first profile suggests Linux/Unix".to_string());
     }
 
-    if has_any(&[1883, 8883]) || contains_hint(&["esphome", "tasmota", "shelly", "zigbee", "zwave"])
+    if has_any(&[1883, 8883, 6053])
+        || banner_has("esphome")
+        || banner_has("tasmota")
+        || banner_has("shelly")
+        || contains_word_hint(&[
+            "esphome",
+            "tasmota",
+            "shelly",
+            "zigbee",
+            "zwave",
+            "plug",
+            "sensor",
+            "thermostat",
+            "bulb",
+        ])
     {
         set_if_none(&mut inferred_type, "IoT device");
         confidence_boost = confidence_boost.saturating_add(12);
-        notes.push("IoT/messaging profile detected (MQTT or IoT naming)".to_string());
+        notes.push("IoT/messaging profile detected (MQTT, ESPHome or IoT naming)".to_string());
     }
 
     (
@@ -3973,6 +4051,137 @@ mod tests {
         assert_eq!(os_guess.as_deref(), Some("Apple iOS/iPadOS family"));
         assert_eq!(model_guess.as_deref(), Some("Apple mobile device"));
         assert!(boost >= 20);
+    }
+
+    #[test]
+    fn a_host_that_answers_on_every_port_gets_no_port_based_kind() {
+        let trap_ports = ports_for_profile(&PortProfile::Quick);
+        let trap = host("10.77.0.24", None, &trap_ports);
+
+        let (device_type, os_guess, model_guess, notes, boost) =
+            infer_device_profile(&trap, None, None);
+
+        assert_eq!(device_type, None);
+        assert_eq!(os_guess, None);
+        assert_eq!(model_guess, None);
+        assert_eq!(boost, 0);
+        assert!(
+            notes
+                .iter()
+                .any(|note| note.contains("almost every probed port")),
+            "expected the ignored-port note: {:?}",
+            notes
+        );
+        assert!(!notes.iter().any(|note| note.contains("printer")));
+    }
+
+    #[test]
+    fn a_busy_server_with_several_services_is_not_a_ports_trap() {
+        let server = host(
+            "10.0.0.26",
+            Some("home-server"),
+            &[139, 445, 1883, 3306, 5000, 6379, 8554, 9100, 32400],
+        );
+        let ports = server
+            .open_ports
+            .iter()
+            .map(|port| port.port)
+            .collect::<HashSet<u16>>();
+
+        assert!(!accepts_almost_every_port(&ports));
+        let (device_type, _, _, notes, _) =
+            infer_device_profile(&server, Some("Synology Incorporated"), None);
+        assert!(device_type.is_some());
+        assert!(!notes
+            .iter()
+            .any(|note| note.contains("almost every probed port")));
+
+        let quick = ports_for_profile(&PortProfile::Quick);
+        assert_eq!(quick.len(), 29);
+        let twenty_six = quick[..26].iter().copied().collect::<HashSet<u16>>();
+        assert!(accepts_almost_every_port(&twenty_six));
+        let twenty_five = quick[..25].iter().copied().collect::<HashSet<u16>>();
+        assert!(!accepts_almost_every_port(&twenty_five));
+    }
+
+    #[test]
+    fn apple_airplay_receiver_is_a_media_device_unless_it_is_a_computer() {
+        let tv = host("10.77.0.19", None, &[5000, 7000]);
+        let (tv_type, _, tv_model, _, _) = infer_device_profile(&tv, Some("Apple, Inc."), None);
+        assert_eq!(tv_type.as_deref(), Some("Media device"));
+        assert_eq!(tv_model.as_deref(), Some("Apple TV"));
+
+        for extra in [22u16, 445, 548, 5900] {
+            let mac = host("10.77.0.12", Some("Studio Mac"), &[5000, 7000, extra]);
+            let (mac_type, _, _, _, _) = infer_device_profile(&mac, Some("Apple, Inc."), None);
+            assert_eq!(mac_type.as_deref(), Some("Apple device"), "extra {extra}");
+        }
+    }
+
+    #[test]
+    fn airtunes_banner_and_synology_5000_are_told_apart() {
+        let mut airtunes = host("10.77.0.12", Some("Studio Mac"), &[445, 5000]);
+        if let Some(port) = airtunes
+            .open_ports
+            .iter_mut()
+            .find(|port| port.port == 5000)
+        {
+            port.banner = Some("AirTunes/770.8.1".to_string());
+        }
+        let (airtunes_type, _, _, _, _) =
+            infer_device_profile(&airtunes, Some("Apple, Inc."), None);
+        assert_eq!(airtunes_type.as_deref(), Some("Apple device"));
+
+        let nas = host("10.77.0.10", Some("Cellar NAS"), &[445, 5000, 5001]);
+        let (nas_type, _, nas_model, _, _) =
+            infer_device_profile(&nas, Some("Synology Incorporated"), None);
+        assert_eq!(nas_type.as_deref(), Some("NAS/Storage"));
+        assert_eq!(nas_model.as_deref(), Some("Synology NAS (DSM)"));
+    }
+
+    #[test]
+    fn hikvision_camera_is_a_camera_not_a_dahua_recorder() {
+        let camera = host("10.0.0.17", Some("IP Camera"), &[80, 554, 8000]);
+
+        let (device_type, _, model_guess, _, _) =
+            infer_device_profile(&camera, Some("Hangzhou Hikvision Digital Technology"), None);
+
+        assert_eq!(device_type.as_deref(), Some("Camera"));
+        assert_eq!(model_guess, None);
+    }
+
+    #[test]
+    fn dahua_recorder_keeps_its_recorder_model() {
+        let recorder = host("10.0.0.70", Some("garage-nvr"), &[80, 554, 37777, 37778]);
+
+        let (device_type, _, model_guess, _, _) =
+            infer_device_profile(&recorder, Some("Zhejiang Dahua Technology"), None);
+
+        assert_eq!(device_type.as_deref(), Some("Camera/NVR"));
+        assert_eq!(model_guess.as_deref(), Some("Dahua/Amcrest-style DVR/NVR"));
+    }
+
+    #[test]
+    fn kvm_name_is_a_kvm_and_screen_sharing_is_not() {
+        let pikvm = host("10.0.0.28", Some("pikvm"), &[22, 80, 443, 5900]);
+        let (kvm_type, _, _, _, _) = infer_device_profile(&pikvm, Some("Raspberry Pi"), None);
+        assert_eq!(kvm_type.as_deref(), Some("KVM device"));
+
+        let mac = host("10.0.0.12", Some("Studio Mac"), &[22, 445, 5900]);
+        let (mac_type, _, _, _, _) = infer_device_profile(&mac, Some("Apple, Inc."), None);
+        assert_eq!(mac_type.as_deref(), Some("Apple device"));
+    }
+
+    #[test]
+    fn cast_port_and_esphome_banner_supply_kinds() {
+        let cast = host("10.0.0.18", None, &[8008, 8009, 8443]);
+        let (cast_type, _, _, _, _) = infer_device_profile(&cast, Some("Google, Inc."), None);
+        assert_eq!(cast_type.as_deref(), Some("Media device"));
+
+        let mut plug = host("10.0.0.22", Some("Hall Plug"), &[80]);
+        plug.open_ports[0].banner = Some("ESPHome".to_string());
+        let (plug_type, _, _, _, _) = infer_device_profile(&plug, Some("Espressif Inc."), None);
+        assert_eq!(plug_type.as_deref(), Some("IoT device"));
     }
 
     #[test]
