@@ -164,17 +164,23 @@
   .lan-confidence {
     display: flex;
     align-items: flex-start;
+    width: 100%;
     white-space: nowrap;
   }
 
-  /* The 14px bar on the 17px row, level with the text's box. */
+  /* The 14px bar on the 17px row, level with the text's box. It takes
+     what is left beside the percent, up to 100px, so it narrows with a
+     narrow inspector without pushing the percent out. */
   .lan-meter {
-    flex: none;
-    width: 100px;
+    flex: 1 1 100px;
+    min-width: 36px;
+    max-width: 100px;
+    width: auto;
     margin-top: 2px;
   }
 
   .lan-percent {
+    flex: none;
     margin-left: 6px;
   }
 
