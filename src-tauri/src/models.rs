@@ -24,6 +24,10 @@ pub struct PortInfo {
 pub struct Host {
     pub ip: String,
     pub name: Option<String>,
+    /// Which source supplied `name`: "mdns", "upnp", "netbios",
+    /// "http-title" or "reverse-dns". Missing in data from older versions.
+    #[serde(default)]
+    pub name_source: Option<String>,
     pub reachable: bool,
     pub open_ports: Vec<PortInfo>,
     pub last_seen: String,

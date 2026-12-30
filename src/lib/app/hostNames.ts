@@ -31,3 +31,31 @@ export function iconName(host: Host, customName: string | null): string {
 export function knownName(host: Host, customName: string | null): string | null {
   return customName || host.name || null;
 }
+
+/** A short label for a detected name's source in the General tab. */
+export function nameSourceLabel(source: string | null | undefined): string | null {
+  switch (source) {
+    case 'mdns':
+      return 'mDNS';
+    case 'upnp':
+      return 'UPnP';
+    case 'netbios':
+      return 'NetBIOS';
+    case 'http-title':
+      return 'web page title';
+    case 'reverse-dns':
+      return 'reverse DNS';
+    case 'tls-certificate':
+      return 'certificate';
+    default:
+      return null;
+  }
+}
+
+/** General's Name Source value: the readable source, "None" without a
+ * name, or "Unknown" for a name saved before sources were recorded. */
+export function detectedNameSource(host: Host): string {
+  const label = nameSourceLabel(host.name_source);
+  if (label) return label;
+  return host.name ? 'Unknown' : 'None';
+}
