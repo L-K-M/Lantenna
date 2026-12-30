@@ -453,15 +453,60 @@ function createScanStore() {
   });
 
   let listenersAttached = false;
+  let attaching: Promise<void> | null = null;
+  let sessionGeneration = 0;
   const unlisteners: UnlistenFn[] = [];
 
-  async function attachListeners() {
+  async function attachListeners(): Promise<void> {
     if (listenersAttached) {
       return;
     }
+    if (attaching) {
+      return attaching;
+    }
 
-    unlisteners.push(
-      await listen<Host>('host-found', (event) => {
+    const generation = sessionGeneration;
+    const task = attachForGeneration(generation);
+    attaching = task;
+    try {
+      await task;
+    } finally {
+      if (attaching === task) {
+        attaching = null;
+      }
+    }
+  }
+
+  async function attachForGeneration(generation: number): Promise<void> {
+    const registered: UnlistenFn[] = [];
+
+    /** Takes back only the listeners this attempt still owns. */
+    function cleanupRegistered(): void {
+      while (registered.length > 0) {
+        const unlisten = registered.pop()!;
+        const index = unlisteners.indexOf(unlisten);
+        if (index >= 0) {
+          unlisteners.splice(index, 1);
+          unlisten();
+        }
+      }
+    }
+
+    /** Registers one listener unless destroy() ran while we awaited it. */
+    async function register<T>(event: string, handler: (event: { payload: T }) => void): Promise<boolean> {
+      const unlisten = await listen<T>(event, handler);
+      if (generation !== sessionGeneration) {
+        unlisten();
+        return false;
+      }
+      unlisteners.push(unlisten);
+      registered.push(unlisten);
+      return true;
+    }
+
+    try {
+    if (
+      !(await register<Host>('host-found', (event) => {
         update((state) => {
           rememberFavoriteHost(event.payload, state.favoriteIps);
           const staleFavoriteIps = state.staleFavoriteIps.filter((ip) => ip !== event.payload.ip);
@@ -491,11 +536,14 @@ function createScanStore() {
             newHostIps
           };
         });
-      })
-    );
+      }))
+    ) {
+      cleanupRegistered();
+      return;
+    }
 
-    unlisteners.push(
-      await listen<ScanProgress>('scan-progress', (event) => {
+    if (
+      !(await register<ScanProgress>('scan-progress', (event) => {
         scanProgress.update((value) => ({ ...value, progress: event.payload }));
 
         // Only scan-complete and scan-error end a scan: the backend keeps
@@ -503,17 +551,23 @@ function createScanStore() {
         if (event.payload.running && !currentState.scanning) {
           update((state) => ({ ...state, scanning: true }));
         }
-      })
-    );
+      }))
+    ) {
+      cleanupRegistered();
+      return;
+    }
 
-    unlisteners.push(
-      await listen<ScanProgress>('host-scan-progress', (event) => {
+    if (
+      !(await register<ScanProgress>('host-scan-progress', (event) => {
         scanProgress.update((value) => ({ ...value, hostScanProgress: event.payload }));
-      })
-    );
+      }))
+    ) {
+      cleanupRegistered();
+      return;
+    }
 
-    unlisteners.push(
-      await listen<ScanResult>('scan-complete', (event) => {
+    if (
+      !(await register<ScanResult>('scan-complete', (event) => {
         const completedTarget = scanTargetKey(event.payload.options.interface_name, event.payload.options.subnet);
         const wasCancelled = event.payload.cancelled;
 
@@ -571,11 +625,14 @@ function createScanStore() {
           hostCount: event.payload.hosts.length,
           cancelled: wasCancelled
         });
-      })
-    );
+      }))
+    ) {
+      cleanupRegistered();
+      return;
+    }
 
-    unlisteners.push(
-      await listen<ScanErrorPayload>('scan-error', (event) => {
+    if (
+      !(await register<ScanErrorPayload>('scan-error', (event) => {
         activeComparisonEnabled = false;
         activeBaselineIps = new Set();
         update((state) => ({
@@ -591,15 +648,26 @@ function createScanStore() {
           progress: value.progress ? { ...value.progress, running: false, current_ip: null } : null
         }));
         scanEvents.emit({ type: 'scan-error', message: event.payload.message });
-      })
-    );
+      }))
+    ) {
+      cleanupRegistered();
+      return;
+    }
 
-    listenersAttached = true;
+    if (generation === sessionGeneration) {
+      listenersAttached = true;
+    }
+    } catch (error) {
+      cleanupRegistered();
+      listenersAttached = false;
+      throw error;
+    }
   }
 
   return {
     subscribe,
     init: async () => {
+      const generation = sessionGeneration;
       update((state) => ({ ...state, loading: true, error: null }));
 
       try {
@@ -609,6 +677,10 @@ function createScanStore() {
           TauriService.getNetworkInterfaces(),
           TauriService.getScanResults()
         ]);
+
+        if (generation !== sessionGeneration) {
+          return;
+        }
 
         latestScanTarget = previous ? scanTargetKey(previous.options.interface_name, previous.options.subnet) : null;
         latestScanHostIps = previous ? uniqueSortedIps(previous.hosts.map((host) => host.ip)) : [];
@@ -640,12 +712,17 @@ function createScanStore() {
           };
         });
       } catch (error) {
+        if (generation !== sessionGeneration) {
+          return;
+        }
         const message = errorMessage(error, 'Failed to initialize scanner');
         update((state) => ({ ...state, loading: false, error: message }));
         scanEvents.emit({ type: 'init-failed', message });
       }
     },
     destroy: () => {
+      sessionGeneration += 1;
+      attaching = null;
       while (unlisteners.length > 0) {
         const unlisten = unlisteners.pop();
         if (unlisten) {
