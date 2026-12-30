@@ -174,6 +174,14 @@ function sanitizeFingerprint(value: unknown): DeviceFingerprint | null {
   };
 }
 
+/** How a stored host was found; left out when it is not one of the known ways. */
+function sanitizeEvidence(value: unknown): Pick<Host, 'discovered_via'> {
+  if (!isRecord(value)) return {};
+  const { method, port } = value;
+  if (method !== 'tcp' && method !== 'arp' && method !== 'ping') return {};
+  return { discovered_via: typeof port === 'number' ? { method, port } : { method } };
+}
+
 /** A stored Host snapshot, or null when it is not safe to treat as a Host. */
 export function sanitizeHostSnapshot(value: unknown, fallbackIp = ''): Host | null {
   if (!isRecord(value)) return null;
@@ -204,7 +212,8 @@ export function sanitizeHostSnapshot(value: unknown, fallbackIp = ''): Host | nu
     reachable: value.reachable,
     open_ports: ports,
     last_seen: value.last_seen,
-    fingerprint: fingerprints
+    fingerprint: fingerprints,
+    ...sanitizeEvidence(value.discovered_via)
   };
 }
 

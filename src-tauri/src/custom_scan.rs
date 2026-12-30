@@ -592,6 +592,7 @@ mod tests {
             open_ports: Vec::new(),
             last_seen: String::new(),
             fingerprint: None,
+            discovered_via: None,
         }
     }
 

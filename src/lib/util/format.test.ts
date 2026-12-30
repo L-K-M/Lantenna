@@ -2,6 +2,7 @@
 // helpers; the long-date option is checked against en-US and de-CH.
 import { expect, it } from 'vitest';
 import {
+  reachableText,
   formatClock,
   formatCount,
   formatLongDate,
@@ -85,5 +86,31 @@ it('keeps the full date in another year even when omitting the current year', ()
   );
   expect(formatLongDate(iso, { omitCurrentYear: true, now: new Date(2026, 0, 1), locale: 'en-US' })).toBe(
     'Dec 30, 9:37 AM'
+  );
+});
+
+it('words reachability and its evidence without overstating it', () => {
+  const openPort = (port: number) => ({ port, state: 'open' as const, service: null, banner: null });
+  const base = { reachable: true, open_ports: [] };
+
+  expect(reachableText({ ...base, open_ports: [openPort(443)], discovered_via: { method: 'tcp', port: 443 } }, false)).toBe(
+    'Yes (answered on port 443)'
+  );
+  expect(reachableText({ ...base, open_ports: [openPort(62078)], discovered_via: { method: 'tcp', port: 22 } }, false)).toBe(
+    'Yes (answered on port 62078)'
+  );
+  expect(reachableText({ ...base, open_ports: [openPort(62078), openPort(80)], discovered_via: { method: 'arp' } }, false)).toBe(
+    'Yes (answered on port 80)'
+  );
+  expect(reachableText({ ...base, discovered_via: { method: 'tcp', port: 21 } }, false)).toBe(
+    'Yes (answered, but no port is open)'
+  );
+  expect(reachableText({ ...base, discovered_via: { method: 'tcp' } }, false)).toBe('Yes (answered, but no port is open)');
+  expect(reachableText({ ...base, discovered_via: { method: 'ping' } }, false)).toBe('Yes (answered a ping)');
+  expect(reachableText({ ...base, discovered_via: { method: 'arp' } }, false)).toBe('Yes (no port answered, ARP only)');
+  expect(reachableText({ ...base, open_ports: [openPort(80)] }, false)).toBe('Yes');
+  expect(reachableText({ ...base, reachable: false, discovered_via: { method: 'arp' } }, false)).toBe('No');
+  expect(reachableText({ ...base, reachable: false, discovered_via: { method: 'arp' } }, true)).toBe(
+    'No (not found in the last scan)'
   );
 });

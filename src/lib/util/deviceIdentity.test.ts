@@ -92,6 +92,9 @@ describe('stored snapshots', () => {
     expect(sanitized?.fingerprint?.sources).toEqual([]);
 
     expect(sanitizeHostSnapshot('a string', '192.168.1.31')).toBeNull();
+    const seen = { method: 'tcp', port: 443 } as const;
+    expect(sanitizeHostSnapshot({ ...valid, discovered_via: seen }, '192.168.1.31')).toEqual({ ...valid, discovered_via: seen });
+    expect(sanitizeHostSnapshot({ ...valid, discovered_via: { method: 'guess' } }, '192.168.1.31')).toEqual(valid);
     expect(sanitizeHostSnapshot({ ...valid, reachable: 'yes' }, '192.168.1.31')).toBeNull();
   });
 });

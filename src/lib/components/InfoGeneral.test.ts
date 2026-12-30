@@ -116,6 +116,18 @@ describe('values', () => {
     expect(value('Reachable')).toBe('No (not found in the last scan)');
   });
 
+  it('says why the host is listed in the Reachable row', async () => {
+    const tcp = host({ discovered_via: { method: 'tcp', port: 443 } });
+    const { rerender } = render(InfoGeneral, { props: { row: hostRow(tcp) } });
+    expect(value('Reachable')).toBe('Yes (answered on port 80)');
+
+    await rerender({ row: hostRow(host({ open_ports: [], discovered_via: { method: 'arp' } })) });
+    expect(value('Reachable')).toBe('Yes (no port answered, ARP only)');
+
+    await rerender({ row: hostRow(host({ open_ports: [], discovered_via: { method: 'ping' } })) });
+    expect(value('Reachable')).toBe('Yes (answered a ping)');
+  });
+
   it('lists the services worth a look, and nothing for a quiet host', () => {
     const { unmount } = render(InfoGeneral, { props: { row: hostRow(host()) } });
     expect(screen.queryByText(/Worth a look/)).toBeNull();

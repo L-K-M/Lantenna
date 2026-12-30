@@ -1,8 +1,8 @@
 use crate::announce;
 use crate::custom_scan;
 use crate::models::{
-    DeviceFingerprint, DiscoveryMode, FingerbankResult, Host, NetworkInterface, PortInfo,
-    PortProfile, ScanOptions, ScanPhase, ScanProgress, ScanResult,
+    DeviceFingerprint, DiscoveryEvidence, DiscoveryMethod, DiscoveryMode, FingerbankResult, Host,
+    NetworkInterface, PortInfo, PortProfile, ScanOptions, ScanPhase, ScanProgress, ScanResult,
 };
 use crate::storage::Storage;
 use anyhow::{Context, Result};
@@ -323,7 +323,7 @@ fn build_scan_targets(
 
 enum PortProbeOutcome {
     Open(PortInfo),
-    Reachable,
+    Reachable(u16),
 }
 
 fn is_reachable_error(error: &std::io::Error) -> bool {
@@ -678,8 +678,16 @@ where
                 .collect::<HashMap<Ipv4Addr, Option<Duration>>>();
             let found_ips = batch_found
                 .into_iter()
-                .map(|(ip, _)| ip)
-                .collect::<Vec<Ipv4Addr>>();
+                .map(|(ip, _)| {
+                    let replied = answered.contains_key(&ip);
+                    let method = if replied {
+                        DiscoveryMethod::Ping
+                    } else {
+                        DiscoveryMethod::Arp
+                    };
+                    (ip, method)
+                })
+                .collect::<Vec<(Ipv4Addr, DiscoveryMethod)>>();
             let mut batch_hosts = hosts_with_names(found_ips).await;
             batch_hosts.sort_by_key(|host| ipv4_to_u32(parse_ipv4_or_zero(&host.ip)));
             for host in batch_hosts {
@@ -733,7 +741,7 @@ where
                     return (ip, None);
                 }
 
-                let (open_ports, reachable, first_rtt) = scan_open_ports(
+                let (open_ports, answered_port, first_rtt) = scan_open_ports(
                     PortScanRequest {
                         ip,
                         ports: discovery_ports,
@@ -747,12 +755,16 @@ where
                     |_, _, _| {},
                 )
                 .await;
-                if !reachable {
+                let Some(port) = answered_port else {
                     return (ip, None);
-                }
+                };
 
                 let name = resolve_hostname_with_timeout(ip, HOSTNAME_LOOKUP_TIMEOUT).await;
-                (ip, Some((discovered_host(ip, name, open_ports), first_rtt)))
+                let evidence = DiscoveryEvidence::tcp(port);
+                (
+                    ip,
+                    Some((discovered_host(ip, name, open_ports, evidence), first_rtt)),
+                )
             }
         }))
         .buffer_unordered(discovery_concurrency);
@@ -804,6 +816,10 @@ where
             .partition(|ip| arp_ips.contains(ip));
         quiet_targets = still_quiet;
 
+        let seen_in_arp = seen_in_arp
+            .into_iter()
+            .map(|ip| (ip, DiscoveryMethod::Arp))
+            .collect();
         for host in hosts_with_names(seen_in_arp).await {
             on_host(host.clone());
             hosts.insert(ipv4_to_u32(parse_ipv4_or_zero(&host.ip)), host);
@@ -849,6 +865,10 @@ where
             .collect::<HashMap<Ipv4Addr, Option<Duration>>>();
         let mut reply_ips = rtt_by_ip.keys().copied().collect::<Vec<Ipv4Addr>>();
         reply_ips.sort_by_key(|ip| ipv4_to_u32(*ip));
+        let reply_ips = reply_ips
+            .into_iter()
+            .map(|ip| (ip, DiscoveryMethod::Ping))
+            .collect();
         for host in hosts_with_names(reply_ips).await {
             let ip = parse_ipv4_or_zero(&host.ip);
             if let Some(Some(rtt)) = rtt_by_ip.get(&ip) {
@@ -901,10 +921,10 @@ where
             let connection_semaphore = connection_semaphore.clone();
             async move {
                 if cancel_flag.load(Ordering::Relaxed) {
-                    return (ip, Vec::new(), false);
+                    return (ip, Vec::new(), None);
                 }
 
-                let (open_ports, reachable, _) = scan_open_ports(
+                let (open_ports, answered_port, _) = scan_open_ports(
                     PortScanRequest {
                         ip,
                         ports,
@@ -918,21 +938,33 @@ where
                     |_, _, _| {},
                 )
                 .await;
-                (ip, open_ports, reachable)
+                (ip, open_ports, answered_port)
             }
         }))
         .buffer_unordered(host_concurrency);
 
-        while let Some((ip, open_ports, reachable)) = probes.next().await {
+        while let Some((ip, open_ports, answered_port)) = probes.next().await {
             probed += 1;
-            if reachable {
+            if answered_port.is_some() {
                 unproven.remove(&ip);
             }
 
             if let Some(host) = hosts.get_mut(&ipv4_to_u32(ip)) {
-                if !open_ports.is_empty() {
+                let has_new_ports = !open_ports.is_empty();
+                if has_new_ports {
                     merge_open_ports(&mut host.open_ports, open_ports);
                     host.last_seen = Utc::now().to_rfc3339();
+                }
+                // A port that answers says more than a ping or the neighbour
+                // table, which found the host first.
+                let known_by_port = host
+                    .discovered_via
+                    .is_some_and(|evidence| evidence.method == DiscoveryMethod::Tcp);
+                let new_evidence = answered_port.filter(|_| !known_by_port);
+                if let Some(port) = new_evidence {
+                    host.discovered_via = Some(DiscoveryEvidence::tcp(port));
+                }
+                if has_new_ports || new_evidence.is_some() {
                     on_host(host.clone());
                 }
             }
@@ -1308,10 +1340,15 @@ fn merge_open_ports(existing: &mut Vec<PortInfo>, found: Vec<PortInfo>) {
 
 /// Builds hosts for addresses that never answered TCP but showed up in ARP or
 /// replied to ping, resolving their names concurrently.
-async fn hosts_with_names(ips: Vec<Ipv4Addr>) -> Vec<Host> {
-    stream::iter(ips.into_iter().map(|ip| async move {
+async fn hosts_with_names(found: Vec<(Ipv4Addr, DiscoveryMethod)>) -> Vec<Host> {
+    stream::iter(found.into_iter().map(|(ip, method)| async move {
         let name = resolve_hostname_with_timeout(ip, HOSTNAME_LOOKUP_TIMEOUT).await;
-        discovered_host(ip, name, Vec::new())
+        discovered_host(
+            ip,
+            name,
+            Vec::new(),
+            DiscoveryEvidence { method, port: None },
+        )
     }))
     .buffer_unordered(HOSTNAME_LOOKUP_CONCURRENCY)
     .collect()
@@ -1343,7 +1380,7 @@ where
     )));
     let (cancel, _cancel_watcher) = cancel::watch(cancel_flag.clone());
 
-    let (open_ports, reachable, _) = scan_open_ports(
+    let (open_ports, answered_port, _) = scan_open_ports(
         PortScanRequest {
             ip: parsed_ip,
             ports,
@@ -1370,14 +1407,20 @@ where
         name,
         name_source,
         dns_name,
-        reachable,
+        reachable: answered_port.is_some(),
         open_ports,
         last_seen: Utc::now().to_rfc3339(),
         fingerprint: None,
+        discovered_via: answered_port.map(DiscoveryEvidence::tcp),
     })
 }
 
-fn discovered_host(ip: Ipv4Addr, name: Option<String>, open_ports: Vec<PortInfo>) -> Host {
+fn discovered_host(
+    ip: Ipv4Addr,
+    name: Option<String>,
+    open_ports: Vec<PortInfo>,
+    evidence: DiscoveryEvidence,
+) -> Host {
     let name_source = name.as_ref().map(|_| "reverse-dns".to_string());
     let dns_name = name.clone();
     Host {
@@ -1389,6 +1432,7 @@ fn discovered_host(ip: Ipv4Addr, name: Option<String>, open_ports: Vec<PortInfo>
         open_ports,
         last_seen: Utc::now().to_rfc3339(),
         fingerprint: None,
+        discovered_via: Some(evidence),
     }
 }
 
@@ -1609,10 +1653,12 @@ struct PortScanRequest {
     cancel: cancel::Token,
 }
 
+/// Probes the ports of one host. Returns the open ones, the first port that
+/// answered at all (none: the host stayed silent) and the first round-trip time.
 async fn scan_open_ports<F>(
     request: PortScanRequest,
     mut on_progress: F,
-) -> (Vec<PortInfo>, bool, Option<Duration>)
+) -> (Vec<PortInfo>, Option<u16>, Option<Duration>)
 where
     F: FnMut(usize, usize, usize),
 {
@@ -1630,7 +1676,7 @@ where
     let adaptive = Arc::new(AdaptiveTimeout::new(timeout_duration, initial_rtt));
     let total_ports = ports.len();
     let mut open_ports = Vec::new();
-    let mut reachable = false;
+    let mut answered_port = None;
     let mut scanned_ports = 0usize;
     let mut found_open_ports = 0usize;
     let mut first_rtt = initial_rtt;
@@ -1639,7 +1685,7 @@ where
 
     let record = |result: ProbeResult,
                   open_ports: &mut Vec<PortInfo>,
-                  reachable: &mut bool,
+                  answered_port: &mut Option<u16>,
                   scanned_ports: &mut usize,
                   found_open_ports: &mut usize,
                   first_rtt: &mut Option<Duration>| {
@@ -1652,12 +1698,12 @@ where
         }
         match result.outcome {
             Some(PortProbeOutcome::Open(port)) => {
-                *reachable = true;
+                answered_port.get_or_insert(port.port);
                 open_ports.push(port);
                 *found_open_ports += 1;
             }
-            Some(PortProbeOutcome::Reachable) => {
-                *reachable = true;
+            Some(PortProbeOutcome::Reachable(port)) => {
+                answered_port.get_or_insert(port);
             }
             None => {}
         }
@@ -1707,7 +1753,7 @@ where
                 record(
                     result,
                     &mut open_ports,
-                    &mut reachable,
+                    &mut answered_port,
                     &mut scanned_ports,
                     &mut found_open_ports,
                     &mut first_rtt,
@@ -1752,7 +1798,7 @@ where
                 record(
                     result,
                     &mut open_ports,
-                    &mut reachable,
+                    &mut answered_port,
                     &mut scanned_ports,
                     &mut found_open_ports,
                     &mut first_rtt,
@@ -1763,7 +1809,7 @@ where
     }
 
     open_ports.sort_by_key(|item| item.port);
-    (open_ports, reachable, first_rtt)
+    (open_ports, answered_port, first_rtt)
 }
 
 async fn probe_port_timed(
@@ -1815,7 +1861,7 @@ async fn probe_port_timed(
             }
             Ok(Err(error)) if is_reachable_error(&error) => {
                 return ProbeResult {
-                    outcome: Some(PortProbeOutcome::Reachable),
+                    outcome: Some(PortProbeOutcome::Reachable(port)),
                     rtt: Some(connect_started.elapsed()),
                 };
             }
@@ -4301,6 +4347,7 @@ mod tests {
                 .collect(),
             last_seen: Utc::now().to_rfc3339(),
             fingerprint: None,
+            discovered_via: None,
         }
     }
 
@@ -5112,6 +5159,34 @@ not-an-ip        0x1         0x0         00:00:00:00:00:00     *        eth0
             elapsed < Duration::from_millis(500),
             "cancellation waited for the banner timeout: {elapsed:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn scan_open_ports_reports_the_tcp_port_that_answered() {
+        let (port, _) = loopback_server(|stream| async move {
+            drop(stream);
+        })
+        .await;
+        let (cancel, _cancel_watcher) = cancel::watch(Arc::new(AtomicBool::new(false)));
+
+        let (open_ports, answered_port, _) = scan_open_ports(
+            PortScanRequest {
+                ip: Ipv4Addr::LOCALHOST,
+                ports: Arc::new(vec![port]),
+                timeout_duration: Duration::from_millis(500),
+                initial_rtt: None,
+                calibrate: false,
+                port_concurrency: 1,
+                connection_semaphore: Arc::new(Semaphore::new(1)),
+                cancel,
+            },
+            |_, _, _| {},
+        )
+        .await;
+
+        assert_eq!(answered_port, Some(port));
+        assert_eq!(open_ports.len(), 1);
+        assert_eq!(open_ports[0].port, port);
     }
 
     #[test]

@@ -247,6 +247,23 @@ it('emits cancel-failed and keeps scanning when the stop is refused', async () =
   scanStore.destroy();
 });
 
+it('keeps scan discovery evidence when a deep scan brings none', async () => {
+  const listed: Host = { ...host('192.168.1.31'), discovered_via: { method: 'arp' } };
+  const refreshed: Host = { ...host('192.168.1.31'), reachable: false };
+  answers = {
+    get_network_interfaces: [EN0],
+    get_scan_results: result({ hosts: [listed] }),
+    scan_host_ports: refreshed
+  };
+  const { scanStore } = await freshStore();
+  await scanStore.init();
+
+  await scanStore.refreshHostPorts('192.168.1.31');
+
+  expect(get(scanStore).hosts.find((item) => item.ip === '192.168.1.31')?.discovered_via).toEqual({ method: 'arp' });
+  scanStore.destroy();
+});
+
 it('emits the deep scan’s outcome', async () => {
   const scanned: Host = { ...host('192.168.1.31'), open_ports: [{ port: 22, state: 'open', service: 'ssh', banner: null }] };
   answers = { get_network_interfaces: [EN0], get_scan_results: null, scan_host_ports: scanned };

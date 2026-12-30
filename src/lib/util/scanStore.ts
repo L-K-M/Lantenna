@@ -1211,7 +1211,11 @@ function createScanStore() {
           return;
         }
         update((state) => {
-          const presentHosts = upsertHost(presentHostsOf(state), host);
+          // A deep scan that receives no answer has no discovery evidence of
+          // its own; don't erase the evidence of the scan that listed the host.
+          const previousEvidence = state.hosts.find((item) => item.ip === host.ip)?.discovered_via;
+          const mergedHost = host.discovered_via ? host : { ...host, discovered_via: previousEvidence };
+          const presentHosts = upsertHost(presentHostsOf(state), mergedHost);
           return applyRecords(state, records, presentHosts, {}, false);
         });
         finishHostScan(host.open_ports.length);

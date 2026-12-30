@@ -380,6 +380,7 @@ fn prune_oui_vendor_misses(misses: &mut HashMap<String, String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::{DiscoveryEvidence, DiscoveryMethod};
 
     fn fingerbank_result_at(timestamp: DateTime<Utc>) -> FingerbankResult {
         FingerbankResult {
@@ -704,6 +705,7 @@ mod tests {
             open_ports: Vec::new(),
             last_seen: "2026-09-27T12:00:00Z".to_string(),
             fingerprint: None,
+            discovered_via: None,
         };
         let json = serde_json::to_string(&host).expect("serializes");
         let old: Version110Host =
@@ -714,6 +716,49 @@ mod tests {
         assert!(old.open_ports.is_empty());
         assert_eq!(old.last_seen, "2026-09-27T12:00:00Z");
         assert!(old.fingerprint.is_none());
+    }
+
+    #[test]
+    fn scan_files_written_before_discovery_evidence_still_load() {
+        let legacy = r#"{
+            "latest_scan": {
+                "started_at": "2026-09-27T13:40:00Z",
+                "completed_at": "2026-09-27T13:41:00Z",
+                "cancelled": false,
+                "hosts": [{
+                    "ip": "192.168.1.31",
+                    "name": "printer.local",
+                    "reachable": true,
+                    "open_ports": [],
+                    "last_seen": "2026-09-27T13:41:00Z",
+                    "fingerprint": null
+                }],
+                "options": {
+                    "interface_name": "en0",
+                    "subnet": "192.168.1.0/24",
+                    "port_profile": "standard",
+                    "discovery_mode": "hybrid",
+                    "timeout_ms": 280,
+                    "max_hosts": 254
+                }
+            },
+            "fingerbank_cache": {},
+            "oui_vendor_cache": {}
+        }"#;
+
+        let mut data: StoredData = serde_json::from_str(legacy).expect("1.1 scan file parses");
+        let host = &mut data.latest_scan.as_mut().expect("scan").hosts[0];
+        assert_eq!(host.discovered_via, None);
+
+        host.discovered_via = Some(DiscoveryEvidence {
+            method: DiscoveryMethod::Tcp,
+            port: Some(443),
+        });
+        let json = serde_json::to_value(&data).expect("scan serializes");
+        assert_eq!(
+            json["latest_scan"]["hosts"][0]["discovered_via"],
+            serde_json::json!({ "method": "tcp", "port": 443 })
+        );
     }
 
     #[test]

@@ -20,6 +20,32 @@ pub struct PortInfo {
     pub banner: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum DiscoveryMethod {
+    Tcp,
+    Arp,
+    Ping,
+}
+
+/// The evidence that put a host into the scan result. `port` is the TCP port
+/// that answered, open or closed, when the evidence is TCP.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DiscoveryEvidence {
+    pub method: DiscoveryMethod,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+}
+
+impl DiscoveryEvidence {
+    pub fn tcp(port: u16) -> Self {
+        Self {
+            method: DiscoveryMethod::Tcp,
+            port: Some(port),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Host {
     pub ip: String,
@@ -35,6 +61,10 @@ pub struct Host {
     pub open_ports: Vec<PortInfo>,
     pub last_seen: String,
     pub fingerprint: Option<DeviceFingerprint>,
+    /// Why the scan listed the host. Missing in files written before this
+    /// evidence was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discovered_via: Option<DiscoveryEvidence>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
