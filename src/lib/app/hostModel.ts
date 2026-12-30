@@ -26,6 +26,7 @@ import { EMPTY_VALUE, formatCount } from '#lib/util/format.ts';
 import { getHostIcon } from '#lib/util/hostIcons.ts';
 import { hostKindLabel, hostVendorFullLabel, hostVendorLabel } from '#lib/util/hostLabels.ts';
 import { hostMatchesQuery } from '#lib/util/hostSearch.ts';
+import { hostCautions, type HostCaution } from '#lib/util/hostSecurity.ts';
 import { getPortTarget, primaryPortTarget, type PortTarget } from '#lib/util/portTargets.ts';
 import { scanStore, type ScanStoreState } from '#lib/util/scanStore.ts';
 import { customNameFor, iconName, listName } from './hostNames';
@@ -83,6 +84,8 @@ export interface HostRow {
   /** Not yet confirmed by the running scan. */
   readonly pending: boolean;
   readonly isNew: boolean;
+  /** Services worth a look, in port order; empty when there are none. */
+  readonly cautions: readonly HostCaution[];
   /** Every port's target, in port order, one per URL. */
   readonly targets: readonly PortTarget[];
   /** What opening the host opens (HTTP, HTTPS, SMB, SSH, VNC first). */
@@ -212,6 +215,7 @@ function hostRow(host: Host, s: RowState): HostRow {
     stale: s.stale,
     pending: s.pending,
     isNew: s.isNew,
+    cautions: Object.freeze(hostCautions(host)),
     targets: Object.freeze(portTargets(host)),
     primaryTarget: primaryPortTarget(host)
   });

@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { formatLongDate } from '#lib/util/format.ts';
+import { makePorts } from '../../test/hosts';
 import { fingerprint, host, hostRow } from './hostRow.fixture';
 import InfoGeneral from './InfoGeneral.svelte';
 
@@ -88,6 +89,36 @@ describe('values', () => {
   it('says a stale favorite was not found in the last scan', () => {
     render(InfoGeneral, { props: { row: hostRow(host(), { stale: true, favorite: true }) } });
     expect(value('Reachable')).toBe('No (not found in the last scan)');
+  });
+
+  it('lists the services worth a look, and nothing for a quiet host', () => {
+    const { unmount } = render(InfoGeneral, { props: { row: hostRow(host()) } });
+    expect(screen.queryByText(/Worth a look/)).toBeNull();
+    unmount();
+
+    const telnet = host({ open_ports: makePorts([23, 'telnet'], [80, 'http']) });
+    render(InfoGeneral, { props: { row: hostRow(telnet) } });
+    expect(screen.getByText('Worth a look (1):')).toBeTruthy();
+    expect(screen.getByText('Telnet sends passwords in the clear.')).toBeTruthy();
+  });
+
+  it('counts all hints and keeps every one reachable when eight apply', () => {
+    const many = host({
+      open_ports: makePorts(
+        [21, 'ftp'],
+        [23, 'telnet'],
+        [2375, 'docker'],
+        [3389, 'rdp'],
+        [5900, 'vnc'],
+        [6379, 'redis'],
+        [9200, 'elasticsearch'],
+        [27017, 'mongodb']
+      )
+    });
+    const { container } = render(InfoGeneral, { props: { row: hostRow(many) } });
+    expect(screen.getByText('Worth a look (8):')).toBeTruthy();
+    expect(container.querySelectorAll('.lan-caution-line')).toHaveLength(8);
+    expect(container.querySelector('.lan-cautions-scroll')!.getAttribute('tabindex')).toBe('0');
   });
 });
 

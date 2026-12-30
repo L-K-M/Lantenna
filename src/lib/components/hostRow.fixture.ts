@@ -5,6 +5,7 @@ import type { HostRow } from '#lib/app/hostModel.ts';
 import { ipOrder } from '#lib/app/hostSort.ts';
 import type { DeviceFingerprint, Host } from '#lib/types.ts';
 import { getPortTarget, primaryPortTarget, type PortTarget } from '#lib/util/portTargets.ts';
+import { hostCautions } from '#lib/util/hostSecurity.ts';
 
 export function fingerprint(overrides: Partial<DeviceFingerprint> = {}): DeviceFingerprint {
   return {
@@ -65,6 +66,7 @@ export function hostRow(h: Host = host(), overrides: Partial<HostRow> = {}): Hos
     stale: false,
     pending: false,
     isNew: false,
+    cautions: hostCautions(h),
     targets,
     primaryTarget: primaryPortTarget(h),
     ...overrides

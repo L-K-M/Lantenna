@@ -15,7 +15,8 @@ export const COLUMN_IDS = [
   'kind',
   'vendor',
   'ports',
-  'lastSeen'
+  'lastSeen',
+  'caution'
 ] as const;
 
 export type ColumnId = (typeof COLUMN_IDS)[number];

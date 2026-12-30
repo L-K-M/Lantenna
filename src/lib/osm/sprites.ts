@@ -379,6 +379,24 @@ const STAR_BADGE = [
   '.00...00.'
 ];
 
+// ---- caution mark (11 x 11) -------------------------------------------
+/** A small yellow warning triangle for a row whose open services are
+ * worth a look: Mac OS 8's alert caution icon, reduced to 11 px for the
+ * list. `z` is Mac OS 8's caution yellow, `0` the outline. */
+const CAUTION_SPRITE = [
+  '.....0.....',
+  '....0z0....',
+  '....0z0....',
+  '...0zzz0...',
+  '...0z0z0...',
+  '..0zz0zz0..',
+  '..0zz0zz0..',
+  '.0zzz0zzz0.',
+  '.0zzzzzzz0.',
+  '0zzzz0zzzz0',
+  '00000000000'
+];
+
 // ---- antenna (16 x 16) --------------------------------------------------
 /** Lantenna's ant (media-sources/antenna-icon.png) for the Linux menu
  * bar's first title, drawn the way Mac OS 8 draws the Apple menu's
@@ -412,6 +430,7 @@ export function registerAppSprites(): void {
   const fixed: Record<string, readonly string[]> = {
     'lan-star-off': STAR_OFF,
     'lan-star-header': STAR_HEADER,
+    'lan-caution': CAUTION_SPRITE,
     'lan-antenna': ANTENNA_ICON
   };
   for (const [kind, rows] of Object.entries(HOST_ICONS)) fixed[`lan-${kind}`] = rows;
@@ -447,6 +466,10 @@ export const STAR: { off: string; on: string; header: string; badge: string } = 
   header: 'var(--osm-sprite-lan-star-header)',
   badge: 'var(--osm-sprite-lan-star-badge)'
 };
+
+/** CSS image of the 11 x 11 caution triangle for the list's Caution
+ * column. */
+export const CAUTION: string = 'var(--osm-sprite-lan-caution)';
 
 /** Sprite name (not a CSS value) of the 16 x 16 antenna that stands in
  * for the Apple menu, for Osmium's Menu.icon. */
