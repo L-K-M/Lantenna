@@ -29,6 +29,12 @@ describe('notes text', () => {
     expect(notesText(fingerprint({ sources: [], notes: [] }))).toBe('Not identified yet.');
   });
 
+  it('appends host history after the fingerprint notes', () => {
+    expect(notesText(fingerprint({ notes: [] }), 'First seen Sep 27, 2026, 3:00 PM; seen once.')).toBe(
+      'Sources: arp-table, mdns\n\nFirst seen Sep 27, 2026, 3:00 PM; seen once.'
+    );
+  });
+
   it('rounds and bounds the confidence', () => {
     expect(confidencePercent(fingerprint({ confidence: 86.6 }))).toBe(87);
     expect(confidencePercent(fingerprint({ confidence: 140 }))).toBe(100);

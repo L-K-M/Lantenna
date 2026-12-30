@@ -38,6 +38,7 @@
   import { scheduleUpdateCheck } from '#lib/app/updates.ts';
   import { hostedWindow } from '#lib/app/views.ts';
   import { registerAppSprites } from '#lib/osm/sprites.ts';
+  import { installHostHistory } from '#lib/util/hostHistory.ts';
   import { scanStore } from '#lib/util/scanStore.ts';
   import { windowManager } from '#lib/windowManager.ts';
 
@@ -93,8 +94,9 @@
       })
     );
 
-    // Feedback subscribes before init, so no store event is missed.
+    // Feedback and host history subscribe before init, so no store event is missed.
     disposers.push(installFeedback());
+    disposers.push(installHostHistory());
     void scanStore.init();
     void applySystemColors();
     if (isMac) disposers.push(installNativeMenu());

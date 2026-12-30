@@ -13,15 +13,16 @@
   import type { DeviceFingerprint } from '#lib/types.ts';
 
   /** The notes view's text: "Sources: a, b, c", a blank line, one note
-   * per line; "Not identified yet." without a fingerprint (or with
-   * nothing in it). */
-  export function notesText(fp: DeviceFingerprint | null): string {
+   * per line, then optional history notes; "Not identified yet." without
+   * a fingerprint or history. */
+  export function notesText(fp: DeviceFingerprint | null, history: string | null = null): string {
     const sources = fp?.sources ?? [];
     const notes = fp?.notes ?? [];
     const parts: string[] = [];
 
     if (sources.length > 0) parts.push(`Sources: ${sources.join(', ')}`);
     if (notes.length > 0) parts.push(notes.join('\n'));
+    if (history) parts.push(history);
 
     return parts.length > 0 ? parts.join('\n\n') : 'Not identified yet.';
   }
@@ -38,6 +39,7 @@
   import { NOTES_BALLOON } from '#lib/app/balloonTexts.ts';
   import type { HostRow } from '#lib/app/hostModel.ts';
   import { areaBalloon } from '#lib/osm/actions.ts';
+  import { historyNotesFor, hostHistory } from '#lib/util/hostHistory.ts';
 
   let { row }: { row: HostRow | null } = $props();
 
@@ -45,7 +47,8 @@
   let view: OsmiumTextView | null = null;
 
   const fp = $derived(row?.host.fingerprint ?? null);
-  const notes = $derived(notesText(fp));
+  const history = $derived(row ? historyNotesFor($hostHistory, row.host) : null);
+  const notes = $derived(notesText(fp, history));
   const percent = $derived(fp ? confidencePercent(fp) : null);
 
   onMount(() => {
