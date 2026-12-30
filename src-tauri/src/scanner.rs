@@ -23,7 +23,9 @@ use std::sync::{
 };
 use std::time::Instant;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpStream, UdpSocket};
+use tokio::net::TcpStream;
+#[cfg(target_os = "linux")]
+use tokio::net::UdpSocket;
 use tokio::process::Command as TokioCommand;
 use tokio::sync::{Mutex, Semaphore};
 use tokio::time::{sleep, timeout, Duration};
@@ -1015,6 +1017,48 @@ async fn snapshot_pending_vendors(
         .collect()
 }
 
+/// The local interface address whose subnet contains the scanned hosts. When
+/// networks overlap, the longest prefix wins. `None` for a routed network or
+/// only loopback hosts, so the announcement question uses the system default.
+fn select_announcement_address(
+    hosts: &[Host],
+    interfaces: &[NetworkInterface],
+) -> Option<Ipv4Addr> {
+    let host_ips = hosts
+        .iter()
+        .filter_map(|host| Ipv4Addr::from_str(&host.ip).ok())
+        .filter(|ip| !ip.is_loopback())
+        .collect::<Vec<_>>();
+    if host_ips.is_empty() {
+        return None;
+    }
+
+    let mut best: Option<(usize, u8, Ipv4Addr)> = None;
+    for interface in interfaces {
+        let Ok(local_ip) = Ipv4Addr::from_str(&interface.ip) else {
+            continue;
+        };
+        let Ok(network) = Ipv4Net::from_str(&interface.subnet) else {
+            continue;
+        };
+        let matched = host_ips.iter().filter(|ip| network.contains(*ip)).count();
+        if matched == 0 {
+            continue;
+        }
+        let prefix = network.prefix_len();
+        let replace = match best {
+            None => true,
+            Some((best_matched, best_prefix, _)) => {
+                matched > best_matched || (matched == best_matched && prefix > best_prefix)
+            }
+        };
+        if replace {
+            best = Some((matched, prefix, local_ip));
+        }
+    }
+    best.map(|(_, _, address)| address)
+}
+
 async fn apply_announcements(
     mut host: Host,
     mdns_services: &[DiscoveredService],
@@ -1084,8 +1128,18 @@ async fn apply_announcements(
 pub async fn enrich_hosts_with_cache(hosts: Vec<Host>, storage: Arc<Storage>) -> Vec<Host> {
     let arp_table = Arc::new(read_arp_table().await);
     let probe_announcements = hosts.iter().any(|host| !host.ip.starts_with("127."));
+    let announcement_address = if probe_announcements {
+        list_network_interfaces()
+            .ok()
+            .and_then(|interfaces| select_announcement_address(&hosts, &interfaces))
+    } else {
+        None
+    };
     let (mdns_services_by_host, ssdp_locations_by_host) = if probe_announcements {
-        let (mdns, ssdp) = tokio::join!(sweep_mdns_services(), announce::sweep_ssdp_locations());
+        let (mdns, ssdp) = tokio::join!(
+            sweep_mdns_services(announcement_address),
+            announce::sweep_ssdp_locations(announcement_address)
+        );
         (Arc::new(mdns), Arc::new(ssdp))
     } else {
         (Arc::new(HashMap::new()), Arc::new(HashMap::new()))
@@ -1158,8 +1212,18 @@ pub async fn enrich_host_with_cache(host: Host, storage: Arc<Storage>) -> Host {
     let mac = arp_table.get(&host.ip).cloned();
     let ip = Ipv4Addr::from_str(&host.ip).ok();
     let probe_announcements = ip.is_some_and(|ip| !ip.is_loopback());
+    let announcement_address = if probe_announcements {
+        list_network_interfaces().ok().and_then(|interfaces| {
+            select_announcement_address(std::slice::from_ref(&host), &interfaces)
+        })
+    } else {
+        None
+    };
     let (mdns_services_by_host, ssdp_locations_by_host) = if probe_announcements {
-        let (mdns, ssdp) = tokio::join!(sweep_mdns_services(), announce::sweep_ssdp_locations());
+        let (mdns, ssdp) = tokio::join!(
+            sweep_mdns_services(announcement_address),
+            announce::sweep_ssdp_locations(announcement_address)
+        );
         (mdns, ssdp)
     } else {
         (HashMap::new(), HashMap::new())
@@ -2652,11 +2716,12 @@ fn parse_http_server_banner(banner: &str) -> Option<(Option<String>, Option<Stri
 /// Sends a single multicast mDNS query and groups the responses by the address
 /// that sent them, so services are only ever attributed to the host that
 /// actually advertised them.
-async fn sweep_mdns_services() -> HashMap<Ipv4Addr, Vec<DiscoveredService>> {
+async fn sweep_mdns_services(
+    local_address: Option<Ipv4Addr>,
+) -> HashMap<Ipv4Addr, Vec<DiscoveredService>> {
     let mut services_by_host: HashMap<Ipv4Addr, Vec<DiscoveredService>> = HashMap::new();
-    let socket = match UdpSocket::bind("0.0.0.0:0").await {
-        Ok(s) => s,
-        Err(_) => return services_by_host,
+    let Some(socket) = announce::bind_announcement_socket(local_address) else {
+        return services_by_host;
     };
     let queries = [
         "_airplay._tcp.local",
@@ -3248,6 +3313,30 @@ mod tests {
             "notes should describe the current ports: {:?}",
             fingerprint.notes
         );
+    }
+
+    #[test]
+    fn announcement_interface_prefers_the_containing_longest_prefix() {
+        let interfaces = vec![
+            iface("eth0", "10.0.0.5", "10.0.0.0/8"),
+            iface("eth1", "10.1.0.1", "10.1.0.0/24"),
+            iface("wlan0", "192.168.1.2", "192.168.1.0/24"),
+        ];
+        let target = host("10.1.0.25", None, &[]);
+
+        assert_eq!(
+            select_announcement_address(std::slice::from_ref(&target), &interfaces),
+            Some(Ipv4Addr::new(10, 1, 0, 1))
+        );
+        let other = host("192.168.1.40", None, &[]);
+        assert_eq!(
+            select_announcement_address(&[other], &interfaces),
+            Some(Ipv4Addr::new(192, 168, 1, 2))
+        );
+        let routed = host("172.16.0.9", None, &[]);
+        assert_eq!(select_announcement_address(&[routed], &interfaces), None);
+        let loopback = host("127.0.0.1", None, &[]);
+        assert_eq!(select_announcement_address(&[loopback], &interfaces), None);
     }
 
     #[tokio::test]
