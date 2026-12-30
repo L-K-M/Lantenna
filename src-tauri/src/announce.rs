@@ -687,8 +687,9 @@ fn extract_tag_text(body: &str, tag: &str) -> Option<String> {
         let open_end = start + open_end_rel + 1;
         let close = format!("</{}>", tag.to_ascii_lowercase());
         let Some(close_rel) = lower[open_end..].find(&close) else {
-            search_from = open_end;
-            continue;
+            // No closing tag follows this opening tag, so none can follow a
+            // later one either; stop instead of rescanning the tail each time.
+            return None;
         };
         let raw = &body[open_end..open_end + close_rel];
         let decoded = decode_entities(raw);
@@ -1552,6 +1553,19 @@ mod tests {
         assert_eq!(
             parse_nbstat_response(&response).as_deref(),
             Some("DESK-7Q2")
+        );
+    }
+
+    #[test]
+    fn unclosed_upnp_tags_return_quickly() {
+        let body = "<friendlyName>".repeat(1_000_000 / "<friendlyName>".len());
+        let started = std::time::Instant::now();
+        let description = parse_upnp_description(&body);
+        assert!(description.friendly_name.is_none());
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "unclosed tags took {:?}",
+            started.elapsed()
         );
     }
 
