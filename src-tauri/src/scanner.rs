@@ -509,9 +509,9 @@ where
     let mut tcp_targets = if use_fast_on_link {
         routed
     } else {
+        // In the order of the list: the /24 around this computer comes first.
         let mut all = on_link.clone();
         all.extend(routed);
-        all.sort_by_key(|ip| ipv4_to_u32(*ip));
         all
     };
 
