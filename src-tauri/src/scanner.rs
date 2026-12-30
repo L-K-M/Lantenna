@@ -123,31 +123,20 @@ fn build_scan_targets_for(
     }
 
     let total_hosts = (last_host - first_host + 1) as usize;
-    let excluded_in_range = excluded
-        .iter()
-        .map(|ip| ipv4_to_u32(*ip))
-        .filter(|ip| *ip >= first_host && *ip <= last_host)
-        .count();
-    let available_hosts = total_hosts.saturating_sub(excluded_in_range);
+    let excluded_raw = sorted_excluded_in_range(first_host, last_host, excluded);
+    let available_hosts = total_hosts.saturating_sub(excluded_raw.len());
     let target_count = max_hosts.min(available_hosts);
 
     if target_count == 0 {
         return Vec::new();
     }
 
-    let is_usable = |raw_ip: u32| {
-        let ip = Ipv4Addr::from(raw_ip);
-        !excluded.contains(&ip)
-    };
-
     if target_count >= available_hosts {
         return (first_host..=last_host)
-            .filter(|raw_ip| is_usable(*raw_ip))
+            .filter(|raw_ip| !excluded_raw.binary_search(raw_ip).is_ok())
             .map(Ipv4Addr::from)
             .collect();
     }
-
-    let mut targets = Vec::with_capacity(target_count);
 
     let local_anchor =
         preferred_local_ip.filter(|anchor| network.prefix_len() < 24 && network.contains(anchor));
@@ -155,36 +144,105 @@ fn build_scan_targets_for(
     if let Some(anchor) = local_anchor {
         let local_24 = Ipv4Addr::from(ipv4_to_u32(anchor) & 0xFFFF_FF00);
         let block_start = ipv4_to_u32(local_24).max(first_host);
-        let block_end = ipv4_to_u32(local_24).saturating_add(254).min(last_host);
+        let block_end = ipv4_to_u32(local_24).saturating_add(255).min(last_host);
         let local_block = (block_start..=block_end)
-            .filter(|raw_ip| is_usable(*raw_ip))
+            .filter(|raw_ip| !excluded_raw.binary_search(raw_ip).is_ok())
             .map(Ipv4Addr::from)
             .collect::<Vec<Ipv4Addr>>();
 
         if local_block.len() >= target_count {
-            targets.extend(sample_evenly(&local_block, target_count));
+            let mut targets = sample_evenly(&local_block, target_count);
             targets.sort_by_key(|ip| ipv4_to_u32(*ip));
             return targets;
         }
 
-        targets.extend(local_block.iter().copied());
-        let rest = (first_host..=last_host)
-            .filter(|raw_ip| is_usable(*raw_ip) && (*raw_ip < block_start || *raw_ip > block_end))
-            .map(Ipv4Addr::from)
-            .collect::<Vec<Ipv4Addr>>();
+        let mut targets = local_block;
         let remaining = target_count - targets.len();
-        targets.extend(sample_evenly(&rest, remaining));
+        let rest_available = available_hosts - targets.len();
+
+        let before = (first_host, block_start.saturating_sub(1));
+        let after = (block_end.saturating_add(1), last_host);
+        let before_excluded = excluded_in_range(before.0, before.1, &excluded_raw);
+        let after_excluded = excluded_in_range(after.0, after.1, &excluded_raw);
+        let before_count = usable_count_in_range(before.0, before.1, &before_excluded);
+
+        for index in 0..remaining {
+            let rank = (index as u128 * rest_available as u128 / remaining as u128) as usize;
+            let raw = if rank < before_count {
+                nth_usable_in_range(before.0, before.1, &before_excluded, rank)
+            } else {
+                nth_usable_in_range(after.0, after.1, &after_excluded, rank - before_count)
+            };
+            if let Some(raw_ip) = raw {
+                targets.push(Ipv4Addr::from(raw_ip));
+            }
+        }
+
         targets.sort_by_key(|ip| ipv4_to_u32(*ip));
         return targets;
     }
 
-    let candidates = (first_host..=last_host)
-        .filter(|raw_ip| is_usable(*raw_ip))
-        .map(Ipv4Addr::from)
-        .collect::<Vec<Ipv4Addr>>();
-    targets.extend(sample_evenly(&candidates, target_count));
+    let mut targets = Vec::with_capacity(target_count);
+    for index in 0..target_count {
+        let rank = (index as u128 * available_hosts as u128 / target_count as u128) as usize;
+        if let Some(raw_ip) = nth_usable_in_range(first_host, last_host, &excluded_raw, rank) {
+            targets.push(Ipv4Addr::from(raw_ip));
+        }
+    }
     targets.sort_by_key(|ip| ipv4_to_u32(*ip));
     targets
+}
+
+fn sorted_excluded_in_range(first: u32, last: u32, excluded: &HashSet<Ipv4Addr>) -> Vec<u32> {
+    let mut raw = excluded
+        .iter()
+        .map(|ip| ipv4_to_u32(*ip))
+        .filter(|value| *value >= first && *value <= last)
+        .collect::<Vec<u32>>();
+    raw.sort_unstable();
+    raw
+}
+
+fn excluded_in_range(first: u32, last: u32, excluded: &[u32]) -> Vec<u32> {
+    if first > last {
+        return Vec::new();
+    }
+    excluded
+        .iter()
+        .copied()
+        .filter(|value| *value >= first && *value <= last)
+        .collect()
+}
+
+fn usable_count_in_range(first: u32, last: u32, excluded: &[u32]) -> usize {
+    if first > last {
+        return 0;
+    }
+    let total = (last - first + 1) as usize;
+    let count = excluded
+        .iter()
+        .filter(|value| **value >= first && **value <= last)
+        .count();
+    total.saturating_sub(count)
+}
+
+/// The `index`-th usable address in `first..=last`, skipping `excluded`.
+fn nth_usable_in_range(first: u32, last: u32, excluded: &[u32], index: usize) -> Option<u32> {
+    if first > last {
+        return None;
+    }
+    let mut raw = first.checked_add(u32::try_from(index).ok()?)?;
+    for skipped in excluded {
+        if *skipped < first || *skipped > last {
+            continue;
+        }
+        if *skipped <= raw {
+            raw = raw.checked_add(1)?;
+        } else {
+            break;
+        }
+    }
+    (raw <= last).then_some(raw)
 }
 
 /// Picks `count` entries spread evenly through `candidates` in order.
@@ -3174,6 +3232,33 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn build_scan_targets_does_not_materialize_a_slash_8() {
+        let network = Ipv4Net::from_str("10.0.0.0/8").expect("valid CIDR");
+        let local_ip = Ipv4Addr::new(10, 0, 0, 100);
+        let excluded = [local_ip].into_iter().collect::<HashSet<_>>();
+        let started = std::time::Instant::now();
+
+        let targets = build_scan_targets_for(network, &excluded, Some(local_ip), 4096);
+        let elapsed = started.elapsed();
+
+        assert_eq!(targets.len(), 4096);
+        assert!(targets.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(!targets.contains(&local_ip));
+        assert_eq!(
+            targets
+                .iter()
+                .filter(|ip| ip.octets()[1] == 0 && ip.octets()[2] == 0)
+                .count(),
+            254,
+            "the local /24 is included in full"
+        );
+        assert!(
+            elapsed < std::time::Duration::from_millis(500),
+            "sampling a /8 took {elapsed:?}"
+        );
     }
 
     #[test]
