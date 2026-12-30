@@ -70,7 +70,7 @@ impl Storage {
         })
     }
 
-    fn save(&self) -> Result<()> {
+    pub fn save(&self) -> Result<()> {
         let Some(file_path) = &self.file_path else {
             return Ok(());
         };
@@ -104,11 +104,10 @@ impl Storage {
         Ok(data.latest_scan.clone())
     }
 
-    pub fn save_scan_result(&self, result: ScanResult) -> Result<()> {
+    /// Stores a completed scan in memory without touching the disk.
+    pub fn store_scan_result(&self, result: ScanResult) {
         let mut data = self.lock_data();
         data.latest_scan = Some(result);
-        drop(data);
-        self.save()
     }
 
     /// Returns the cached Fingerbank answer for a MAC address, if any.
@@ -127,9 +126,7 @@ impl Storage {
             data.fingerbank_cache.insert(mac, result);
         }
         prune_fingerbank_cache(&mut data.fingerbank_cache);
-        drop(data);
-
-        self.save()
+        Ok(())
     }
 
     pub fn get_cached_vendor(&self, oui: &str) -> Result<Option<String>> {
@@ -159,8 +156,9 @@ impl Storage {
         Ok(fresh)
     }
 
-    /// Stores positive maclookup answers and definitive "not found" answers in
-    /// one save. A found vendor removes any remembered miss for that OUI.
+    /// Remembers positive maclookup answers and definitive "not found" answers
+    /// until the next save. A found vendor removes any remembered miss for that
+    /// OUI.
     pub fn record_vendor_lookups(
         &self,
         found: Vec<(String, String)>,
@@ -183,8 +181,7 @@ impl Storage {
             }
         }
         prune_stored_data(&mut data);
-        drop(data);
-        self.save()
+        Ok(())
     }
 }
 
@@ -403,6 +400,11 @@ mod tests {
         .expect("fixture scan result")
     }
 
+    fn save_scan(storage: &Storage, result: ScanResult) -> Result<()> {
+        storage.store_scan_result(result);
+        storage.save()
+    }
+
     fn temp_path(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!(
             "lantenna-test-{}-{}-{}.json",
@@ -420,9 +422,7 @@ mod tests {
             data: Mutex::new(StoredData::default()),
         };
 
-        storage
-            .save_scan_result(scan_result("en0"))
-            .expect("saves scan");
+        save_scan(&storage, scan_result("en0")).expect("saves scan");
 
         let text = fs::read_to_string(&path).expect("reads saved file");
         assert!(!text.contains('\n'), "saved data is compact JSON");
@@ -448,14 +448,12 @@ mod tests {
             file_path: Some(path.clone()),
             data: Mutex::new(StoredData::default()),
         };
-        storage
-            .save_scan_result(scan_result("en0"))
-            .expect("initial save");
+        save_scan(&storage, scan_result("en0")).expect("initial save");
 
         // A directory where the temp file belongs makes creating it fail.
         let temp = path.with_extension("json.tmp");
         fs::create_dir(&temp).expect("blocks the temp file");
-        let error = storage.save_scan_result(scan_result("eth0"));
+        let error = save_scan(&storage, scan_result("eth0"));
         assert!(error.is_err());
 
         let loaded = load_stored_data(&path);
@@ -469,6 +467,134 @@ mod tests {
         );
 
         let _ = fs::remove_dir(&temp);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn caching_entries_leaves_the_file_untouched_until_the_next_save() {
+        let path = temp_path("cache-memory");
+        let storage = Storage {
+            file_path: Some(path.clone()),
+            data: Mutex::new(StoredData::default()),
+        };
+        save_scan(&storage, scan_result("en0")).expect("initial save");
+        let before = fs::read_to_string(&path).expect("reads saved file");
+        let now = Utc::now();
+
+        storage
+            .record_vendor_lookups(
+                vec![("AA:BB:CC".to_string(), "Acme".to_string())],
+                Vec::new(),
+            )
+            .expect("caches vendors");
+        storage
+            .cache_fingerbank_results(vec![(
+                "AA:BB:CC:DD:EE:01".to_string(),
+                fingerbank_result_at(now),
+            )])
+            .expect("caches Fingerbank");
+        assert_eq!(fs::read_to_string(&path).expect("reads saved file"), before);
+        assert_eq!(
+            storage
+                .get_cached_vendor("AA:BB:CC")
+                .expect("reads vendor cache")
+                .as_deref(),
+            Some("Acme")
+        );
+        assert!(storage
+            .get_cached_fingerbank("AA:BB:CC:DD:EE:01")
+            .expect("reads Fingerbank cache")
+            .is_some());
+
+        storage.save().expect("writes the next snapshot");
+        let loaded = load_stored_data(&path);
+        assert_eq!(
+            loaded.oui_vendor_cache.get("AA:BB:CC").map(String::as_str),
+            Some("Acme")
+        );
+        assert!(loaded.fingerbank_cache.contains_key("AA:BB:CC:DD:EE:01"));
+
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn one_save_contains_scan_vendors_and_fingerbank_answers() {
+        let path = temp_path("batched");
+        let storage = Storage {
+            file_path: Some(path.clone()),
+            data: Mutex::new(StoredData::default()),
+        };
+        let now = Utc::now();
+
+        storage
+            .record_vendor_lookups(
+                vec![("AA:BB:CC".to_string(), "Acme".to_string())],
+                Vec::new(),
+            )
+            .expect("caches vendors");
+        storage
+            .cache_fingerbank_results(vec![(
+                "AA:BB:CC:DD:EE:02".to_string(),
+                fingerbank_result_at(now),
+            )])
+            .expect("caches Fingerbank");
+        assert!(!path.exists(), "cache updates do not create the file yet");
+        save_scan(&storage, scan_result("en0")).expect("saves scan");
+
+        let loaded = load_stored_data(&path);
+        assert_eq!(
+            loaded
+                .latest_scan
+                .expect("has latest scan")
+                .options
+                .interface_name,
+            "en0"
+        );
+        assert_eq!(
+            loaded.oui_vendor_cache.get("AA:BB:CC").map(String::as_str),
+            Some("Acme")
+        );
+        assert!(loaded.fingerbank_cache.contains_key("AA:BB:CC:DD:EE:02"));
+
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn storing_a_scan_is_visible_before_the_file_is_written() {
+        let path = temp_path("store-first");
+        let storage = Storage {
+            file_path: Some(path.clone()),
+            data: Mutex::new(StoredData::default()),
+        };
+        save_scan(&storage, scan_result("en0")).expect("initial save");
+
+        storage.store_scan_result(scan_result("eth0"));
+        let latest = storage
+            .get_latest_scan()
+            .expect("reads storage")
+            .expect("has scan");
+        assert_eq!(latest.options.interface_name, "eth0");
+        let on_disk = load_stored_data(&path);
+        assert_eq!(
+            on_disk
+                .latest_scan
+                .expect("previous scan still on disk")
+                .options
+                .interface_name,
+            "en0"
+        );
+
+        storage.save().expect("writes the stored scan");
+        let loaded = load_stored_data(&path);
+        assert_eq!(
+            loaded
+                .latest_scan
+                .expect("writes latest scan")
+                .options
+                .interface_name,
+            "eth0"
+        );
+
         let _ = fs::remove_file(path);
     }
 
