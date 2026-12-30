@@ -981,7 +981,9 @@ async fn probe_port(
 /// Reverse DNS uses blocking `getnameinfo` calls. A 250 ms timeout drops the
 /// async future, not the lookup, so bound how many blocking lookups can exist
 /// at once: a dead resolver would otherwise leave one thread per host behind.
-const MAX_CONCURRENT_HOSTNAME_LOOKUPS: usize = 4;
+/// Sixteen slots match the names resolved concurrently; a slow server
+/// (around 90 ms) still answers within the 250 ms wait.
+const MAX_CONCURRENT_HOSTNAME_LOOKUPS: usize = 16;
 
 fn hostname_lookup_semaphore() -> &'static Arc<Semaphore> {
     static SEMAPHORE: OnceLock<Arc<Semaphore>> = OnceLock::new();
