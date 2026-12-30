@@ -14,6 +14,8 @@ finish-args:
   - --device=dri
   # The scanner needs the computer's own network and its neighbour table.
   - --share=network
+  # File > Save Network Survey writes to the user's Downloads folder.
+  - --filesystem=xdg-download
 modules:
   - name: lantenna
     buildsystem: simple
