@@ -4,6 +4,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/svelte';
 import { tick } from 'svelte';
+import { NARROW_WINDOW_QUERY } from '#lib/app/layout.ts';
 import { formatLongDate } from '#lib/util/format.ts';
 import { fingerprint, host, hostRow } from './hostRow.fixture';
 import InfoGeneral from './InfoGeneral.svelte';
@@ -88,6 +89,53 @@ describe('values', () => {
   it('says a stale favorite was not found in the last scan', () => {
     render(InfoGeneral, { props: { row: hostRow(host(), { stale: true, favorite: true }) } });
     expect(value('Reachable')).toBe('No (not found in the last scan)');
+  });
+});
+
+describe('narrow inspector', () => {
+  it('drops the current year only at the shared breakpoint', async () => {
+    const listeners = new Set<(e: MediaQueryListEvent) => void>();
+    const mql = {
+      matches: false,
+      addEventListener: (_type: string, fn: (e: MediaQueryListEvent) => void) => listeners.add(fn),
+      removeEventListener: (_type: string, fn: (e: MediaQueryListEvent) => void) => listeners.delete(fn)
+    };
+    const original = window.matchMedia;
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      writable: true,
+      value: (query: string) => {
+        expect(query).toBe(NARROW_WINDOW_QUERY);
+        return mql as unknown as MediaQueryList;
+      }
+    });
+
+    try {
+      const now = new Date();
+      const seen = new Date(now.getFullYear(), 11, 30, 9, 37).toISOString();
+      const row = hostRow(host({ last_seen: seen }));
+      const { unmount } = render(InfoGeneral, { props: { row } });
+
+      expect(value('Last Seen')).toBe(formatLongDate(seen));
+      expect(value('Last Seen')).toContain(String(now.getFullYear()));
+
+      mql.matches = true;
+      for (const fn of [...listeners]) fn({ matches: true } as MediaQueryListEvent);
+      await tick();
+      expect(value('Last Seen')).toBe(formatLongDate(seen, { omitCurrentYear: true }));
+      expect(value('Last Seen')).not.toContain(String(now.getFullYear()));
+
+      mql.matches = false;
+      for (const fn of [...listeners]) fn({ matches: false } as MediaQueryListEvent);
+      await tick();
+      expect(value('Last Seen')).toBe(formatLongDate(seen));
+      expect(value('Last Seen')).toContain(String(now.getFullYear()));
+
+      unmount();
+      expect(listeners.size).toBe(0);
+    } finally {
+      Object.defineProperty(window, 'matchMedia', { configurable: true, writable: true, value: original });
+    }
   });
 });
 

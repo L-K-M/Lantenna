@@ -164,13 +164,66 @@ export function formatWhen(iso: string, now: Date): string {
   return `on ${normalizeSpaces(day)} ${at}`;
 }
 
+export interface FormatLongDateOptions {
+  /** Leave out the year when it is the same as `now`'s year. */
+  readonly omitCurrentYear?: boolean;
+  /** Reference for the current year; defaults to today. */
+  readonly now?: Date;
+  /** Locale override; defaults to the runtime locale. */
+  readonly locale?: string;
+}
+
+/** Joins the separators on either side of a removed year. */
+function mergeSeparators(previous: string, next: string): string {
+  return `${previous}${next}`
+    .replace(/\s+/g, ' ')
+    .replace(/\s+,/g, ',')
+    .replace(/(?:,\s*){2,}/g, ', ');
+}
+
+/** The date and time parts without the year, keeping the locale's order. */
+function withoutYear(parts: readonly Intl.DateTimeFormatPart[]): string {
+  const index = parts.findIndex((part) => part.type === 'year');
+  if (index < 0) return parts.map((part) => part.value).join('');
+
+  const before = parts.slice(0, index);
+  const after = parts.slice(index + 1);
+  const previous = before.at(-1);
+  const next = after[0];
+
+  if (previous?.type === 'literal' && next?.type === 'literal') {
+    before.pop();
+    after.shift();
+    return [...before, { type: 'literal', value: mergeSeparators(previous.value, next.value) }, ...after]
+      .map((part) => part.value)
+      .join('');
+  }
+  if (index === 0 && next?.type === 'literal') {
+    after.shift();
+  } else if (after.length === 0 && previous?.type === 'literal') {
+    before.pop();
+  }
+  return [...before, ...after].map((part) => part.value).join('');
+}
+
 /** The full date and time, for General's Last Seen (2.7): "Sep 27,
- * 2026, 3:42 PM" in en-US; `--` for an empty or invalid date. */
-export function formatLongDate(iso: string): string {
+ * 2026, 3:42 PM" in en-US; `--` for an empty or invalid date. With
+ * `omitCurrentYear`, a date in the current year drops its year in the
+ * locale's own order ("Dec 30, 9:42 AM"; de-CH "30.12., 09:42"). */
+export function formatLongDate(iso: string, options: FormatLongDateOptions = {}): string {
   const timestamp = iso ? Date.parse(iso) : Number.NaN;
   if (Number.isNaN(timestamp)) {
     return EMPTY_VALUE;
   }
 
-  return normalizeSpaces(new Date(timestamp).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }));
+  const date = new Date(timestamp);
+  const currentYear = (options.now ?? new Date()).getFullYear();
+  if (!options.omitCurrentYear || date.getFullYear() !== currentYear) {
+    return normalizeSpaces(
+      date.toLocaleString(options.locale, { dateStyle: 'medium', timeStyle: 'short' })
+    );
+  }
+
+  const formatter = new Intl.DateTimeFormat(options.locale, { dateStyle: 'medium', timeStyle: 'short' });
+  return normalizeSpaces(withoutYear(formatter.formatToParts(date)));
 }

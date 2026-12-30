@@ -101,13 +101,10 @@
   import { PORTS_BALLOON } from '#lib/app/balloonTexts.ts';
   import { AREA_TIP, pressOnceOnReturn } from '#lib/osm/actions.ts';
   import type { HostRow } from '#lib/app/hostModel.ts';
+  import { NARROW_WINDOW_QUERY } from '#lib/app/layout.ts';
   import { scanProgress } from '#lib/util/scanStore.ts';
 
   let { row }: { row: HostRow | null } = $props();
-
-  /** The page's inspector breakpoint: at <= 1000px the pane is 252px
-   * wide and the port list switches to its compact columns. */
-  const NARROW_QUERY = '(max-width: 1000px)';
 
   let listHost: HTMLDivElement;
   let list: OsmiumListView<PortRow> | null = null;
@@ -208,7 +205,7 @@
   }
 
   onMount(() => {
-    media = typeof window.matchMedia === 'function' ? window.matchMedia(NARROW_QUERY) : null;
+    media = typeof window.matchMedia === 'function' ? window.matchMedia(NARROW_WINDOW_QUERY) : null;
     narrow = media?.matches ?? false;
     mountList();
     media?.addEventListener('change', onBreakpoint);
