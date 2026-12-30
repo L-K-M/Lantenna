@@ -27,7 +27,6 @@ use tokio::process::Command as TokioCommand;
 use tokio::sync::{Mutex, Semaphore};
 use tokio::time::{sleep, timeout, Duration};
 
-mod arp;
 mod icmp;
 mod limits;
 
@@ -354,141 +353,143 @@ where
         all
     };
 
+    // Old complete neighbour entries that have not yet answered anything.
+    // They need the later 8.5 s re-check before the result is final.
+    let mut unproven: HashSet<Ipv4Addr> = HashSet::new();
+    let mut unproven_sent_at: HashMap<Ipv4Addr, Instant> = HashMap::new();
+
     if use_fast_on_link && !is_cancelled() {
         let fast_started = Instant::now();
-        // A datagram to each on-link address makes the kernel resolve its
-        // neighbour entry, even where neither an ICMP socket nor a ping
-        // program is available (a Flatpak on a host that restricts ping
-        // sockets). Chunks are sent in parallel: one blocking socket per
-        // chunk keeps this at a few milliseconds for a /24.
-        let mut poke_handles = Vec::new();
-        for chunk in on_link.chunks(32) {
-            let chunk = chunk.to_vec();
-            poke_handles.push(tokio::task::spawn_blocking(move || {
-                if let Ok(socket) = std::net::UdpSocket::bind("0.0.0.0:0") {
-                    for ip in chunk {
-                        let _ = socket.send_to(&[0u8], SocketAddr::new(IpAddr::V4(ip), 65000));
-                    }
-                }
-            }));
-        }
-        for handle in poke_handles {
-            let _ = handle.await;
-        }
+        let mut found: Vec<(Ipv4Addr, Option<Duration>)> = Vec::new();
+        let mut processed = 0usize;
 
-        let arp_wait = Duration::from_millis(timeout_ms.clamp(600, 1500));
-        let arp_handle = selected_ip.map(|local_ip| {
-            tokio::spawn(arp::probe(
-                selected.name.clone(),
-                local_ip,
-                on_link.clone(),
-                arp_wait,
-                cancel_flag.clone(),
-            ))
-        });
-
-        let mut icmp_replies = Vec::new();
-        if options.discovery_mode == DiscoveryMode::Hybrid {
-            let icmp_timeout = icmp_probe_timeout(timeout_ms);
-            let on_link_total = on_link.len();
-            icmp_replies = discover_hosts_via_icmp(
-                on_link.clone(),
-                icmp_timeout,
-                cancel_flag.clone(),
-                |checked, replied| {
-                    report_progress(scan_progress(
-                        ScanPhase::Discovery,
-                        scanned + checked.min(on_link_total),
-                        total,
-                        hosts.len() + replied,
-                        !is_cancelled(),
-                        None,
-                    ));
-                },
-            )
-            .await;
-        }
-
-        let arp_replies = match arp_handle {
-            Some(handle) => handle.await.ok().flatten(),
-            None => None,
-        };
-
-        // Where our own ARP probe is unavailable, give the kernel's passive
-        // neighbour resolution time to finish before reading the table.
-        if arp_replies.is_none()
-            && options.discovery_mode != DiscoveryMode::Hybrid
-            && !is_cancelled()
-        {
-            let wait = timeout_duration
-                .max(Duration::from_millis(450))
-                .min(Duration::from_millis(1000));
-            sleep(wait).await;
-        }
-
-        let icmp_reply_count = icmp_replies.len();
-        let mut live: HashMap<Ipv4Addr, Option<Duration>> = HashMap::new();
-        for (ip, rtt) in icmp_replies {
-            live.insert(ip, rtt);
-        }
-        let active_arp = arp_replies.is_some();
-        let arp_reply_count = arp_replies.as_ref().map_or(0, HashMap::len);
-
-        match arp_replies {
-            Some(replies) => {
-                // Active ARP is authoritative for this subnet: a host that did
-                // not answer our request is not there, whatever the kernel's
-                // neighbour cache still remembers.
-                for (ip, rtt) in replies {
-                    live.entry(ip)
-                        .and_modify(|existing| {
-                            if existing.is_none() {
-                                *existing = Some(rtt);
-                            }
-                        })
-                        .or_insert(Some(rtt));
-                }
+        for batch in on_link.chunks(ON_LINK_BATCH_SIZE) {
+            if is_cancelled() {
+                break;
             }
-            None => {
-                let table = try_read_arp_table().await.unwrap_or_default();
-                let table_ips = table
-                    .keys()
-                    .filter_map(|ip| Ipv4Addr::from_str(ip).ok())
-                    .collect::<HashSet<Ipv4Addr>>();
-                for ip in &on_link {
-                    if table_ips.contains(ip) {
-                        live.entry(*ip).or_insert(None);
+            let batch_targets = batch.to_vec();
+            let batch_started = Instant::now();
+            let complete_before = try_read_arp_table()
+                .await
+                .map(|table| ipv4_set_from_table(&table))
+                .unwrap_or_default();
+
+            // A datagram to every address makes the kernel resolve its
+            // neighbour entry. Chunks keep this to a few milliseconds.
+            let mut poke_handles = Vec::new();
+            for chunk in batch.chunks(32) {
+                let chunk = chunk.to_vec();
+                poke_handles.push(tokio::task::spawn_blocking(move || {
+                    if let Ok(socket) = std::net::UdpSocket::bind("0.0.0.0:0") {
+                        for ip in chunk {
+                            let _ = socket.send_to(&[0u8], SocketAddr::new(IpAddr::V4(ip), 65000));
+                        }
+                    }
+                }));
+            }
+            for handle in poke_handles {
+                let _ = handle.await;
+            }
+
+            let mut answered: HashMap<Ipv4Addr, Option<Duration>> = HashMap::new();
+            if options.discovery_mode == DiscoveryMode::Hybrid {
+                let first = discover_hosts_via_icmp(
+                    batch_targets.clone(),
+                    ECHO_ATTEMPT_TIMEOUT,
+                    cancel_flag.clone(),
+                    |_, _| {},
+                )
+                .await;
+                for (ip, rtt) in first {
+                    answered.insert(ip, rtt);
+                }
+                if !is_cancelled() {
+                    let unanswered = batch_targets
+                        .iter()
+                        .copied()
+                        .filter(|ip| !answered.contains_key(ip))
+                        .collect::<Vec<Ipv4Addr>>();
+                    if !unanswered.is_empty() {
+                        let second = discover_hosts_via_icmp(
+                            unanswered,
+                            ECHO_RETRY_TIMEOUT,
+                            cancel_flag.clone(),
+                            |_, _| {},
+                        )
+                        .await;
+                        for (ip, rtt) in second {
+                            answered.insert(ip, rtt);
+                        }
                     }
                 }
             }
+
+            if !wait_until(batch_started + NEIGHBOUR_TABLE_WAIT, &cancel_flag).await {
+                break;
+            }
+
+            let complete_after = try_read_arp_table()
+                .await
+                .map(|table| ipv4_set_from_table(&table))
+                .unwrap_or_default();
+            let answered_ips = answered.keys().copied().collect::<HashSet<Ipv4Addr>>();
+            let decision = decide_neighbours(
+                &batch_targets,
+                &complete_before,
+                &complete_after,
+                &answered_ips,
+            );
+
+            log::debug!(
+                "on-link batch: {} addresses, {} alive, {} unproven, {} gone, {:.0} ms",
+                batch_targets.len(),
+                decision.alive.len(),
+                decision.unproven.len(),
+                decision.gone.len(),
+                batch_started.elapsed().as_secs_f64() * 1000.0
+            );
+            for ip in decision.alive {
+                let rtt = answered.get(&ip).copied().flatten();
+                found.push((ip, rtt));
+            }
+            for ip in decision.unproven {
+                found.push((ip, None));
+                unproven.insert(ip);
+                unproven_sent_at.insert(ip, batch_started);
+            }
+            processed += batch.len();
+            report_progress(scan_progress(
+                ScanPhase::Discovery,
+                processed.min(total),
+                total,
+                hosts.len() + found.len(),
+                !is_cancelled(),
+                None,
+            ));
         }
 
-        let mut live_ips = live.keys().copied().collect::<Vec<Ipv4Addr>>();
-        live_ips.sort_by_key(|ip| ipv4_to_u32(*ip));
-        let live_count = live_ips.len();
-        log::debug!(
-            "on-link discovery: {} addresses, {} live, {} icmp replies, active ARP {} ({} replies), {:.0} ms",
-            on_link.len(),
-            live_count,
-            icmp_reply_count,
-            if active_arp { "yes" } else { "no" },
-            arp_reply_count,
-            fast_started.elapsed().as_secs_f64() * 1000.0
-        );
-        scanned = on_link.len();
-        for host in hosts_with_names(live_ips).await {
+        found.sort_by_key(|(ip, _)| ipv4_to_u32(*ip));
+        let rtt_by_ip = found
+            .iter()
+            .copied()
+            .collect::<HashMap<Ipv4Addr, Option<Duration>>>();
+        let found_ips = found
+            .into_iter()
+            .map(|(ip, _)| ip)
+            .collect::<Vec<Ipv4Addr>>();
+        for host in hosts_with_names(found_ips).await {
             let ip = parse_ipv4_or_zero(&host.ip);
-            if let Some(Some(rtt)) = live.get(&ip) {
+            if let Some(Some(rtt)) = rtt_by_ip.get(&ip) {
                 rtts.insert(ipv4_to_u32(ip), *rtt);
             }
             on_host(host.clone());
             hosts.insert(ipv4_to_u32(ip), host);
         }
+        scanned = processed;
         log::debug!(
             "on-link discovery finished after {:.0} ms",
             fast_started.elapsed().as_secs_f64() * 1000.0
         );
-
         report_progress(scan_progress(
             ScanPhase::Discovery,
             scanned.min(total),
@@ -680,10 +681,10 @@ where
             let connection_semaphore = connection_semaphore.clone();
             async move {
                 if cancel_flag.load(Ordering::Relaxed) {
-                    return (ip, Vec::new());
+                    return (ip, Vec::new(), false);
                 }
 
-                let (open_ports, _, _) = scan_open_ports(
+                let (open_ports, reachable, _) = scan_open_ports(
                     PortScanRequest {
                         ip,
                         ports,
@@ -697,13 +698,16 @@ where
                     |_, _, _| {},
                 )
                 .await;
-                (ip, open_ports)
+                (ip, open_ports, reachable)
             }
         }))
         .buffer_unordered(host_concurrency);
 
-        while let Some((ip, open_ports)) = probes.next().await {
+        while let Some((ip, open_ports, reachable)) = probes.next().await {
             probed += 1;
+            if reachable {
+                unproven.remove(&ip);
+            }
 
             if let Some(host) = hosts.get_mut(&ipv4_to_u32(ip)) {
                 if !open_ports.is_empty() {
@@ -725,6 +729,37 @@ where
 
             if cancelled {
                 break;
+            }
+        }
+    }
+
+    // An old neighbour entry that gave no answer of its own is only trusted
+    // after Linux has had time to re-check it (about 8.5 s after the
+    // datagrams). An entry that failed the check is dropped from the final
+    // result; an entry still complete belongs to a host that answered the
+    // kernel's probe. A device heard from within the last 45 s stays
+    // REACHABLE and cannot be told apart this way; macOS cache lifetime for a
+    // departed device is unmeasured here.
+    if !is_cancelled() && !unproven.is_empty() {
+        let latest = unproven
+            .iter()
+            .filter_map(|ip| unproven_sent_at.get(ip))
+            .max()
+            .copied()
+            .unwrap_or_else(Instant::now);
+        if wait_until(latest + NEIGHBOUR_RECHECK_WAIT, &cancel_flag).await && !is_cancelled() {
+            if let Some(table) = try_read_arp_table().await {
+                let complete_after_wait = ipv4_set_from_table(&table);
+                let (_kept, dropped) = split_unproven(&unproven, &complete_after_wait);
+                for ip in dropped {
+                    log::debug!(
+                        "dropping unproven host {}: neighbour entry did not survive the re-check",
+                        ip
+                    );
+                    hosts.remove(&ipv4_to_u32(ip));
+                }
+            } else {
+                log::warn!("could not re-check unproven neighbours: neighbour table unreadable");
             }
         }
     }
@@ -819,6 +854,84 @@ async fn refresh_neighbour_entries(
             send_missing(&socket, &missing);
             last_sent = Instant::now();
         }
+    }
+}
+
+/// What the neighbour tables and the answers say about a batch of on-link
+/// targets. `alive` answered an echo (or a port, added by the caller) or has
+/// a complete entry that was not complete before our datagrams; `unproven`
+/// kept an old complete entry but gave no answer and needs the later re-check;
+/// `gone` has no evidence at all.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct NeighbourDecision {
+    alive: Vec<Ipv4Addr>,
+    unproven: Vec<Ipv4Addr>,
+    gone: Vec<Ipv4Addr>,
+}
+
+fn decide_neighbours(
+    targets: &[Ipv4Addr],
+    complete_before: &HashSet<Ipv4Addr>,
+    complete_after: &HashSet<Ipv4Addr>,
+    answered: &HashSet<Ipv4Addr>,
+) -> NeighbourDecision {
+    let mut decision = NeighbourDecision::default();
+    let mut sorted_targets = targets.to_vec();
+    sorted_targets.sort_by_key(|ip| ipv4_to_u32(*ip));
+
+    for ip in sorted_targets {
+        let was_complete = complete_before.contains(&ip);
+        let is_complete = complete_after.contains(&ip);
+        if answered.contains(&ip) || (is_complete && !was_complete) {
+            decision.alive.push(ip);
+        } else if was_complete && is_complete {
+            decision.unproven.push(ip);
+        } else {
+            decision.gone.push(ip);
+        }
+    }
+
+    decision
+}
+
+/// After the later wait, an unproven host stays only if its neighbour entry
+/// is still complete; a failed re-check means the kernel proved it gone.
+fn split_unproven(
+    unproven: &HashSet<Ipv4Addr>,
+    complete_after_wait: &HashSet<Ipv4Addr>,
+) -> (Vec<Ipv4Addr>, Vec<Ipv4Addr>) {
+    let mut kept = Vec::new();
+    let mut dropped = Vec::new();
+    let mut sorted = unproven.iter().copied().collect::<Vec<Ipv4Addr>>();
+    sorted.sort_by_key(|ip| ipv4_to_u32(*ip));
+    for ip in sorted {
+        if complete_after_wait.contains(&ip) {
+            kept.push(ip);
+        } else {
+            dropped.push(ip);
+        }
+    }
+    (kept, dropped)
+}
+
+fn ipv4_set_from_table(table: &HashMap<String, String>) -> HashSet<Ipv4Addr> {
+    table
+        .keys()
+        .filter_map(|ip| Ipv4Addr::from_str(ip).ok())
+        .collect()
+}
+
+/// Sleeps until `deadline`, waking early (and returning false) on cancel.
+async fn wait_until(deadline: Instant, cancel_flag: &AtomicBool) -> bool {
+    loop {
+        if cancel_flag.load(Ordering::Relaxed) {
+            return false;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return true;
+        }
+        sleep((deadline - now).min(Duration::from_millis(50))).await;
     }
 }
 
@@ -961,15 +1074,27 @@ fn discovered_host(ip: Ipv4Addr, name: Option<String>, open_ports: Vec<PortInfo>
 }
 
 /// Timeout floor and ceiling for a host whose round-trip time is known.
-/// Eight times the measured round trip leaves room for jitter without making
-/// quiet hosts wait the full probe timeout.
-const ADAPTIVE_TIMEOUT_MIN: Duration = Duration::from_millis(100);
+/// Wi-Fi devices may sleep up to about 300 ms between beacons, so even a
+/// host that answered quickly once gets 300 ms for its remaining ports.
+/// Every slower answer raises the timeout; a faster one never lowers it.
+const ADAPTIVE_TIMEOUT_MIN: Duration = Duration::from_millis(300);
 const ADAPTIVE_TIMEOUT_MAX: Duration = Duration::from_millis(5000);
 /// A host found only through ARP has no round-trip time yet. Its first few
 /// ports are probed with a longer timeout to measure one before the full
 /// sweep uses the base timeout.
 const CALIBRATION_PORT_COUNT: usize = 4;
 const CALIBRATION_TIMEOUT_MIN: Duration = Duration::from_millis(800);
+
+/// On-link discovery works in batches so Linux's bounded neighbour table
+/// (about 1,024 entries) is not flooded; each batch gets its own table
+/// snapshot, wait and retry.
+const ON_LINK_BATCH_SIZE: usize = 500;
+const ECHO_ATTEMPT_TIMEOUT: Duration = Duration::from_millis(700);
+const ECHO_RETRY_TIMEOUT: Duration = Duration::from_millis(750);
+const NEIGHBOUR_TABLE_WAIT: Duration = Duration::from_millis(1400);
+/// An old neighbour entry is retried by the kernel after about five seconds
+/// and three probes a second apart; read the table again after 8.5 s.
+const NEIGHBOUR_RECHECK_WAIT: Duration = Duration::from_millis(8500);
 
 fn adaptive_timeout_for_rtt(rtt: Duration) -> Duration {
     let milliseconds = (rtt.as_millis() as u64).saturating_mul(8);
@@ -982,18 +1107,16 @@ fn adaptive_timeout_for_rtt(rtt: Duration) -> Duration {
 
 struct AdaptiveTimeout {
     current_ms: AtomicU64,
-    answered: AtomicBool,
 }
 
 impl AdaptiveTimeout {
     fn new(base: Duration, initial_rtt: Option<Duration>) -> Self {
-        let (current_ms, answered) = match initial_rtt {
-            Some(rtt) => (adaptive_timeout_for_rtt(rtt).as_millis() as u64, true),
-            None => (base.as_millis().max(1) as u64, false),
+        let current = match initial_rtt {
+            Some(rtt) => adaptive_timeout_for_rtt(rtt),
+            None => base.max(ADAPTIVE_TIMEOUT_MIN),
         };
         Self {
-            current_ms: AtomicU64::new(current_ms.max(1)),
-            answered: AtomicBool::new(answered),
+            current_ms: AtomicU64::new(current.as_millis().max(1) as u64),
         }
     }
 
@@ -1002,12 +1125,8 @@ impl AdaptiveTimeout {
     }
 
     fn observe(&self, rtt: Duration) {
-        if !self.answered.swap(true, Ordering::Relaxed) {
-            self.current_ms.store(
-                adaptive_timeout_for_rtt(rtt).as_millis() as u64,
-                Ordering::Relaxed,
-            );
-        }
+        let adapted = adaptive_timeout_for_rtt(rtt).as_millis() as u64;
+        self.current_ms.fetch_max(adapted, Ordering::Relaxed);
     }
 }
 
@@ -1017,7 +1136,7 @@ fn icmp_probe_timeout(timeout_ms: u64) -> Duration {
 
 fn icmp_probe_concurrency(target_count: usize) -> usize {
     let soft_limit = limits::ensure().unwrap_or(256) as usize;
-    (soft_limit / 2).clamp(32, 256).min(target_count.max(1))
+    (soft_limit / 2).clamp(32, 512).min(target_count.max(1))
 }
 
 /// Pings `targets` and returns those that replied with the measured round-trip
@@ -3293,7 +3412,7 @@ mod tests {
     fn adaptive_timeout_scales_with_measured_round_trip() {
         assert_eq!(
             adaptive_timeout_for_rtt(Duration::from_millis(1)),
-            ADAPTIVE_TIMEOUT_MIN
+            Duration::from_millis(300)
         );
         assert_eq!(
             adaptive_timeout_for_rtt(Duration::from_millis(50)),
@@ -3310,7 +3429,17 @@ mod tests {
     }
 
     #[test]
-    fn adaptive_timeout_keeps_the_base_timeout_until_an_answer_arrives() {
+    fn adaptive_timeout_has_a_300ms_floor() {
+        let without_rtt = AdaptiveTimeout::new(Duration::from_millis(220), None);
+        assert_eq!(without_rtt.timeout(), Duration::from_millis(300));
+
+        let fast_rtt =
+            AdaptiveTimeout::new(Duration::from_millis(350), Some(Duration::from_millis(6)));
+        assert_eq!(fast_rtt.timeout(), Duration::from_millis(300));
+    }
+
+    #[test]
+    fn adaptive_timeout_raises_on_slower_answers_and_never_lowers() {
         let adaptive = AdaptiveTimeout::new(Duration::from_millis(350), None);
         assert_eq!(adaptive.timeout(), Duration::from_millis(350));
 
@@ -3321,8 +3450,61 @@ mod tests {
         assert_eq!(
             adaptive.timeout(),
             Duration::from_millis(3360),
-            "only the first answer sets the host's timeout"
+            "a faster answer does not lower the timeout"
         );
+
+        let sleeping =
+            AdaptiveTimeout::new(Duration::from_millis(350), Some(Duration::from_millis(6)));
+        assert_eq!(sleeping.timeout(), Duration::from_millis(300));
+        sleeping.observe(Duration::from_millis(300));
+        assert_eq!(sleeping.timeout(), Duration::from_millis(2400));
+        sleeping.observe(Duration::from_millis(6));
+        assert_eq!(sleeping.timeout(), Duration::from_millis(2400));
+    }
+
+    #[test]
+    fn neighbour_decision_separates_new_answers_old_entries_and_gone() {
+        let target = |last: u8| Ipv4Addr::new(10, 77, 0, last);
+        let targets = [
+            target(1),
+            target(2),
+            target(3),
+            target(4),
+            target(5),
+            target(6),
+        ];
+        let complete_before = [target(2), target(3), target(4)]
+            .into_iter()
+            .collect::<HashSet<_>>();
+        let complete_after = [target(1), target(2), target(3)]
+            .into_iter()
+            .collect::<HashSet<_>>();
+        let answered = [target(2), target(5)].into_iter().collect::<HashSet<_>>();
+
+        let decision = decide_neighbours(&targets, &complete_before, &complete_after, &answered);
+
+        assert_eq!(
+            decision,
+            NeighbourDecision {
+                alive: vec![target(1), target(2), target(5)],
+                unproven: vec![target(3)],
+                gone: vec![target(4), target(6)],
+            }
+        );
+    }
+
+    #[test]
+    fn unproven_hosts_are_kept_only_while_the_entry_stays_complete() {
+        let target = |last: u8| Ipv4Addr::new(10, 77, 0, last);
+        let unproven = [target(3), target(4), target(5)]
+            .into_iter()
+            .collect::<HashSet<_>>();
+        let complete_after_wait = [target(3), target(5)].into_iter().collect::<HashSet<_>>();
+
+        let (kept, dropped) = split_unproven(&unproven, &complete_after_wait);
+
+        assert_eq!(kept, vec![target(3), target(5)]);
+        assert_eq!(dropped, vec![target(4)]);
     }
 
     #[test]
