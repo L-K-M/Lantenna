@@ -20,11 +20,13 @@ const REPO: &str = "Lantenna";
 const MAX_RELEASE_BYTES: usize = 512 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// The page opened from an update notice. GitHub redirects it if the
+/// repository has moved, so a moved repository does not hide updates.
+const RELEASES_URL: &str = "https://github.com/L-K-M/Lantenna/releases";
 
 #[derive(Deserialize)]
 struct GitHubRelease {
     tag_name: String,
-    html_url: String,
     body: Option<String>,
     #[serde(default)]
     draft: bool,
@@ -55,6 +57,7 @@ pub async fn check_self_update() -> Result<Option<UpdateInfo>, String> {
         ))
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(REQUEST_TIMEOUT)
+        .https_only(true)
         .redirect(reqwest::redirect::Policy::limited(3))
         .build()
         .map_err(|e| e.to_string())?;
@@ -84,16 +87,9 @@ pub async fn check_self_update() -> Result<Option<UpdateInfo>, String> {
     }
 
     if is_newer(&release.tag_name, env!("CARGO_PKG_VERSION")) {
-        if !allowed_release_url(&release.html_url) {
-            log::warn!(
-                "Ignoring release URL outside the repository releases: {}",
-                release.html_url
-            );
-            return Ok(None);
-        }
         Ok(Some(UpdateInfo {
             version: normalize(&release.tag_name),
-            url: release.html_url,
+            url: RELEASES_URL.to_string(),
             notes: release.body.filter(|b| !b.trim().is_empty()),
         }))
     } else {
@@ -123,22 +119,27 @@ async fn read_limited_body(
 
 /// True only for Lantenna's own release pages over HTTPS, so a release
 /// payload or direct invoke cannot make the app open an arbitrary site.
-fn allowed_release_url(url: &str) -> bool {
-    let Ok(parsed) = reqwest::Url::parse(url) else {
-        return false;
-    };
+fn parse_release_url(url: &str) -> Option<reqwest::Url> {
+    if url
+        .chars()
+        .any(|character| character.is_ascii_control() || character.is_whitespace())
+    {
+        return None;
+    }
+    let parsed = reqwest::Url::parse(url).ok()?;
     if parsed.scheme() != "https" || parsed.host_str() != Some("github.com") {
-        return false;
+        return None;
     }
     if !parsed.username().is_empty() || parsed.password().is_some() {
-        return false;
+        return None;
     }
     let root = format!("/{OWNER}/{REPO}/releases");
-    parsed.path() == root
+    let allowed_path = parsed.path() == root
         || parsed
             .path()
             .strip_prefix(&root)
-            .is_some_and(|rest| rest.starts_with('/'))
+            .is_some_and(|rest| rest.starts_with('/'));
+    allowed_path.then_some(parsed)
 }
 
 /// Opens a release page in the user's default browser. Restricted to HTTPS
@@ -147,10 +148,11 @@ fn allowed_release_url(url: &str) -> bool {
 /// command).
 #[tauri::command]
 pub fn open_release_url(url: String) -> Result<(), String> {
-    if !allowed_release_url(&url) {
-        return Err("Only Lantenna release pages on GitHub may be opened".to_string());
-    }
-    open::that(&url).map_err(|e| e.to_string()).map(|_| ())
+    let parsed = parse_release_url(&url)
+        .ok_or_else(|| "Only Lantenna release pages on GitHub may be opened".to_string())?;
+    open::that(parsed.as_str())
+        .map_err(|e| e.to_string())
+        .map(|_| ())
 }
 
 /// Drops a leading `v`/`V` (Git tags) leaving the bare version.
@@ -185,32 +187,33 @@ fn is_newer(latest: &str, current: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{allowed_release_url, is_newer};
+    use super::{is_newer, parse_release_url, RELEASES_URL};
 
     #[test]
     fn only_repository_release_pages_are_allowed() {
-        assert!(allowed_release_url(
-            "https://github.com/L-K-M/Lantenna/releases/tag/v1.1.0"
-        ));
-        assert!(allowed_release_url(
-            "https://github.com/L-K-M/Lantenna/releases"
-        ));
-        assert!(!allowed_release_url(
-            "https://github.com/someone/else/releases/tag/v1.1.0"
-        ));
-        assert!(!allowed_release_url(
-            "https://evil.example/L-K-M/Lantenna/releases/tag/v1.1.0"
-        ));
-        assert!(!allowed_release_url(
-            "http://github.com/L-K-M/Lantenna/releases/tag/v1.1.0"
-        ));
-        assert!(!allowed_release_url("file:///etc/passwd"));
-        assert!(!allowed_release_url(
-            "https://github.com/L-K-M/Lantenna/releases/../../other"
-        ));
-        assert!(!allowed_release_url(
-            "https://user@github.com/L-K-M/Lantenna/releases/tag/v1.1.0"
-        ));
+        assert!(
+            parse_release_url("https://github.com/L-K-M/Lantenna/releases/tag/v1.1.0").is_some()
+        );
+        assert!(parse_release_url(RELEASES_URL).is_some());
+        assert!(parse_release_url("https://github.com/someone/else/releases/tag/v1.1.0").is_none());
+        assert!(
+            parse_release_url("https://evil.example/L-K-M/Lantenna/releases/tag/v1.1.0").is_none()
+        );
+        assert!(
+            parse_release_url("http://github.com/L-K-M/Lantenna/releases/tag/v1.1.0").is_none()
+        );
+        assert!(parse_release_url("file:///etc/passwd").is_none());
+        assert!(
+            parse_release_url("https://github.com/L-K-M/Lantenna/releases/../../other").is_none()
+        );
+        assert!(
+            parse_release_url("https://user@github.com/L-K-M/Lantenna/releases/tag/v1.1.0")
+                .is_none()
+        );
+        assert!(
+            parse_release_url("https://github.com/L-K-M/Lantenna/releases\t/tag/v1.1.0").is_none()
+        );
+        assert!(parse_release_url("https://github.com/L-K-M/Lantenna/releases\n").is_none());
     }
 
     #[test]
