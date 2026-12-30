@@ -402,6 +402,8 @@ it('keeps hosts and favorites outside a custom range and marks only unvisited fa
   const state = get(scanStore);
   expect(state.hosts.map((h) => h.ip)).toEqual(['192.168.1.10', '192.168.1.11', '192.168.1.57']);
   expect(state.staleFavoriteIps).toEqual(['192.168.1.11']);
+  expect(state.lastScanHostCount).toBe(1);
+  expect(state.lastScanTarget).toContain('192.168.1.10-11');
   scanStore.destroy();
 });
 

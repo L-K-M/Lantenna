@@ -1,10 +1,12 @@
 //! User-entered scan targets and ports: one parser for the dialog, the
 //! scanner and stored options, so every error names the part at fault.
 
+use crate::models::{Host, ScanResult};
 use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::net::Ipv4Addr;
+use std::str::FromStr;
 
 pub const MAX_CUSTOM_ADDRESSES: usize = 4096;
 pub const MAX_CUSTOM_PORTS: usize = 1024;
@@ -17,6 +19,22 @@ pub struct CustomScanInput {
     pub addresses: Option<String>,
     #[serde(default)]
     pub ports: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct CustomScanError {
+    /// Which dialog field the message belongs to: "addresses" or "ports".
+    pub field: String,
+    pub message: String,
+}
+
+impl CustomScanError {
+    pub fn new(field: &str, error: anyhow::Error) -> Self {
+        Self {
+            field: field.to_string(),
+            message: error.to_string(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -45,6 +63,41 @@ pub fn parse_port_option(input: Option<&str>) -> Result<Option<Vec<u16>>> {
         Some(text) => parse_ports(text).map(Some),
         None => Ok(None),
     }
+}
+
+/// The hosts to store after a scan: the newly found hosts plus the hosts
+/// of the previous stored scan whose addresses were outside this scan's
+/// custom target. Hosts inside the target that were not found are gone.
+pub fn merge_hosts_with_previous_scan(
+    scanned: &[Host],
+    previous: Option<&ScanResult>,
+    target_ips: &[String],
+) -> Vec<Host> {
+    let Some(previous) = previous else {
+        return scanned.to_vec();
+    };
+
+    let targets = target_ips
+        .iter()
+        .map(String::as_str)
+        .collect::<HashSet<&str>>();
+    let present = scanned
+        .iter()
+        .map(|host| host.ip.as_str())
+        .collect::<HashSet<&str>>();
+    let mut hosts = scanned.to_vec();
+
+    for host in &previous.hosts {
+        if !targets.contains(host.ip.as_str()) && !present.contains(host.ip.as_str()) {
+            hosts.push(host.clone());
+        }
+    }
+    hosts.sort_by_key(|host| {
+        Ipv4Addr::from_str(&host.ip)
+            .map(u32::from)
+            .unwrap_or(u32::MAX)
+    });
+    hosts
 }
 
 /// The private block containing `ip`, if any: Lantenna only looks at these.
@@ -470,6 +523,70 @@ mod tests {
         )
         .unwrap();
         assert!(result.target_ips.is_empty());
+    }
+
+    fn host(ip: &str, name: &str) -> Host {
+        Host {
+            ip: ip.to_string(),
+            name: Some(name.to_string()),
+            reachable: true,
+            open_ports: Vec::new(),
+            last_seen: String::new(),
+            fingerprint: None,
+        }
+    }
+
+    fn scan_result(hosts: Vec<Host>) -> ScanResult {
+        ScanResult {
+            started_at: String::new(),
+            completed_at: None,
+            cancelled: false,
+            hosts,
+            options: crate::models::ScanOptions {
+                interface_name: "en0".to_string(),
+                subnet: None,
+                port_profile: crate::models::PortProfile::Quick,
+                discovery_mode: crate::models::DiscoveryMode::Hybrid,
+                timeout_ms: None,
+                max_hosts: None,
+                custom_addresses: Some("192.168.1.10-12".to_string()),
+                custom_ports: None,
+            },
+            target_ips: vec![
+                "192.168.1.10".to_string(),
+                "192.168.1.11".to_string(),
+                "192.168.1.12".to_string(),
+            ],
+        }
+    }
+
+    #[test]
+    fn merging_keeps_only_previous_hosts_outside_the_custom_target() {
+        let scanned = vec![host("192.168.1.10", "found-now")];
+        let previous = scan_result(vec![
+            host("192.168.1.10", "old-name"),
+            host("192.168.1.11", "gone-inside"),
+            host("192.168.1.57", "outside"),
+        ]);
+
+        // No previous stored scan: just the new hosts.
+        let without_previous = merge_hosts_with_previous_scan(&scanned, None, &[]);
+        assert_eq!(without_previous.len(), 1);
+        assert_eq!(without_previous[0].ip, "192.168.1.10");
+
+        let merged =
+            merge_hosts_with_previous_scan(&scanned, Some(&previous), &previous.target_ips);
+        let summary = merged
+            .iter()
+            .map(|host| (host.ip.as_str(), host.name.as_deref()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            summary,
+            vec![
+                ("192.168.1.10", Some("found-now")),
+                ("192.168.1.57", Some("outside")),
+            ]
+        );
     }
 
     #[test]

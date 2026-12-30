@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Host, NetworkInterface, ScanProgress } from '#lib/types.ts';
 import { formatClock } from '#lib/util/format.ts';
-import type { ScanProgressState, ScanStoreState } from '#lib/util/scanStore.ts';
+import { scanTargetKey, type ScanProgressState, type ScanStoreState } from '#lib/util/scanStore.ts';
 import { headerState, type HeaderInput } from './headerText';
 import type { HostModel, HostRow } from './hostModel';
 
@@ -355,7 +355,7 @@ describe('custom scan', () => {
       input({ store: { customScan: custom, lastScanAt: null, hosts: [] } }),
       NOW
     );
-    expect(h.text).toBe('Click Scan to search 41 addresses, 192.168.1.10-50, on 3 ports.');
+    expect(h.text).toBe('Click Scan to search 41 addresses, 192.168.1.10-50, with 3 extra ports.');
 
     const portsOnly = headerState(
       input({
@@ -364,7 +364,7 @@ describe('custom scan', () => {
       NOW
     );
     expect(portsOnly.text).toBe(
-      'Click Scan to search 253 addresses on en0 (192.168.1.0/24), on 3 ports. This computer is 192.168.1.23.'
+      'Click Scan to search 253 addresses on en0 (192.168.1.0/24), with 3 extra ports. This computer is 192.168.1.23.'
     );
 
     const addressesOnly = headerState(
@@ -390,5 +390,62 @@ describe('custom scan', () => {
       NOW
     );
     expect(h.text).toBe('Click Scan to search 41 addresses, 192.168.1.10-50.');
+  });
+});
+
+describe('custom scan result after its own scan', () => {
+  const custom = {
+    addresses: '192.168.1.10-50',
+    ports: '',
+    summary: { addresses: 41, ports: null }
+  };
+
+  it('shows the host count and last scan time for the same target', () => {
+    const target = scanTargetKey('en0', '192.168.1.0/24', custom.addresses, custom.ports);
+    const h = headerState(
+      input({
+        store: {
+          customScan: custom,
+          lastScanAt: LAST_SCAN.toISOString(),
+          lastScanTarget: target,
+          lastScanHostCount: 4
+        }
+      }),
+      NOW
+    );
+    expect(h.text).toBe(`4 hosts in 192.168.1.10-50. Last scan today ${AT}.`);
+  });
+
+  it('goes back to the invitation when the target changed since the scan', () => {
+    const target = scanTargetKey('en0', '192.168.1.0/24', '192.168.1.10-20', '');
+    const h = headerState(
+      input({
+        store: {
+          customScan: custom,
+          lastScanAt: LAST_SCAN.toISOString(),
+          lastScanTarget: target,
+          lastScanHostCount: 4
+        }
+      }),
+      NOW
+    );
+    expect(h.text).toBe('Click Scan to search 41 addresses, 192.168.1.10-50.');
+  });
+
+  it('describes extra ports in the result sentence', () => {
+    const withPorts = { ...custom, ports: '22, 80, 443', summary: { addresses: 41, ports: 3 } };
+    const target = scanTargetKey('en0', '192.168.1.0/24', withPorts.addresses, withPorts.ports);
+    const h = headerState(
+      input({
+        store: {
+          customScan: withPorts,
+          lastScanAt: LAST_SCAN.toISOString(),
+          lastScanTarget: target,
+          lastScanHostCount: 4
+        }
+      }),
+      NOW
+    );
+    expect(h.text).toBe(`4 hosts in 192.168.1.10-50, with 3 extra ports. Last scan today ${AT}.`);
   });
 });

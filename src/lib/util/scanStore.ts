@@ -42,6 +42,10 @@ export interface ScanStoreState {
   lastScanCancelled: boolean;
   /** Custom addresses/ports set in the dialog; absent means defaults. */
   customScan?: CustomScanState | null;
+  /** Target key of the last completed scan, for the custom-scan header. */
+  lastScanTarget?: string | null;
+  /** Hosts found by that last scan (not the outside ones kept on screen). */
+  lastScanHostCount?: number | null;
 }
 
 type FavoriteHostSnapshots = Record<string, Host>;
@@ -393,7 +397,9 @@ const initialState: ScanStoreState = {
   selectedHostIp: null,
   lastScanAt: null,
   lastScanCancelled: false,
-  customScan: initialCustomScan
+  customScan: initialCustomScan,
+  lastScanTarget: null,
+  lastScanHostCount: null
 };
 
 function ipToNumber(ip: string): number {
@@ -417,7 +423,7 @@ function uniqueSortedIps(ips: string[]): string[] {
   return sortIps(Array.from(new Set(ips)));
 }
 
-function scanTargetKey(
+export function scanTargetKey(
   interfaceName: string,
   subnet?: string | null,
   customAddresses?: string | null,
@@ -623,6 +629,8 @@ function createScanStore() {
             stopping: false,
             lastScanAt: event.payload.completed_at,
             lastScanCancelled: wasCancelled,
+            lastScanTarget: completedTarget,
+            lastScanHostCount: event.payload.hosts.length,
             error: null
           };
         });
@@ -722,6 +730,13 @@ function createScanStore() {
           }
         }
 
+        const previousTargetIps = new Set(previous?.target_ips ?? []);
+        const previousScanHostCount = previous
+          ? previousTargetIps.size > 0
+            ? previous.hosts.filter((host) => previousTargetIps.has(host.ip)).length
+            : previous.hosts.length
+          : null;
+
         update((state) => {
           let knownHosts = previous ? sortHosts(previous.hosts) : [];
           for (const host of knownHosts) {
@@ -756,6 +771,8 @@ function createScanStore() {
             newHostIps: [],
             lastScanAt: previous?.completed_at || state.lastScanAt,
             lastScanCancelled: previous?.completed_at ? previous.cancelled : state.lastScanCancelled,
+            lastScanTarget: latestScanTarget,
+            lastScanHostCount: previousScanHostCount ?? state.lastScanHostCount ?? null,
             customScan: restoredCustomScan,
             loading: false,
             error: null

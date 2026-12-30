@@ -1,4 +1,4 @@
-use crate::custom_scan::{self, CustomScanInput, CustomScanSummary};
+use crate::custom_scan::{self, CustomScanError, CustomScanInput, CustomScanSummary};
 use crate::default_route;
 use crate::models::{
     Host, NetworkInterface, PortProfile, ScanErrorPayload, ScanOptions, ScanPhase, ScanProgress,
@@ -125,13 +125,13 @@ pub async fn get_network_interfaces() -> Result<Vec<NetworkInterface>, String> {
 }
 
 #[tauri::command]
-pub fn describe_custom_scan(input: CustomScanInput) -> Result<CustomScanSummary, String> {
+pub fn describe_custom_scan(input: CustomScanInput) -> Result<CustomScanSummary, CustomScanError> {
     let addresses = custom_scan::parse_address_option(input.addresses.as_deref())
         .map(|list| list.map(|items| items.len()))
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| CustomScanError::new("addresses", error))?;
     let ports = custom_scan::parse_port_option(input.ports.as_deref())
         .map(|list| list.map(|items| items.len()))
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| CustomScanError::new("ports", error))?;
     Ok(CustomScanSummary { addresses, ports })
 }
 
@@ -162,7 +162,25 @@ pub async fn start_scan(
 
         match outcome {
             Ok(Ok(scan_result)) => {
-                if let Err(error) = storage.save_scan_result(scan_result.clone()) {
+                let to_store = if scan_result.options.custom_addresses.is_some() {
+                    let previous = match storage.get_latest_scan() {
+                        Ok(previous) => previous,
+                        Err(error) => {
+                            log::warn!("Failed to read previous scan result: {}", error);
+                            None
+                        }
+                    };
+                    let mut stored = scan_result.clone();
+                    stored.hosts = custom_scan::merge_hosts_with_previous_scan(
+                        &scan_result.hosts,
+                        previous.as_ref(),
+                        &scan_result.target_ips,
+                    );
+                    stored
+                } else {
+                    scan_result.clone()
+                };
+                if let Err(error) = storage.save_scan_result(to_store) {
                     log::error!("Failed to persist scan result: {}", error);
                 }
                 let _ = app.emit_to("main", "scan-complete", scan_result);

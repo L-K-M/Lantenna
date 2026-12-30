@@ -50,7 +50,7 @@ import {
   wakingIp
 } from './actions';
 import { DEPTHS, SCOPES } from './choices';
-import { openCustomScanDialog } from './customScanDialog';
+import { customScanDialogOpen, openCustomScanDialog } from './customScanDialog';
 import { noteAlert, stopAlert } from './feedback';
 import { keyboardFocus, type FocusKind } from './focus';
 import { customNameFor, knownName } from './hostNames';
@@ -122,6 +122,8 @@ export interface CommandContext {
   model: HostModel;
   focus: FocusKind;
   modal: boolean;
+  /** The Custom Scan dialog is open (an HTML dialog, outside Osmium's alerts). */
+  customScanOpen: boolean;
   wakingIp: string | null;
   /** The document has text selected outside any field (pane values). */
   textSelected: boolean;
@@ -137,15 +139,24 @@ const modal: Readable<boolean> = readable(false, (set) => {
   return onModalChange(set);
 });
 
+const DIALOG_TEXT_EDIT_IDS: ReadonlySet<CommandId> = new Set([
+  'edit.undo',
+  'edit.cut',
+  'edit.copy',
+  'edit.paste',
+  'edit.selectAll'
+]);
+
 export const commandContext: Readable<CommandContext> = derived(
-  [scanStore, scanProgress, ui, hostModel, keyboardFocus, modal, wakingIp, textSelection],
-  ([$store, $progress, $ui, $model, $focus, $modal, $wakingIp, $textSelected]) => ({
+  [scanStore, scanProgress, ui, hostModel, keyboardFocus, modal, customScanDialogOpen, wakingIp, textSelection],
+  ([$store, $progress, $ui, $model, $focus, $modal, $customScanOpen, $wakingIp, $textSelected]) => ({
     store: $store,
     progress: $progress,
     ui: $ui,
     model: $model,
     focus: $focus,
     modal: $modal,
+    customScanOpen: $customScanOpen,
     wakingIp: $wakingIp,
     textSelected: $textSelected,
     shaded: $ui.shaded,
@@ -199,8 +210,12 @@ const dimmed = (title: string, extra: Partial<CommandInfo> = {}): CommandInfo =>
 /** What `ref` looks like and whether it can run in `ctx`. Pure. */
 export function describe(ref: CommandRef, ctx: CommandContext, place: CommandPlace = 'menubar'): CommandInfo {
   const info = describeIgnoringModal(ref, ctx, place);
-  // Mac OS 8 dims every menu item while an alert is up.
-  return ctx.modal && info.enabled ? { ...info, enabled: false } : info;
+  // Mac OS 8 dims every menu item while an alert is up. The Custom
+  // Scan dialog also holds the page, but its two text fields still need
+  // the Edit commands for clipboard and selection.
+  const blocked =
+    ctx.modal || (ctx.customScanOpen && !(DIALOG_TEXT_EDIT_IDS.has(ref.id) && ctx.focus === 'text'));
+  return blocked && info.enabled ? { ...info, enabled: false } : info;
 }
 
 function describeIgnoringModal(ref: CommandRef, ctx: CommandContext, place: CommandPlace): CommandInfo {

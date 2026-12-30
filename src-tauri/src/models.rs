@@ -114,8 +114,8 @@ pub struct ScanOptions {
     /// interface's subnet and the chosen depth.
     #[serde(default)]
     pub custom_addresses: Option<String>,
-    /// Raw text from the Custom Scan dialog. Empty or missing uses the
-    /// chosen depth's port profile.
+    /// Extra ports from the Custom Scan dialog, asked in addition to the
+    /// chosen depth's port profile. Empty or missing means none.
     #[serde(default)]
     pub custom_ports: Option<String>,
 }

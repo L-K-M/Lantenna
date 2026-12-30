@@ -1,25 +1,36 @@
 <!--
-  Scan > Custom Scan…: sets the raw addresses and ports passed to the Rust
-  scanner. Empty fields mean the chosen interface's network or the chosen
-  depth's ports. Use Defaults clears both. The backend validates the text
-  and returns an error naming the wrong part; the dialog stays open so it
-  can be corrected.
+  Scan > Custom Scan…: sets the raw addresses and extra ports passed to
+  the Rust scanner. It is drawn as an Osmium window and uses pushButton
+  and bindDialogKeys, with a clear native dialog layer instead of a veil.
+  Empty fields mean the chosen interface's network and the chosen depth's
+  ports. Scan validates, takes the values over and starts a scan; Use
+  Defaults clears both and closes. Rust names the field at fault, whose
+  error appears under it, focused with its text selected.
 -->
 <svelte:options runes={true} />
 
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { get } from 'svelte/store';
+  import { bindDialogKeys, mountWindow, pushButton, type OsmiumWindow } from 'osmium-ui';
   import { closeCustomScanDialog, customScanDialogOpen } from '#lib/app/customScanDialog.ts';
   import { TauriService } from '#lib/tauri.ts';
   import { errorMessage } from '#lib/util/errors.ts';
   import { scanStore } from '#lib/util/scanStore.ts';
 
   let dialog: HTMLDialogElement;
+  let windowHost: HTMLDivElement;
   let addressesField: HTMLInputElement;
+  let portsField: HTMLInputElement;
+  let defaultsButton: HTMLButtonElement;
+  let cancelButton: HTMLButtonElement;
+  let scanButton: HTMLButtonElement;
+  let osmWindow: OsmiumWindow | null = null;
+
   let addresses = $state('');
   let ports = $state('');
-  let error = $state('');
+  let errorField = $state<'addresses' | 'ports' | null>(null);
+  let errorText = $state('');
   let busy = $state(false);
 
   const open = $derived($customScanDialogOpen);
@@ -42,7 +53,8 @@
       const current = get(scanStore).customScan;
       addresses = current?.addresses ?? '';
       ports = current?.ports ?? '';
-      error = '';
+      errorField = null;
+      errorText = '';
       busy = false;
       if (dialog) show(dialog);
       void tick().then(() => {
@@ -53,29 +65,50 @@
     }
   });
 
-  async function submit(event: SubmitEvent): Promise<void> {
-    event.preventDefault();
-    if (busy) return;
+  function fieldError(caught: unknown): { field: 'addresses' | 'ports'; message: string } {
+    if (caught && typeof caught === 'object') {
+      const record = caught as Record<string, unknown>;
+      if (
+        typeof record.message === 'string' &&
+        (record.field === 'addresses' || record.field === 'ports')
+      ) {
+        return { field: record.field, message: record.message };
+      }
+    }
+    return {
+      field: 'addresses',
+      message: errorMessage(caught, 'Lantenna couldn’t read these addresses and ports.')
+    };
+  }
 
+  async function submitScan(): Promise<void> {
+    if (busy) return;
     const nextAddresses = addresses.trim();
     const nextPorts = ports.trim();
-    if (!nextAddresses && !nextPorts) {
-      scanStore.setCustomScan(null);
-      closeCustomScanDialog();
-      return;
-    }
-
     busy = true;
-    error = '';
+    errorField = null;
+    errorText = '';
+
     try {
-      const summary = await TauriService.describeCustomScan({
-        addresses: nextAddresses || null,
-        ports: nextPorts || null
-      });
-      scanStore.setCustomScan({ addresses: nextAddresses, ports: nextPorts, summary });
+      if (!nextAddresses && !nextPorts) {
+        scanStore.setCustomScan(null);
+      } else {
+        const summary = await TauriService.describeCustomScan({
+          addresses: nextAddresses || null,
+          ports: nextPorts || null
+        });
+        scanStore.setCustomScan({ addresses: nextAddresses, ports: nextPorts, summary });
+      }
       closeCustomScanDialog();
+      void scanStore.startScan();
     } catch (caught) {
-      error = errorMessage(caught, 'Lantenna couldn’t read these addresses and ports.');
+      const problem = fieldError(caught);
+      errorField = problem.field;
+      errorText = problem.message;
+      await tick();
+      const field = problem.field === 'ports' ? portsField : addressesField;
+      field?.focus();
+      field?.select();
     } finally {
       busy = false;
     }
@@ -94,163 +127,166 @@
     event.preventDefault();
     closeCustomScanDialog();
   }
+
+  onMount(() => {
+    osmWindow = mountWindow(windowHost, { title: 'Custom Scan', activation: 'manual' });
+    pushButton(defaultsButton, useDefaults);
+    pushButton(cancelButton, cancel);
+    pushButton(scanButton, () => void submitScan());
+    const unbindKeys = bindDialogKeys(scanButton, cancelButton, {
+      ok: () => void submitScan(),
+      cancel,
+      active: () => get(customScanDialogOpen)
+    });
+
+    return () => {
+      unbindKeys();
+      osmWindow?.destroy();
+      osmWindow = null;
+    };
+  });
 </script>
 
 <dialog
   class="lan-custom-dialog"
-  aria-labelledby="lan-custom-title"
+  aria-label="Custom Scan"
   bind:this={dialog}
   oncancel={onCancel}
   onclose={() => {
     if (get(customScanDialogOpen)) closeCustomScanDialog();
   }}
 >
-  <form class="lan-custom-form" onsubmit={submit}>
-    <h2 id="lan-custom-title">Custom Scan</h2>
-    <p class="lan-custom-intro">
-      Leave a field empty for the selected interface’s network or the selected depth’s ports. Only private network
-      addresses are scanned.
-    </p>
+  <div class="lan-custom-window" bind:this={windowHost}>
+    <div class="lan-custom-form">
+      <label class="lan-custom-label" for="lan-custom-addresses">Addresses</label>
+      <input
+        id="lan-custom-addresses"
+        class="osm-edit lan-custom-input"
+        type="text"
+        autocomplete="off"
+        autocapitalize="off"
+        spellcheck="false"
+        aria-invalid={errorField === 'addresses' ? 'true' : undefined}
+        aria-describedby={errorField === 'addresses'
+          ? 'lan-custom-addresses-error lan-custom-addresses-help'
+          : 'lan-custom-addresses-help'}
+        bind:this={addressesField}
+        bind:value={addresses}
+      />
+      {#if errorField === 'addresses'}
+        <p id="lan-custom-addresses-error" class="osm-small lan-custom-error" role="alert">{errorText}</p>
+      {/if}
+      <p id="lan-custom-addresses-help" class="osm-small lan-custom-help">
+        For example 192.168.1.10-50 or 10.0.5.0/24. Leave empty for the whole network.
+      </p>
 
-    <label for="lan-custom-addresses">Addresses</label>
-    <input
-      id="lan-custom-addresses"
-      class="osm-edit lan-custom-input"
-      type="text"
-      autocomplete="off"
-      autocapitalize="off"
-      spellcheck="false"
-      placeholder="e.g. 192.168.1.10-50"
-      aria-describedby="lan-custom-addresses-help"
-      bind:this={addressesField}
-      bind:value={addresses}
-    />
-    <p id="lan-custom-addresses-help" class="lan-custom-help">
-      Single addresses, ranges or a CIDR block, separated by commas.
-    </p>
+      <label class="lan-custom-label" for="lan-custom-ports">Extra ports</label>
+      <input
+        id="lan-custom-ports"
+        class="osm-edit lan-custom-input"
+        type="text"
+        autocomplete="off"
+        autocapitalize="off"
+        spellcheck="false"
+        aria-invalid={errorField === 'ports' ? 'true' : undefined}
+        aria-describedby={errorField === 'ports'
+          ? 'lan-custom-ports-error lan-custom-ports-help'
+          : 'lan-custom-ports-help'}
+        bind:this={portsField}
+        bind:value={ports}
+      />
+      {#if errorField === 'ports'}
+        <p id="lan-custom-ports-error" class="osm-small lan-custom-error" role="alert">{errorText}</p>
+      {/if}
+      <p id="lan-custom-ports-help" class="osm-small lan-custom-help">
+        For example 8123 or 8000-8100, in addition to the ports of the chosen depth.
+      </p>
 
-    <label for="lan-custom-ports">Ports</label>
-    <input
-      id="lan-custom-ports"
-      class="osm-edit lan-custom-input"
-      type="text"
-      autocomplete="off"
-      autocapitalize="off"
-      spellcheck="false"
-      placeholder="e.g. 22, 80, 8000-8100"
-      aria-describedby="lan-custom-ports-help"
-      bind:value={ports}
-    />
-    <p id="lan-custom-ports-help" class="lan-custom-help">Single ports or ranges, separated by commas.</p>
-
-    {#if error}
-      <p class="lan-custom-error" role="alert">{error}</p>
-    {/if}
-
-    <div class="lan-custom-actions">
-      <button type="button" class="lan-dialog-button" onclick={useDefaults}>Use Defaults</button>
-      <span class="lan-custom-spacer"></span>
-      <button type="button" class="lan-dialog-button" onclick={cancel}>Cancel</button>
-      <button type="submit" class="lan-dialog-button" disabled={busy}>OK</button>
+      <div class="lan-custom-actions">
+        <button type="button" class="osm-button" bind:this={defaultsButton}>Use Defaults</button>
+        <span class="lan-custom-spacer"></span>
+        <button type="button" class="osm-button" bind:this={cancelButton}>Cancel</button>
+        <button
+          type="button"
+          class="osm-button osm-default"
+          disabled={busy}
+          bind:this={scanButton}>Scan</button
+        >
+      </div>
     </div>
-  </form>
+  </div>
 </dialog>
 
 <style>
   .lan-custom-dialog {
-    width: min(460px, calc(100vw - 32px));
+    width: min(480px, calc(100vw - 32px));
+    height: 230px;
     margin: auto;
     padding: 0;
-    border: 1px solid #000;
+    border: 0;
     border-radius: 0;
-    background: #fff;
+    background: transparent;
     color: #000;
-    box-shadow: 2px 2px 0 #000;
-    font: var(--osm-font-system);
+    overflow: visible;
   }
 
   .lan-custom-dialog::backdrop {
-    background: rgba(0, 0, 0, 0.25);
+    background: transparent;
+  }
+
+  .lan-custom-window {
+    position: relative;
+    width: 100%;
+    height: 100%;
+  }
+
+  .lan-custom-window :global(.osm-stripes-l) {
+    left: 4px;
+  }
+
+  .lan-custom-window :global(.osm-stripes-r) {
+    right: 4px;
   }
 
   .lan-custom-form {
-    padding: 12px 16px 14px;
+    position: absolute;
+    inset: 0;
+    padding: 11px 14px 10px;
+    display: flex;
+    flex-direction: column;
+    box-sizing: border-box;
   }
 
-  h2 {
-    margin: 0 0 8px;
-    font: inherit;
-    font-weight: bold;
-  }
-
-  .lan-custom-intro {
-    margin: 0 0 12px;
-    color: #333;
-  }
-
-  label {
-    display: block;
-    margin-bottom: 3px;
+  .lan-custom-label {
+    margin: 0 0 2px;
+    font: var(--osm-font-system);
   }
 
   .lan-custom-input {
     display: block;
     width: 100%;
-    height: 22px;
     box-sizing: border-box;
   }
 
-  .lan-custom-help {
-    margin: 3px 0 10px;
-    color: #555;
-    font: var(--osm-font-caption);
+  .lan-custom-error {
+    margin: 2px 0 0;
+    color: #000;
+    font-weight: 700;
   }
 
-  .lan-custom-error {
-    margin: 0 0 10px;
-    padding: 6px 8px;
-    border: 1px solid #000;
-    background: #fff;
+  .lan-custom-help {
+    margin: 2px 0 7px;
     color: #000;
-    font-weight: bold;
   }
 
   .lan-custom-actions {
     display: flex;
     align-items: center;
-    gap: 8px;
-    margin-top: 14px;
+    gap: 10px;
+    margin-top: auto;
   }
 
   .lan-custom-spacer {
     flex: 1;
-  }
-
-  .lan-dialog-button {
-    min-width: 72px;
-    padding: 4px 12px;
-    border: 1px solid #000;
-    border-radius: 3px;
-    background: #fff;
-    color: #000;
-    box-shadow: 1px 1px 0 #000;
-    font: var(--osm-font-system);
-    cursor: default;
-  }
-
-  .lan-dialog-button:active:not(:disabled) {
-    box-shadow: none;
-    transform: translate(1px, 1px);
-  }
-
-  .lan-dialog-button:focus-visible {
-    outline: 2px solid var(--osm-focus-ring);
-    outline-offset: 2px;
-  }
-
-  .lan-dialog-button:disabled {
-    color: #888;
-    border-color: #888;
-    box-shadow: 1px 1px 0 #888;
   }
 </style>

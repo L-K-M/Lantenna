@@ -14,6 +14,7 @@ import {
   type SpecEntry
 } from './commands';
 import { EN0, EN7, context, host, row, selecting } from './commands.fixture';
+import { closeCustomScanDialog, openCustomScanDialog } from './customScanDialog';
 
 let alert: OsmiumAlert | null = null;
 
@@ -22,6 +23,31 @@ afterEach(async () => {
   await alert?.result;
   alert = null;
   setBalloonHelp('hidden');
+});
+
+it('treats the Custom Scan dialog as modal, except for text editing in its fields', () => {
+  const dialogOpen = context({ customScanOpen: true, focus: 'other' });
+  expect(describe(ref('scan.toggle'), dialogOpen).enabled).toBe(false);
+  expect(describe(ref('app.quit'), dialogOpen).enabled).toBe(false);
+  expect(describe(ref('edit.paste'), dialogOpen).enabled).toBe(false);
+
+  const editing = context({ customScanOpen: true, focus: 'text' });
+  expect(describe(ref('scan.toggle'), editing).enabled).toBe(false);
+  expect(describe(ref('edit.cut'), editing).enabled).toBe(true);
+  expect(describe(ref('edit.copy'), editing).enabled).toBe(true);
+  expect(describe(ref('edit.paste'), editing).enabled).toBe(true);
+  expect(describe(ref('edit.selectAll'), editing).enabled).toBe(true);
+  expect(describe(ref('edit.undo'), editing).enabled).toBe(true);
+  expect(describe(ref('edit.copyIp'), editing).enabled).toBe(false);
+});
+
+it('reads the open Custom Scan dialog from its store as modal', () => {
+  openCustomScanDialog();
+  expect(get(commandContext).customScanOpen).toBe(true);
+  expect(describe(ref('app.about'), get(commandContext)).enabled).toBe(false);
+  closeCustomScanDialog();
+  expect(get(commandContext).customScanOpen).toBe(false);
+  expect(describe(ref('app.about'), get(commandContext)).enabled).toBe(true);
 });
 
 it('sees an alert that opened while nothing read the context', async () => {

@@ -755,15 +755,18 @@ describe('seeding', () => {
 });
 
 
-it('describes custom ranges and runs a custom scan over only those addresses and ports', async () => {
+it('describes custom ranges and adds extra ports to the chosen depth', async () => {
   const { backend, sent } = setup('?speed=0');
 
   await expect(
     backend.handle('describe_custom_scan', { input: { addresses: '192.168.1.300', ports: null } })
-  ).rejects.toBe('192.168.1.300 is not an address');
+  ).rejects.toEqual({ field: 'addresses', message: '192.168.1.300 is not an address' });
+  await expect(
+    backend.handle('describe_custom_scan', { input: { addresses: null, ports: '70000' } })
+  ).rejects.toEqual({ field: 'ports', message: '70000 is not a port' });
   await expect(
     backend.handle('describe_custom_scan', { input: { addresses: '8.8.8.8', ports: null } })
-  ).rejects.toContain('Lantenna looks at your own network.');
+  ).rejects.toMatchObject({ field: 'addresses', message: expect.stringContaining('Lantenna looks at your own network.') });
 
   await expect(
     backend.handle('describe_custom_scan', {
@@ -783,8 +786,7 @@ it('describes custom ranges and runs a custom scan over only those addresses and
   expect(complete.target_ips).toEqual(['192.168.1.10', '192.168.1.11', '192.168.1.12']);
   expect(complete.options.custom_addresses).toBe('192.168.1.10-12');
   expect(complete.options.custom_ports).toBe('22, 8000-8001');
-  for (const host of complete.hosts) {
-    expect(host.ip >= '192.168.1.10' && host.ip <= '192.168.1.12').toBe(true);
-    for (const port of host.open_ports) expect([22, 8000, 8001]).toContain(port.port);
-  }
+  expect(complete.hosts.map((host) => host.ip)).toEqual(['192.168.1.10', '192.168.1.12']);
+  const nas = complete.hosts.find((host) => host.ip === '192.168.1.10');
+  expect(nas?.open_ports.some((port) => port.port === 80)).toBe(true);
 });

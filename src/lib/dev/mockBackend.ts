@@ -224,10 +224,19 @@ function mockParsePorts(input: string): number[] {
 function mockDescribeCustom(input: CustomScanInput): { addresses: number | null; ports: number | null } {
   const addressesText = input.addresses?.trim() ?? '';
   const portsText = input.ports?.trim() ?? '';
-  return {
-    addresses: addressesText ? mockParseAddresses(addressesText).length : null,
-    ports: portsText ? mockParsePorts(portsText).length : null
-  };
+  let addresses: number | null = null;
+  let ports: number | null = null;
+  try {
+    if (addressesText) addresses = mockParseAddresses(addressesText).length;
+  } catch (error) {
+    throw { field: 'addresses', message: String(error) };
+  }
+  try {
+    if (portsText) ports = mockParsePorts(portsText).length;
+  } catch (error) {
+    throw { field: 'ports', message: String(error) };
+  }
+  return { addresses, ports };
 }
 
 export interface Scenario {
@@ -1197,6 +1206,14 @@ export class MockBackend {
     for (const host of networkFor(subnet, this.scenario.platform)) if (host.awake) network.set(host.ip, host);
 
     const profile = options.port_profile;
+    const depthPorts = portsForProfile(profile);
+    const profilePorts = customPortList
+      ? [...new Set([...depthPorts, ...customPortList])].sort((a, b) => a - b)
+      : depthPorts;
+    const sweepPorts =
+      customPortList && customPortList.length <= 16
+        ? [...new Set([...DISCOVERY_PORTS, ...customPortList])]
+        : DISCOVERY_PORTS;
     const seenAt = () => new Date(this.deps.now()).toISOString();
     const found = new Map<string, NetworkHost>();
     const answered = new Set<string>();
@@ -1225,7 +1242,7 @@ export class MockBackend {
         if (!host || host.via !== 'sweep') continue;
         found.set(ip, host);
         answered.add(ip);
-        probedOn.set(ip, customPortList ?? DISCOVERY_PORTS);
+        probedOn.set(ip, sweepPorts);
         this.deps.emit('host-found', reportedHost(host, profile, 'discovery', seenAt()));
       }
 
@@ -1305,7 +1322,6 @@ export class MockBackend {
     if (!cancelled() && live.length > 0) {
       const liveTotal = live.length;
       const portStep = Math.max(1, Math.ceil(liveTotal / 25));
-      const profilePorts = customPortList ?? portsForProfile(profile);
       this.progress('scan-progress', { phase: 'ports', scanned: 0, total: liveTotal, found: liveTotal, running: true, current_ip: null });
 
       let probed = 0;
@@ -1314,9 +1330,8 @@ export class MockBackend {
         const next = this.nextStop('ports', probed, portStep, liveTotal);
         for (const host of live.slice(probed, next)) {
           probedOn.set(host.ip, profilePorts);
-          const discoveryPorts = customPortList ?? DISCOVERY_PORTS;
           const probedPorts = answered.has(host.ip)
-            ? profilePorts.filter((port) => !discoveryPorts.includes(port))
+            ? profilePorts.filter((port) => !sweepPorts.includes(port))
             : profilePorts;
           if (host.ports.some((spec) => probedPorts.includes(spec.port))) {
             this.deps.emit('host-found', reportedHost(host, profile, 'ports', seenAt()));

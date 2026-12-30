@@ -34,27 +34,41 @@ use tokio::time::{sleep, timeout, Duration};
 /// SYNs still turn up in the ARP table read right after the sweep.
 const DISCOVERY_PORTS: [u16; 5] = [22, 80, 443, 445, 62078];
 
-/// A short custom port list joins the discovery sweep, so a device that
+/// A short extra-port list joins the discovery sweep, so a device that
 /// only answers on one of those ports is still found. A longer list would
 /// make sweeping every empty address expensive; it is kept for the port
 /// phase on hosts that were found.
-const MAX_CUSTOM_SWEEP_PORTS: usize = 16;
+const MAX_EXTRA_SWEEP_PORTS: usize = 16;
 
-/// The ports the first sweep probes for `custom_ports` (None means a
-/// default scan). Up to 16 custom ports are added to `DISCOVERY_PORTS`;
+/// The ports the first sweep probes for `extra_ports` (None means a
+/// default scan). Up to 16 extra ports are added to `DISCOVERY_PORTS`;
 /// longer lists sweep only `DISCOVERY_PORTS`.
-fn discovery_sweep_ports(custom_ports: Option<&[u16]>) -> Vec<u16> {
+fn discovery_sweep_ports(extra_ports: Option<&[u16]>) -> Vec<u16> {
     let mut ports = DISCOVERY_PORTS.to_vec();
-    let Some(custom) = custom_ports else {
+    let Some(extra) = extra_ports else {
         return ports;
     };
-    if custom.len() > MAX_CUSTOM_SWEEP_PORTS {
+    if extra.len() > MAX_EXTRA_SWEEP_PORTS {
         return ports;
     }
-    for &port in custom {
+    for &port in extra {
         if !ports.contains(&port) {
             ports.push(port);
         }
+    }
+    ports
+}
+
+/// The chosen depth's ports plus any extra ports, sorted and unique.
+fn scan_ports_for_profile(profile: &PortProfile, extra_ports: Option<&[u16]>) -> Vec<u16> {
+    let mut ports = ports_for_profile(profile);
+    if let Some(extra) = extra_ports {
+        for &port in extra {
+            if !ports.contains(&port) {
+                ports.push(port);
+            }
+        }
+        ports.sort_unstable();
     }
     ports
 }
@@ -377,15 +391,11 @@ where
     let discovery_port_count = sweep_port_list.len();
     let discovery_ports = Arc::new(sweep_port_list.clone());
     let discovery_concurrency = (global_connection_limit / discovery_port_count).max(1) * 2;
-    let custom_port_filter = custom_ports
-        .as_ref()
-        .map(|ports| Arc::new(ports.iter().copied().collect::<HashSet<u16>>()));
 
     report_progress(scan_progress(ScanPhase::Discovery, 0, total, 0, true, None));
 
     let mut sweep = stream::iter(targets.into_iter().map(|ip| {
         let discovery_ports = discovery_ports.clone();
-        let custom_port_filter = custom_port_filter.clone();
         let cancel_flag = cancel_flag.clone();
         let connection_semaphore = connection_semaphore.clone();
         async move {
@@ -393,7 +403,7 @@ where
                 return (ip, None);
             }
 
-            let (mut open_ports, reachable) = scan_open_ports(
+            let (open_ports, reachable) = scan_open_ports(
                 ip,
                 discovery_ports,
                 timeout_duration,
@@ -405,9 +415,6 @@ where
             .await;
             if !reachable {
                 return (ip, None);
-            }
-            if let Some(allowed) = &custom_port_filter {
-                open_ports.retain(|port| allowed.contains(&port.port));
             }
 
             let name = resolve_hostname_with_timeout(ip, HOSTNAME_LOOKUP_TIMEOUT).await;
@@ -508,9 +515,7 @@ where
     // Phase 2: run the chosen profile against live hosts only.
     let live_total = hosts.len();
     if !is_cancelled() && live_total > 0 {
-        let profile_ports = custom_ports
-            .clone()
-            .unwrap_or_else(|| ports_for_profile(&options.port_profile));
+        let profile_ports = scan_ports_for_profile(&options.port_profile, custom_ports.as_deref());
         let unprobed_ports = Arc::new(
             profile_ports
                 .iter()
@@ -2934,6 +2939,17 @@ mod tests {
             discovery_sweep_ports(Some(&seventeen)),
             DISCOVERY_PORTS.to_vec()
         );
+    }
+
+    #[test]
+    fn extra_ports_are_added_to_the_chosen_depth() {
+        let quick = ports_for_profile(&PortProfile::Quick);
+        let extra = [quick[0], 65000, 65001];
+        let with_extra = scan_ports_for_profile(&PortProfile::Quick, Some(&extra));
+        assert!(with_extra.contains(&65000));
+        assert!(with_extra.contains(&65001));
+        assert_eq!(with_extra.len(), quick.len() + 2);
+        assert!(with_extra.windows(2).all(|pair| pair[0] < pair[1]));
     }
 
     #[test]
