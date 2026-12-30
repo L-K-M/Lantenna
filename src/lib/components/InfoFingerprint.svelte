@@ -30,6 +30,15 @@
   export function confidencePercent(fp: DeviceFingerprint): number {
     return Number.isFinite(fp.confidence) ? Math.min(100, Math.max(0, Math.round(fp.confidence))) : 0;
   }
+
+  /** Qualitative confidence: the backend score is a sum of clue boosts,
+   * not a calibrated probability, so the panel shows a coarse label
+   * rather than a percent. */
+  export function confidenceLabel(percent: number): 'Low' | 'Medium' | 'High' {
+    if (percent >= 80) return 'High';
+    if (percent >= 50) return 'Medium';
+    return 'Low';
+  }
 </script>
 
 <script lang="ts">
@@ -47,6 +56,7 @@
   const fp = $derived(row?.host.fingerprint ?? null);
   const notes = $derived(notesText(fp));
   const percent = $derived(fp ? confidencePercent(fp) : null);
+  const label = $derived(percent === null ? 'n/a' : confidenceLabel(percent));
 
   onMount(() => {
     view = mountTextView(notesHost, {
@@ -97,10 +107,11 @@
             aria-valuemin="0"
             aria-valuemax="100"
             aria-valuenow={percent}
+            aria-valuetext={label}
             style:--osm-value={percent / 100}
           >
             <div class="osm-progress-track"><div class="osm-progress-fill"></div></div>
-          </div><span class="lan-percent" aria-hidden="true">{percent}%</span>
+          </div><span class="lan-confidence-label" aria-hidden="true">{label}</span>
         </div>
       {/if}
     </div>
@@ -163,7 +174,8 @@
     margin-top: 2px;
   }
 
-  .lan-percent {
+  .lan-confidence-label {
+    flex: none;
     margin-left: 6px;
   }
 
