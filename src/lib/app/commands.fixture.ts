@@ -153,6 +153,7 @@ export interface ContextParts {
   wakingIp?: string | null;
   textSelected?: boolean;
   platform?: Platform;
+  hasHostHistory?: boolean;
 }
 
 /** An idle Linux context with one interface and nothing selected, with
@@ -172,7 +173,8 @@ export function context(parts: ContextParts = {}): CommandContext {
     wakingIp: parts.wakingIp ?? null,
     textSelected: parts.textSelected ?? false,
     shaded: ui.shaded,
-    platform: parts.platform ?? 'linux'
+    platform: parts.platform ?? 'linux',
+    hasHostHistory: parts.hasHostHistory ?? false
   };
 }
 

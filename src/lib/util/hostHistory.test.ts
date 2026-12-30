@@ -65,7 +65,9 @@ describe('host history', () => {
       seenCount: 1,
       lastPortsByProfile: { standard: [80, 631] },
       openedPorts: [],
-      noLongerFoundPorts: []
+      openedPortsCount: 0,
+      noLongerFoundPorts: [],
+      noLongerFoundPortsCount: 0
     });
     expect(historyNotesFor(first, printer)).toBe(
       `First seen ${formatLongDate('2026-09-27T13:00:00Z')}; seen once.`
@@ -87,7 +89,9 @@ describe('host history', () => {
       lastIp: '192.168.1.50',
       seenCount: 2,
       openedPorts: [22],
-      noLongerFoundPorts: [631]
+      openedPortsCount: 1,
+      noLongerFoundPorts: [631],
+      noLongerFoundPortsCount: 1
     });
     expect(historyNotesFor(second, withChange)).toContain('seen 2 times');
     expect(historyNotesFor(second, withChange)).toContain(
@@ -199,6 +203,117 @@ describe('host history', () => {
     expect(historyIdentity(host('192.168.1.40'))).toBe('ip:192.168.1.40');
   });
 
+  it('shows at most 12 changed ports per kind and stores only what the note shows plus counts', () => {
+    const printer = host('192.168.1.31', 'AA:BB:CC:DD:EE:31');
+    const id = historyIdentity(printer);
+    const start = recordHosts(empty(), [printer], '2026-09-27T13:00:00Z', 'standard');
+    const widePorts = Array.from({ length: 100 }, (_, index) => 8000 + index);
+    const wide = host('192.168.1.31', 'AA:BB:CC:DD:EE:31', widePorts);
+    const opened = recordHosts(start, [wide], '2026-09-28T13:00:00Z', 'standard');
+
+    expect(opened.hosts[id]).toMatchObject({
+      openedPorts: widePorts.slice(0, 12),
+      openedPortsCount: 100,
+      noLongerFoundPorts: [],
+      noLongerFoundPortsCount: 0
+    });
+    expect(opened.hosts[id]!.openedPorts).toHaveLength(12);
+    expect(opened.hosts[id]!.lastPortsByProfile.standard).toHaveLength(100);
+    expect(historyNotesFor(opened, wide)).toContain(
+      'Ports changed since the previous scan: opened 8000, 8001, 8002, 8003, 8004, 8005, 8006, 8007, 8008, 8009, 8010, 8011 and 88 more.'
+    );
+
+    const closed = recordHosts(opened, [printer], '2026-09-29T13:00:00Z', 'standard');
+    expect(closed.hosts[id]).toMatchObject({
+      openedPorts: [],
+      openedPortsCount: 0,
+      noLongerFoundPorts: widePorts.slice(0, 12),
+      noLongerFoundPortsCount: 100
+    });
+    expect(historyNotesFor(closed, printer)).toContain(
+      'no longer found 8000, 8001, 8002, 8003, 8004, 8005, 8006, 8007, 8008, 8009, 8010, 8011 and 88 more.'
+    );
+
+    const oneMore = host(
+      '192.168.1.31',
+      'AA:BB:CC:DD:EE:31',
+      Array.from({ length: 13 }, (_, index) => index + 1)
+    );
+    const singleton = recordHosts(start, [oneMore], '2026-09-28T13:00:00Z', 'standard');
+    expect(singleton.hosts[id]!.openedPorts).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    expect(singleton.hosts[id]!.openedPortsCount).toBe(13);
+    expect(historyNotesFor(singleton, oneMore)).toContain('opened 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 and 1 more.');
+  });
+
+  it('keeps no port list and no changes for a device with more than 500 open ports', () => {
+    const printer = host('192.168.1.31', 'AA:BB:CC:DD:EE:31', [80]);
+    const id = historyIdentity(printer);
+    const before = recordHosts(empty(), [printer], '2026-09-27T13:00:00Z', 'standard');
+    const manyPorts = Array.from({ length: 501 }, (_, index) => index + 1);
+    const many = host('192.168.1.31', 'AA:BB:CC:DD:EE:31', manyPorts);
+    const big = recordHosts(before, [many], '2026-09-28T13:00:00Z', 'standard');
+
+    expect(big.hosts[id]).toMatchObject({
+      seenCount: 2,
+      lastPortsByProfile: {},
+      openedPorts: [],
+      openedPortsCount: 0,
+      noLongerFoundPorts: [],
+      noLongerFoundPortsCount: 0
+    });
+    expect(big.hosts[id]!.lastPortsByProfile).toEqual({});
+    expect(historyNotesFor(big, many)).not.toContain('Ports changed');
+
+    const small = host('192.168.1.31', 'AA:BB:CC:DD:EE:31', [22, 80]);
+    const after = recordHosts(big, [small], '2026-09-29T13:00:00Z', 'standard');
+    expect(after.hosts[id]).toMatchObject({
+      lastPortsByProfile: { standard: [22, 80] },
+      openedPorts: [],
+      openedPortsCount: 0,
+      noLongerFoundPorts: [],
+      noLongerFoundPortsCount: 0
+    });
+    expect(historyNotesFor(after, small)).not.toContain('Ports changed');
+
+    const later = recordHosts(after, [printer], '2026-09-30T13:00:00Z', 'standard');
+    expect(historyNotesFor(later, printer)).toContain('no longer found 22.');
+  });
+
+  it('ignores non-identity host keys such as __proto__', () => {
+    const entry = {
+      firstSeen: '2026-09-27T13:00:00Z',
+      lastSeen: '2026-09-27T13:00:00Z',
+      lastIp: '192.168.1.1',
+      seenCount: 1,
+      lastPortsByProfile: {},
+      openedPorts: [],
+      noLongerFoundPorts: []
+    };
+    const parsed = parseHistoryDocument(
+      JSON.parse(
+        JSON.stringify({
+          version: 1,
+          lastScanAt: null,
+          sharedMacs: [],
+          hosts: {
+            ['__proto__']: entry,
+            constructor: entry,
+            'mac:aa:bb:cc:dd:ee:01': entry,
+            'mac:AA-BB-CC-DD-EE-01': entry,
+            'mac:AA:BB:CC:DD:EE:01': { ...entry, lastIp: '192.168.1.2' },
+            'ip:192.168.1.2/24': entry,
+            'ip:192.168.1.2': { ...entry, lastIp: '192.168.1.3' }
+          }
+        })
+      )
+    );
+
+    expect(Object.getPrototypeOf(parsed.hosts)).toBe(Object.prototype);
+    expect(Object.keys(parsed.hosts).sort()).toEqual(['ip:192.168.1.2', 'mac:AA:BB:CC:DD:EE:01']);
+    expect(parsed.hosts['mac:AA:BB:CC:DD:EE:01']!.lastIp).toBe('192.168.1.2');
+    expect(parsed.hosts['ip:192.168.1.2']!.lastIp).toBe('192.168.1.3');
+  });
+
   it('drops malformed stored entries without throwing and reads missing sharedMacs', () => {
     const parsed = parseHistoryDocument({
       version: 1,
@@ -214,21 +329,74 @@ describe('host history', () => {
           noLongerFoundPorts: [22]
         },
         'mac:AA:BB:CC:DD:EE:02': { firstSeen: 7, lastSeen: 'x' },
+        'ip:192.168.1.2': {
+          firstSeen: '2026-09-27T13:00:00Z',
+          lastSeen: '2026-09-27T13:00:00Z',
+          lastIp: '192.168.1.2',
+          seenCount: 1,
+          lastPortsByProfile: {
+            standard: Array.from({ length: 501 }, (_, index) => index + 1),
+            quick: [80]
+          },
+          openedPorts: Array.from({ length: 20 }, (_, index) => 1000 + index),
+          noLongerFoundPorts: [22, 23]
+        },
         broken: 'not an object'
       },
       sharedMacs: ['mac:02:11:22:33:44:55', 'ip:192.168.1.1', 7]
     });
 
     expect(parsed.sharedMacs).toEqual(['mac:02:11:22:33:44:55']);
-    expect(Object.keys(parsed.hosts)).toEqual(['mac:AA:BB:CC:DD:EE:01']);
+    expect(Object.keys(parsed.hosts).sort()).toEqual(['ip:192.168.1.2', 'mac:AA:BB:CC:DD:EE:01']);
     expect(parsed.hosts['mac:AA:BB:CC:DD:EE:01']).toMatchObject({
       lastPortsByProfile: { standard: [80] },
       openedPorts: [],
-      noLongerFoundPorts: [22]
+      openedPortsCount: 0,
+      noLongerFoundPorts: [22],
+      noLongerFoundPortsCount: 1
+    });
+    expect(parsed.hosts['ip:192.168.1.2']).toMatchObject({
+      lastPortsByProfile: { quick: [80] },
+      openedPorts: Array.from({ length: 12 }, (_, index) => 1000 + index),
+      openedPortsCount: 20,
+      noLongerFoundPorts: [22, 23],
+      noLongerFoundPortsCount: 2
     });
     expect(parseHistoryDocument('garbage')).toEqual(empty());
     const older = parseHistoryDocument({ version: 1, lastScanAt: null, hosts: {} });
     expect(older.sharedMacs).toEqual([]);
+  });
+
+  it('loads a stored document of the previous shape at start without breaking', async () => {
+    localStorage.setItem(
+      HOST_HISTORY_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        lastScanAt: '2026-09-27T13:00:00Z',
+        hosts: {
+          'ip:192.168.1.31': {
+            firstSeen: '2026-09-27T13:00:00Z',
+            lastSeen: '2026-09-27T13:00:00Z',
+            lastIp: '192.168.1.31',
+            seenCount: 2,
+            lastPortsByProfile: { standard: [80, 631] },
+            openedPorts: Array.from({ length: 30 }, (_, index) => 8000 + index),
+            noLongerFoundPorts: []
+          }
+        }
+      })
+    );
+    vi.resetModules();
+    const loaded = await import('./hostHistory');
+    const entry = get(loaded.hostHistory).hosts['ip:192.168.1.31']!;
+    expect(entry.openedPorts).toHaveLength(12);
+    expect(entry.openedPortsCount).toBe(30);
+    expect(entry.noLongerFoundPorts).toEqual([]);
+    expect(entry.noLongerFoundPortsCount).toBe(0);
+    const printer = host('192.168.1.31', null, [80, 631]);
+    expect(loaded.historyNotesFor(get(loaded.hostHistory), printer)).toContain(
+      'opened 8000, 8001, 8002, 8003, 8004, 8005, 8006, 8007, 8008, 8009, 8010, 8011 and 18 more.'
+    );
   });
 
   it('does not replace a newer scan with an older timestamp', () => {
