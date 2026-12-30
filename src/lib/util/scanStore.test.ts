@@ -351,12 +351,12 @@ it('sends custom scan text, remembers it, and restores it at launch', async () =
   scanStore.setCustomScan({
     addresses: ' 192.168.1.10-50 ',
     ports: ' 22, 80, 443 ',
-    summary: { addresses: 41, ports: 3 }
+    summary: { addresses: 41, ports: 3, ranges: null }
   });
   expect(get(scanStore).customScan).toEqual({
     addresses: '192.168.1.10-50',
     ports: '22, 80, 443',
-    summary: { addresses: 41, ports: 3 }
+    summary: { addresses: 41, ports: 3, ranges: null }
   });
   await scanStore.startScan();
   expect(native.invoke).toHaveBeenCalledWith('start_scan', {
@@ -380,7 +380,7 @@ it('sends custom scan text, remembers it, and restores it at launch', async () =
   expect(get(second.scanStore).customScan).toEqual({
     addresses: '192.168.1.10-50',
     ports: '22, 80, 443',
-    summary: { addresses: 41, ports: 3 }
+    summary: { addresses: 41, ports: 3, ranges: null }
   });
   second.scanStore.destroy();
 });
@@ -405,7 +405,7 @@ it('keeps hosts and favorites outside a custom range and marks only unvisited fa
   scanStore.setCustomScan({
     addresses: '192.168.1.10-11',
     ports: '',
-    summary: { addresses: 2, ports: null }
+    summary: { addresses: 2, ports: null, ranges: null }
   });
   await scanStore.startScan();
 
@@ -439,7 +439,7 @@ it('does not compare a custom scan with a different target', async () => {
   scanStore.setCustomScan({
     addresses: '192.168.1.10-12',
     ports: '',
-    summary: { addresses: 3, ports: null }
+    summary: { addresses: 3, ports: null, ranges: null }
   });
   await scanStore.startScan();
   emit(
@@ -507,7 +507,7 @@ it('keeps Use Defaults after a restart with the same stored scan', async () => {
     JSON.stringify({
       addresses: '192.168.1.10-50',
       ports: '22, 80, 443',
-      summary: { addresses: 41, ports: 3 }
+      summary: { addresses: 41, ports: 3, ranges: null }
     })
   );
   answers = {
@@ -551,7 +551,7 @@ it('keeps a new range chosen before quitting during a scan, with the old scan as
   store.scanStore.setCustomScan({
     addresses: '192.168.1.20-25',
     ports: '',
-    summary: { addresses: 6, ports: null }
+    summary: { addresses: 6, ports: null, ranges: null }
   });
   await store.scanStore.startScan();
   expect(get(store.scanStore).scanning).toBe(true);
@@ -578,7 +578,7 @@ it('keeps a stale favorite outside a custom range stale', async () => {
   scanStore.setCustomScan({
     addresses: '192.168.1.10-11',
     ports: '',
-    summary: { addresses: 2, ports: null }
+    summary: { addresses: 2, ports: null, ranges: null }
   });
   await scanStore.startScan();
   emit(
@@ -611,7 +611,7 @@ it('drops a moved device from the kept hosts but keeps a multi-address MAC', asy
   scanStore.setCustomScan({
     addresses: '192.168.1.10-20',
     ports: '',
-    summary: { addresses: 11, ports: null }
+    summary: { addresses: 11, ports: null, ranges: null }
   });
   await scanStore.startScan();
   emit(
@@ -663,7 +663,7 @@ it('shows a favorite whose device moved into a scanned range as not seen', async
   scanStore.setCustomScan({
     addresses: '192.168.1.10-12',
     ports: '',
-    summary: { addresses: 3, ports: null }
+    summary: { addresses: 3, ports: null, ranges: null }
   });
   await scanStore.startScan();
   emit(
@@ -679,5 +679,58 @@ it('shows a favorite whose device moved into a scanned range as not seen', async
   expect(state.staleFavoriteIps).toEqual(['192.168.1.57']);
   expect(state.hosts.filter((host) => host.ip === '192.168.1.57')).toHaveLength(1);
   expect(state.hosts.some((host) => host.ip === '192.168.1.12')).toBe(true);
+  scanStore.destroy();
+});
+
+
+it('marks only known rows inside custom ranges as pending', async () => {
+  answers = {
+    get_network_interfaces: [EN0],
+    get_scan_results: result({
+      hosts: [
+        host('192.168.1.1'),
+        host('192.168.1.10'),
+        host('192.168.1.12'),
+        host('192.168.1.57')
+      ]
+    }),
+    start_scan: null
+  };
+  const { scanStore } = await freshStore();
+  await scanStore.init();
+  scanStore.setCustomScan({
+    addresses: '192.168.1.10-12',
+    ports: '',
+    summary: { addresses: 3, ports: null, ranges: [['192.168.1.10', '192.168.1.12']] }
+  });
+  await scanStore.startScan();
+  expect(get(scanStore).pendingIps).toEqual(['192.168.1.10', '192.168.1.12']);
+  scanStore.destroy();
+});
+
+it('marks all known rows pending when a stored custom summary has no ranges', async () => {
+  localStorage.setItem(
+    'lantenna.customScan',
+    JSON.stringify({
+      addresses: '192.168.1.10-12',
+      ports: '',
+      summary: { addresses: 3, ports: null }
+    })
+  );
+  answers = {
+    get_network_interfaces: [EN0],
+    get_scan_results: result({
+      hosts: [host('192.168.1.1'), host('192.168.1.10'), host('192.168.1.57')]
+    }),
+    start_scan: null
+  };
+  const { scanStore } = await freshStore();
+  await scanStore.init();
+  await scanStore.startScan();
+  expect(get(scanStore).pendingIps).toEqual([
+    '192.168.1.1',
+    '192.168.1.10',
+    '192.168.1.57'
+  ]);
   scanStore.destroy();
 });

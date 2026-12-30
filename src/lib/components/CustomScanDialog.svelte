@@ -242,6 +242,7 @@
 
   .lan-custom-window :global(.osm-stripes-l) {
     left: 4px;
+    width: calc(var(--osm-title-x, 0px) - 7px);
   }
 
   .lan-custom-window :global(.osm-stripes-r) {

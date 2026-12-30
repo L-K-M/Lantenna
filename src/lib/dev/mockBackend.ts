@@ -221,13 +221,28 @@ function mockParsePorts(input: string): number[] {
   return [...out].sort((a, b) => a - b);
 }
 
-function mockDescribeCustom(input: CustomScanInput): { addresses: number | null; ports: number | null } {
+function mockAddressRanges(addresses: readonly string[]): [string, string][] {
+  const ranges: [string, string][] = [];
+  for (const ip of addresses) {
+    const last = ranges.at(-1);
+    if (last && ipToNumberUnchecked(last[1]) + 1 === ipToNumberUnchecked(ip)) {
+      last[1] = ip;
+    } else {
+      ranges.push([ip, ip]);
+    }
+  }
+  return ranges;
+}
+
+function mockDescribeCustom(
+  input: CustomScanInput
+): { addresses: number | null; ports: number | null; ranges: [string, string][] | null } {
   const addressesText = input.addresses?.trim() ?? '';
   const portsText = input.ports?.trim() ?? '';
-  let addresses: number | null = null;
+  let parsedAddresses: string[] | null = null;
   let ports: number | null = null;
   try {
-    if (addressesText) addresses = mockParseAddresses(addressesText).length;
+    if (addressesText) parsedAddresses = mockParseAddresses(addressesText);
   } catch (error) {
     throw { field: 'addresses', message: String(error) };
   }
@@ -236,7 +251,11 @@ function mockDescribeCustom(input: CustomScanInput): { addresses: number | null;
   } catch (error) {
     throw { field: 'ports', message: String(error) };
   }
-  return { addresses, ports };
+  return {
+    addresses: parsedAddresses ? parsedAddresses.length : null,
+    ports,
+    ranges: parsedAddresses ? mockAddressRanges(parsedAddresses) : null
+  };
 }
 
 export interface Scenario {

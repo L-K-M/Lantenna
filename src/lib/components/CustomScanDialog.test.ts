@@ -87,10 +87,10 @@ it('Scan takes the values over, closes the dialog and starts a scan at once', as
     customScan: {
       addresses: '192.168.1.10-50',
       ports: '22, 80, 443',
-      summary: { addresses: 41, ports: 3 }
+      summary: { addresses: 41, ports: 3, ranges: null }
     }
   } as ScanStoreState);
-  fake.describeCustomScan.mockResolvedValue({ addresses: 4, ports: 2 });
+  fake.describeCustomScan.mockResolvedValue({ addresses: 4, ports: 2, ranges: null });
   const { container } = render(CustomScanDialog);
 
   openCustomScanDialog();
@@ -112,7 +112,7 @@ it('Scan takes the values over, closes the dialog and starts a scan at once', as
   expect(fake.setCustomScan).toHaveBeenCalledWith({
     addresses: '192.168.1.10-12',
     ports: '22, 80',
-    summary: { addresses: 4, ports: 2 }
+    summary: { addresses: 4, ports: 2, ranges: null }
   });
   expect(fake.startScan).toHaveBeenCalledTimes(1);
   expect(get(customScanDialogOpen)).toBe(false);
@@ -124,7 +124,7 @@ it('puts an error under its field, marks it invalid, focuses it and selects its 
     message: '192.168.1.300 is not an address'
   });
   fake.describeCustomScan.mockRejectedValueOnce({ field: 'ports', message: '70000 is not a port' });
-  fake.describeCustomScan.mockResolvedValueOnce({ addresses: 1, ports: null });
+  fake.describeCustomScan.mockResolvedValueOnce({ addresses: 1, ports: null, ranges: null });
   const { container } = render(CustomScanDialog);
   openCustomScanDialog();
   await tick();
@@ -165,7 +165,7 @@ it('puts an error under its field, marks it invalid, focuses it and selects its 
   expect(fake.setCustomScan).toHaveBeenCalledWith({
     addresses: '192.168.1.10',
     ports: '',
-    summary: { addresses: 1, ports: null }
+    summary: { addresses: 1, ports: null, ranges: null }
   });
   expect(fake.startScan).toHaveBeenCalledTimes(1);
 });

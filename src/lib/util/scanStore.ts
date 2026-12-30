@@ -162,11 +162,28 @@ function saveCustomNames(customNames: Record<string, string>) {
   writeJson(CUSTOM_NAMES_STORAGE_KEY, customNames);
 }
 
+function isCustomScanRanges(value: unknown): value is [string, string][] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (entry) =>
+        Array.isArray(entry) &&
+        entry.length === 2 &&
+        typeof entry[0] === 'string' &&
+        typeof entry[1] === 'string'
+    )
+  );
+}
+
 function isCustomScanSummary(value: unknown): value is CustomScanSummary {
   if (typeof value !== 'object' || value === null) return false;
   const record = value as Record<string, unknown>;
   const count = (v: unknown) => v === null || (typeof v === 'number' && Number.isInteger(v) && v >= 0);
-  return count(record.addresses) && count(record.ports);
+  return (
+    count(record.addresses) &&
+    count(record.ports) &&
+    (record.ranges === undefined || record.ranges === null || isCustomScanRanges(record.ranges))
+  );
 }
 
 function isCustomScanState(value: unknown): value is CustomScanState {
@@ -182,7 +199,12 @@ function isCustomScanState(value: unknown): value is CustomScanState {
 function loadCustomScan(): CustomScanState | null {
   const stored = readJson(CUSTOM_SCAN_STORAGE_KEY, isCustomScanState);
   if (!stored || (!stored.addresses.trim() && !stored.ports.trim())) return null;
-  return { ...stored, addresses: stored.addresses.trim(), ports: stored.ports.trim() };
+  return {
+    ...stored,
+    addresses: stored.addresses.trim(),
+    ports: stored.ports.trim(),
+    summary: { ...stored.summary, ranges: stored.summary.ranges ?? null }
+  };
 }
 
 function saveCustomScan(customScan: CustomScanState | null) {
@@ -410,6 +432,11 @@ function ipToNumber(ip: string): number {
   }
 
   return parts[0] * 256 ** 3 + parts[1] * 256 ** 2 + parts[2] * 256 + parts[3];
+}
+
+function ipInRanges(ip: string, ranges: readonly (readonly [string, string])[]): boolean {
+  const value = ipToNumber(ip);
+  return ranges.some(([first, last]) => value >= ipToNumber(first) && value <= ipToNumber(last));
 }
 
 function sortHosts(hosts: Host[]): Host[] {
@@ -897,6 +924,7 @@ function createScanStore() {
       const custom = currentState.customScan ?? null;
       const customAddresses = custom?.addresses ?? '';
       const customPorts = custom?.ports ?? '';
+      const customRanges = custom?.summary.ranges ?? null;
 
       activeComparisonEnabled = scanTargetMatches(
         latestScanTarget,
@@ -917,7 +945,10 @@ function createScanStore() {
           scanning: true,
           stopping: false,
           error: null,
-          pendingIps: next.hosts.map((host) => host.ip).filter((ip) => !staleIps.has(ip)),
+          pendingIps: next.hosts
+            .map((host) => host.ip)
+            .filter((ip) => !staleIps.has(ip))
+            .filter((ip) => customRanges === null || ipInRanges(ip, customRanges)),
           newHostIps: []
         };
       });

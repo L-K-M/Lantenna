@@ -45,6 +45,29 @@ pub struct CustomScanSummary {
     pub addresses: Option<usize>,
     /// Number of ports, or None when the depth's profile is used.
     pub ports: Option<usize>,
+    /// Parsed addresses grouped into contiguous inclusive ranges, or
+    /// None when the whole interface network is meant.
+    #[serde(default)]
+    pub ranges: Option<Vec<(Ipv4Addr, Ipv4Addr)>>,
+}
+
+/// Groups sorted addresses into contiguous inclusive ranges.
+pub fn address_ranges(addresses: &[Ipv4Addr]) -> Vec<(Ipv4Addr, Ipv4Addr)> {
+    let mut sorted = addresses.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+
+    let mut ranges: Vec<(Ipv4Addr, Ipv4Addr)> = Vec::new();
+    for ip in sorted {
+        if let Some((_, last)) = ranges.last_mut() {
+            if u32::from(*last).checked_add(1) == Some(u32::from(ip)) {
+                *last = ip;
+                continue;
+            }
+        }
+        ranges.push((ip, ip));
+    }
+    ranges
 }
 
 /// Trimmed text, with an empty field meaning "use the default".
@@ -702,6 +725,29 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["192.168.1.12", "192.168.1.57"]
         );
+    }
+
+    #[test]
+    fn ranges_group_contiguous_addresses() {
+        let addresses = parse_addresses("192.168.1.10-12, 192.168.1.14, 192.168.1.20-21").unwrap();
+        assert_eq!(
+            address_ranges(&addresses),
+            vec![
+                (
+                    "192.168.1.10".parse::<Ipv4Addr>().unwrap(),
+                    "192.168.1.12".parse::<Ipv4Addr>().unwrap()
+                ),
+                (
+                    "192.168.1.14".parse::<Ipv4Addr>().unwrap(),
+                    "192.168.1.14".parse::<Ipv4Addr>().unwrap()
+                ),
+                (
+                    "192.168.1.20".parse::<Ipv4Addr>().unwrap(),
+                    "192.168.1.21".parse::<Ipv4Addr>().unwrap()
+                ),
+            ]
+        );
+        assert!(address_ranges(&[]).is_empty());
     }
 
     #[test]

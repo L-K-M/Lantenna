@@ -64,6 +64,8 @@ export interface CustomScanInput {
 export interface CustomScanSummary {
   addresses: number | null;
   ports: number | null;
+  /** Inclusive IPv4 ranges of the parsed addresses; null means the whole network. */
+  ranges: [string, string][] | null;
 }
 
 export interface CustomScanState {
