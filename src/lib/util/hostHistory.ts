@@ -52,8 +52,7 @@ function isIpv4(value: unknown): value is string {
 }
 
 /** Uppercase colon-separated unicast MAC, or null. Locally administered
- * (randomised) addresses are valid identities. Copied alongside the shared-MAC
- * rule from deviceIdentity.ts so both drafts stay self-contained for now. */
+ * (randomised) addresses are valid identities. */
 function normalizeMac(mac: unknown): string | null {
   if (typeof mac !== 'string') return null;
   const parts = mac.trim().split(/[:-]/);

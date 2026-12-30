@@ -491,7 +491,7 @@ async function clearHostHistoryWithConfirm(): Promise<void> {
   const result = await noteAlert({
     message: 'Clear Host History?',
     explanation:
-      'Removes the recorded host history: first seen, last seen, sighting counts and port changes. Favorites, custom names and the last scan stay.',
+      'This removes when each device was first and last seen, how often, and which ports changed. Favorites, custom names and the last scan stay.',
     buttons: { ok: 'Clear History', cancel: 'Cancel' }
   });
   if (result === 'ok') clearHostHistory();
