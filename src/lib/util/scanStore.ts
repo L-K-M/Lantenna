@@ -505,158 +505,158 @@ function createScanStore() {
     }
 
     try {
-    if (
-      !(await register<Host>('host-found', (event) => {
-        update((state) => {
-          rememberFavoriteHost(event.payload, state.favoriteIps);
-          const staleFavoriteIps = state.staleFavoriteIps.filter((ip) => ip !== event.payload.ip);
-          const pendingIps = state.pendingIps.includes(event.payload.ip)
-            ? state.pendingIps.filter((ip) => ip !== event.payload.ip)
-            : state.pendingIps;
-          // Found hosts arrive unfingerprinted; enrichment runs at the end of the
-          // scan. Keep the previous fingerprint until then so rows don't flip to
-          // "Not fingerprinted yet" and back.
-          const previous = event.payload.fingerprint
-            ? null
-            : state.hosts.find((host) => host.ip === event.payload.ip);
-          const found = previous?.fingerprint
-            ? { ...event.payload, fingerprint: previous.fingerprint }
-            : event.payload;
-          const hosts = upsertHost(state.hosts, found);
-          const shouldMarkNew = activeComparisonEnabled && !activeBaselineIps.has(event.payload.ip);
-          const newHostIps = shouldMarkNew
-            ? uniqueSortedIps([...state.newHostIps, event.payload.ip])
-            : state.newHostIps;
+      if (
+        !(await register<Host>('host-found', (event) => {
+          update((state) => {
+            rememberFavoriteHost(event.payload, state.favoriteIps);
+            const staleFavoriteIps = state.staleFavoriteIps.filter((ip) => ip !== event.payload.ip);
+            const pendingIps = state.pendingIps.includes(event.payload.ip)
+              ? state.pendingIps.filter((ip) => ip !== event.payload.ip)
+              : state.pendingIps;
+            // Found hosts arrive unfingerprinted; enrichment runs at the end of the
+            // scan. Keep the previous fingerprint until then so rows don't flip to
+            // "Not fingerprinted yet" and back.
+            const previous = event.payload.fingerprint
+              ? null
+              : state.hosts.find((host) => host.ip === event.payload.ip);
+            const found = previous?.fingerprint
+              ? { ...event.payload, fingerprint: previous.fingerprint }
+              : event.payload;
+            const hosts = upsertHost(state.hosts, found);
+            const shouldMarkNew = activeComparisonEnabled && !activeBaselineIps.has(event.payload.ip);
+            const newHostIps = shouldMarkNew
+              ? uniqueSortedIps([...state.newHostIps, event.payload.ip])
+              : state.newHostIps;
 
-          return {
-            ...state,
-            hosts: mergeStaleFavoritesIntoHosts(hosts, staleFavoriteIps, favoriteHostSnapshots),
-            staleFavoriteIps,
-            pendingIps,
-            newHostIps
-          };
-        });
-      }))
-    ) {
-      cleanupRegistered();
-      return;
-    }
+            return {
+              ...state,
+              hosts: mergeStaleFavoritesIntoHosts(hosts, staleFavoriteIps, favoriteHostSnapshots),
+              staleFavoriteIps,
+              pendingIps,
+              newHostIps
+            };
+          });
+        }))
+      ) {
+        cleanupRegistered();
+        return;
+      }
 
-    if (
-      !(await register<ScanProgress>('scan-progress', (event) => {
-        scanProgress.update((value) => ({ ...value, progress: event.payload }));
+      if (
+        !(await register<ScanProgress>('scan-progress', (event) => {
+          scanProgress.update((value) => ({ ...value, progress: event.payload }));
 
-        // Only scan-complete and scan-error end a scan: the backend keeps
-        // fingerprinting after the last progress event, even when cancelled.
-        if (event.payload.running && !currentState.scanning) {
-          update((state) => ({ ...state, scanning: true }));
-        }
-      }))
-    ) {
-      cleanupRegistered();
-      return;
-    }
-
-    if (
-      !(await register<ScanProgress>('host-scan-progress', (event) => {
-        scanProgress.update((value) => ({ ...value, hostScanProgress: event.payload }));
-      }))
-    ) {
-      cleanupRegistered();
-      return;
-    }
-
-    if (
-      !(await register<ScanResult>('scan-complete', (event) => {
-        const completedTarget = scanTargetKey(event.payload.options.interface_name, event.payload.options.subnet);
-        const wasCancelled = event.payload.cancelled;
-
-        update((state) => {
-          const scannedHosts = sortHosts(event.payload.hosts);
-          const completedHostIps = uniqueSortedIps(scannedHosts.map((host) => host.ip));
-
-          const newHostIps = activeComparisonEnabled
-            ? completedHostIps.filter((ip) => !activeBaselineIps.has(ip))
-            : [];
-
-          for (const host of scannedHosts) {
-            rememberFavoriteHost(host, state.favoriteIps);
+          // Only scan-complete and scan-error end a scan: the backend keeps
+          // fingerprinting after the last progress event, even when cancelled.
+          if (event.payload.running && !currentState.scanning) {
+            update((state) => ({ ...state, scanning: true }));
           }
+        }))
+      ) {
+        cleanupRegistered();
+        return;
+      }
 
-          const staleFavoriteIps = calculateStaleFavoriteIps(state.favoriteIps, scannedHosts);
+      if (
+        !(await register<ScanProgress>('host-scan-progress', (event) => {
+          scanProgress.update((value) => ({ ...value, hostScanProgress: event.payload }));
+        }))
+      ) {
+        cleanupRegistered();
+        return;
+      }
 
-          return {
+      if (
+        !(await register<ScanResult>('scan-complete', (event) => {
+          const completedTarget = scanTargetKey(event.payload.options.interface_name, event.payload.options.subnet);
+          const wasCancelled = event.payload.cancelled;
+
+          update((state) => {
+            const scannedHosts = sortHosts(event.payload.hosts);
+            const completedHostIps = uniqueSortedIps(scannedHosts.map((host) => host.ip));
+
+            const newHostIps = activeComparisonEnabled
+              ? completedHostIps.filter((ip) => !activeBaselineIps.has(ip))
+              : [];
+
+            for (const host of scannedHosts) {
+              rememberFavoriteHost(host, state.favoriteIps);
+            }
+
+            const staleFavoriteIps = calculateStaleFavoriteIps(state.favoriteIps, scannedHosts);
+
+            return {
+              ...state,
+              hosts: mergeStaleFavoritesIntoHosts(scannedHosts, staleFavoriteIps, favoriteHostSnapshots),
+              staleFavoriteIps,
+              newHostIps,
+              pendingIps: [],
+              scanning: false,
+              stopping: false,
+              lastScanAt: event.payload.completed_at,
+              lastScanCancelled: wasCancelled,
+              error: null
+            };
+          });
+
+          scanProgress.update((value) => ({
+            ...value,
+            progress: value.progress
+              ? { ...value.progress, running: false, current_ip: null }
+              : {
+                  phase: 'fingerprint',
+                  scanned: event.payload.hosts.length,
+                  total: event.payload.hosts.length,
+                  found: event.payload.hosts.length,
+                  running: false,
+                  current_ip: null
+                }
+          }));
+
+          if (!wasCancelled) {
+            latestScanTarget = completedTarget;
+            latestScanHostIps = uniqueSortedIps(event.payload.hosts.map((host) => host.ip));
+          }
+          activeComparisonEnabled = false;
+          activeBaselineIps = new Set();
+
+          scanEvents.emit({
+            type: 'scan-complete',
+            hostCount: event.payload.hosts.length,
+            cancelled: wasCancelled
+          });
+        }))
+      ) {
+        cleanupRegistered();
+        return;
+      }
+
+      if (
+        !(await register<ScanErrorPayload>('scan-error', (event) => {
+          activeComparisonEnabled = false;
+          activeBaselineIps = new Set();
+          update((state) => ({
             ...state,
-            hosts: mergeStaleFavoritesIntoHosts(scannedHosts, staleFavoriteIps, favoriteHostSnapshots),
-            staleFavoriteIps,
-            newHostIps,
-            pendingIps: [],
             scanning: false,
             stopping: false,
-            lastScanAt: event.payload.completed_at,
-            lastScanCancelled: wasCancelled,
-            error: null
-          };
-        });
+            pendingIps: [],
+            error: event.payload.message,
+            newHostIps: []
+          }));
+          scanProgress.update((value) => ({
+            ...value,
+            progress: value.progress ? { ...value.progress, running: false, current_ip: null } : null
+          }));
+          scanEvents.emit({ type: 'scan-error', message: event.payload.message });
+        }))
+      ) {
+        cleanupRegistered();
+        return;
+      }
 
-        scanProgress.update((value) => ({
-          ...value,
-          progress: value.progress
-            ? { ...value.progress, running: false, current_ip: null }
-            : {
-                phase: 'fingerprint',
-                scanned: event.payload.hosts.length,
-                total: event.payload.hosts.length,
-                found: event.payload.hosts.length,
-                running: false,
-                current_ip: null
-              }
-        }));
-
-        if (!wasCancelled) {
-          latestScanTarget = completedTarget;
-          latestScanHostIps = uniqueSortedIps(event.payload.hosts.map((host) => host.ip));
-        }
-        activeComparisonEnabled = false;
-        activeBaselineIps = new Set();
-
-        scanEvents.emit({
-          type: 'scan-complete',
-          hostCount: event.payload.hosts.length,
-          cancelled: wasCancelled
-        });
-      }))
-    ) {
-      cleanupRegistered();
-      return;
-    }
-
-    if (
-      !(await register<ScanErrorPayload>('scan-error', (event) => {
-        activeComparisonEnabled = false;
-        activeBaselineIps = new Set();
-        update((state) => ({
-          ...state,
-          scanning: false,
-          stopping: false,
-          pendingIps: [],
-          error: event.payload.message,
-          newHostIps: []
-        }));
-        scanProgress.update((value) => ({
-          ...value,
-          progress: value.progress ? { ...value.progress, running: false, current_ip: null } : null
-        }));
-        scanEvents.emit({ type: 'scan-error', message: event.payload.message });
-      }))
-    ) {
-      cleanupRegistered();
-      return;
-    }
-
-    if (generation === sessionGeneration) {
-      listenersAttached = true;
-    }
+      if (generation === sessionGeneration) {
+        listenersAttached = true;
+      }
     } catch (error) {
       cleanupRegistered();
       listenersAttached = false;
