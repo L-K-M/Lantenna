@@ -318,3 +318,128 @@ it('saves its state under the unchanged keys and formats', async () => {
   expect(localStorage.getItem('lantenna.selectedInterface')).toBeNull();
   scanStore.destroy();
 });
+
+
+function macHost(ip: string, mac: string, name: string | null = null): Host {
+  return {
+    ...host(ip),
+    name,
+    fingerprint: {
+      mac_address: mac,
+      oui: mac.slice(0, 8),
+      vendor: null,
+      manufacturer: null,
+      model_guess: null,
+      device_type: null,
+      os_guess: null,
+      confidence: 40,
+      sources: ['arp-table'],
+      notes: [],
+      discovered_services: [],
+      last_updated: '2026-09-27T13:00:00Z'
+    }
+  };
+}
+
+it('migrates version 1.1.0 IP-keyed data to MAC identities and follows them across scans', async () => {
+  const nas = macHost('192.168.1.10', 'AA:BB:CC:DD:EE:10', 'nas');
+  const tv = macHost('192.168.1.61', 'AA:BB:CC:DD:EE:61', 'tv');
+  // Values as version 1.1.0 writes them.
+  localStorage.setItem('lantenna.favoriteIps', JSON.stringify(['192.168.1.10', '192.168.1.61']));
+  localStorage.setItem(
+    'lantenna.favoriteHosts',
+    JSON.stringify({ '192.168.1.10': nas, '192.168.1.61': tv })
+  );
+  localStorage.setItem('lantenna.hiddenIps', JSON.stringify(['192.168.1.10']));
+  localStorage.setItem(
+    'lantenna.customNames',
+    JSON.stringify({ '192.168.1.10': 'NAS', '192.168.1.61': 'Living Room TV' })
+  );
+  answers = {
+    get_network_interfaces: [EN0],
+    get_scan_results: result({ hosts: [nas] }),
+    start_scan: null
+  };
+  const { scanStore } = await freshStore();
+  await scanStore.init();
+
+  expect(get(scanStore)).toMatchObject({
+    favoriteIps: ['192.168.1.10', '192.168.1.61'],
+    hiddenIps: ['192.168.1.10'],
+    staleFavoriteIps: ['192.168.1.61'],
+    customNames: { '192.168.1.10': 'NAS', '192.168.1.61': 'Living Room TV' }
+  });
+  const devices = JSON.parse(localStorage.getItem('lantenna.devices')!);
+  expect(devices.favoriteIds).toEqual(['mac:AA:BB:CC:DD:EE:10', 'mac:AA:BB:CC:DD:EE:61']);
+  expect(devices.hiddenIds).toEqual(['mac:AA:BB:CC:DD:EE:10']);
+
+  await scanStore.startScan();
+  emit(
+    'scan-complete',
+    result({
+      hosts: [macHost('192.168.1.50', 'AA:BB:CC:DD:EE:10', 'nas'), macHost('192.168.1.70', 'AA:BB:CC:DD:EE:61', 'tv')]
+    })
+  );
+
+  expect(get(scanStore)).toMatchObject({
+    favoriteIps: ['192.168.1.50', '192.168.1.70'],
+    hiddenIps: ['192.168.1.50'],
+    staleFavoriteIps: [],
+    customNames: { '192.168.1.50': 'NAS', '192.168.1.70': 'Living Room TV' }
+  });
+
+  // Legacy keys stay readable by an older Lantenna, now at the new addresses.
+  expect(JSON.parse(localStorage.getItem('lantenna.favoriteIps')!)).toEqual(['192.168.1.50', '192.168.1.70']);
+  expect(JSON.parse(localStorage.getItem('lantenna.hiddenIps')!)).toEqual(['192.168.1.50']);
+  expect(JSON.parse(localStorage.getItem('lantenna.customNames')!)).toEqual({
+    '192.168.1.50': 'NAS',
+    '192.168.1.70': 'Living Room TV'
+  });
+  expect(Object.keys(JSON.parse(localStorage.getItem('lantenna.favoriteHosts')!)).sort()).toEqual([
+    '192.168.1.50',
+    '192.168.1.70'
+  ]);
+  scanStore.destroy();
+});
+
+it('keeps labels with the device when two hosts swap addresses', async () => {
+  const nas = macHost('192.168.1.10', 'AA:BB:CC:DD:EE:10', 'nas');
+  const phone = macHost('192.168.1.20', '5A:12:34:56:78:9A', 'phone');
+  answers = { get_network_interfaces: [EN0], get_scan_results: result({ hosts: [nas, phone] }), start_scan: null };
+  const { scanStore } = await freshStore();
+  await scanStore.init();
+
+  scanStore.toggleFavorite('192.168.1.10');
+  scanStore.toggleHidden('192.168.1.10');
+  scanStore.setCustomName('192.168.1.10', 'NAS');
+
+  await scanStore.startScan();
+  emit(
+    'scan-complete',
+    result({ hosts: [{ ...phone, ip: '192.168.1.10' }, { ...nas, ip: '192.168.1.20' }] })
+  );
+
+  expect(get(scanStore)).toMatchObject({
+    favoriteIps: ['192.168.1.20'],
+    hiddenIps: ['192.168.1.20'],
+    customNames: { '192.168.1.20': 'NAS' }
+  });
+  expect(JSON.parse(localStorage.getItem('lantenna.favoriteIps')!)).toEqual(['192.168.1.20']);
+  expect(JSON.parse(localStorage.getItem('lantenna.devices')!).favoriteIds).toEqual([
+    'mac:AA:BB:CC:DD:EE:10'
+  ]);
+  scanStore.destroy();
+});
+
+it('ignores a malformed favorite snapshot instead of breaking the list', async () => {
+  localStorage.setItem('lantenna.favoriteIps', JSON.stringify(['192.168.1.9']));
+  localStorage.setItem(
+    'lantenna.favoriteHosts',
+    JSON.stringify({ '192.168.1.9': { ip: '192.168.1.9', name: null, reachable: true, open_ports: 'bad' } })
+  );
+  const { scanStore } = await freshStore();
+
+  const stale = get(scanStore).hosts.find((item) => item.ip === '192.168.1.9');
+  expect(stale).toMatchObject({ ip: '192.168.1.9', open_ports: [], fingerprint: null, reachable: false });
+  expect(get(scanStore).staleFavoriteIps).toEqual(['192.168.1.9']);
+});
