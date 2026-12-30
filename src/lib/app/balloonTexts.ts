@@ -58,7 +58,7 @@ export function showHiddenBalloon(dimmedFor: 'noneHidden' | null): string {
 }
 
 export const FIND_BALLOON =
-  'Find field\n\nShows only the hosts that match what you type: a name, IP address, vendor, kind, MAC address, port number or service. Separate words to match all of them. Use port:22, vendor:apple or kind:printer to search one field. To clear the field, press Escape.';
+  'Find field\n\nShows only the hosts that match what you type: a name, IP address, vendor, kind, MAC address, port number or service (announced by the device or named on an open port). Separate words to match all of them. Use port:22, vendor:apple, kind:printer or service:airplay to search one field. To clear the field, press Escape.';
 
 export const HEADER_BALLOON = 'Window header\n\nShows how many hosts the list holds and what the scan is doing.';
 

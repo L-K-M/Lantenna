@@ -161,7 +161,10 @@ function fieldValues(host: Host, customName: string, field: FieldName): string[]
     case 'ip':
       return [host.ip];
     case 'service':
-      return host.open_ports.map((port) => port.service || '');
+      return [
+        ...(fp?.discovered_services || []),
+        ...host.open_ports.map((port) => port.service || '')
+      ];
   }
 }
 
@@ -186,15 +189,16 @@ function termMatches(host: Host, customName: string, text: string, ports: Readon
  * Whether a host matches the filter box. Every whitespace-separated term must
  * match something the row shows: the address, a name, the short or full
  * vendor, kind or OS, model, MAC (with or without separators), a service
- * name, or an open port number. So "apple ssh" finds Apple devices with
- * SSH, "22" finds port 22 as well as addresses containing 22, and the
- * displayed labels ("MSI", "Private address", "Unknown") are searchable too.
+ * name (announced by the device or named on an open port), or an open port
+ * number. So "apple ssh" finds Apple devices with SSH, "22" finds port 22 as
+ * well as addresses containing 22, and the displayed labels ("MSI", "Private
+ * address", "Unknown") are searchable too.
  *
  * Qualifiers narrow a term to one field: `port:22`, `port:22,443`,
  * `port:1000-2000`, `vendor:apple`, `kind:printer`, `os:linux`, `name:nas`,
- * `mac:aa:bb` or `service:ssh`. A bare `port` or `ports` before a port list
- * means the same as the `port:` qualifier ("port 22"), and is otherwise
- * ignored.
+ * `mac:aa:bb` or `service:ssh` (which searches announced services as well as
+ * names on open ports). A bare `port` or `ports` before a port list means the
+ * same as the `port:` qualifier ("port 22"), and is otherwise ignored.
  */
 export function hostMatchesQuery(host: Host, customName: string, query: string): boolean {
   const terms = parseTokens(query);

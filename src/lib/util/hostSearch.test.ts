@@ -24,6 +24,14 @@ const printer = makeHost('192.168.1.22', {
   })
 });
 
+const speaker = makeHost('192.168.1.30', {
+  name: 'speaker.local',
+  open_ports: [],
+  fingerprint: makeFingerprint({
+    discovered_services: ['AirPlay', 'RAOP']
+  })
+});
+
 const linuxServer = makeHost('10.0.0.5', {
   name: 'docker-01.lan',
   open_ports: makePorts([22, 'ssh'], [2375, 'docker'], [9200, 'elasticsearch']),
@@ -87,6 +95,14 @@ describe('hostMatchesQuery', () => {
     expect(hostMatchesQuery(sshHost, '', 'service:ssh')).toBe(true);
     expect(hostMatchesQuery(sshHost, '', 'service:ftp')).toBe(false);
     expect(hostMatchesQuery(sshHost, '', 'ip:192.168.1.10')).toBe(true);
+  });
+
+  it('finds announced services with plain and service: searches', () => {
+    expect(hostMatchesQuery(speaker, '', 'airplay')).toBe(true);
+    expect(hostMatchesQuery(speaker, '', 'service:airplay')).toBe(true);
+    expect(hostMatchesQuery(speaker, '', 'service:raop')).toBe(true);
+    expect(hostMatchesQuery(speaker, '', 'service:ssh')).toBe(false);
+    expect(hostMatchesQuery(sshHost, '', 'service:ssh')).toBe(true);
   });
 
   it('does not treat inherited object names as field names', () => {
