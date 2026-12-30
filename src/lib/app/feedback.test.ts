@@ -306,7 +306,7 @@ it('notes a deep scan’s result, not its progress (the pane shows that)', async
   const finished = new Date(2026, 8, 27, 15, 44);
   vi.useFakeTimers({ now: finished, toFake: ['Date'] });
   try {
-    f.scanEvents.emit({ type: 'deep-scan-done', ip: '192.168.1.31', openPorts: 5 });
+    f.scanEvents.emit({ type: 'deep-scan-done', ip: '192.168.1.31', openPorts: 5, reachable: true });
   } finally {
     vi.useRealTimers();
   }
@@ -319,10 +319,10 @@ it('words the deep scan result for one port and none', async () => {
   dispose = f.installFeedback();
   f.scanStore.setSelectedHost('10.0.0.1');
 
-  f.scanEvents.emit({ type: 'deep-scan-done', ip: '10.0.0.1', openPorts: 1 });
+  f.scanEvents.emit({ type: 'deep-scan-done', ip: '10.0.0.1', openPorts: 1, reachable: true });
   expect(get(f.hostNote)?.text).toMatch(/: 1 open port\.$/);
 
-  f.scanEvents.emit({ type: 'deep-scan-done', ip: '10.0.0.1', openPorts: 0 });
+  f.scanEvents.emit({ type: 'deep-scan-done', ip: '10.0.0.1', openPorts: 0, reachable: true });
   expect(get(f.hostNote)?.text).toMatch(/: no open ports\.$/);
 });
 
@@ -335,6 +335,16 @@ it('notes a stopped deep scan without an alert', async () => {
 
   expect(get(f.hostNote)?.text).toBe('Deep scan stopped.');
   expect(osm.showAlert).not.toHaveBeenCalled();
+});
+
+it('says when a deep scan gets no answer', async () => {
+  const f = await load();
+  dispose = f.installFeedback();
+  f.scanStore.setSelectedHost('10.0.0.1');
+
+  f.scanEvents.emit({ type: 'deep-scan-done', ip: '10.0.0.1', openPorts: 0, reachable: false });
+
+  expect(get(f.hostNote)?.text).toMatch(/: no answer\.$/);
 });
 
 it('notes a deep scan race and drops the note of a failed one', async () => {
