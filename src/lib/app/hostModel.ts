@@ -22,10 +22,10 @@ import { readable, type Readable } from 'svelte/store';
 import type { ListViewSort } from 'osmium-ui';
 import { SMALL_ICON, type HostIconKind } from '#lib/osm/sprites.ts';
 import type { Host } from '#lib/types.ts';
-import { EMPTY_VALUE, formatCount, normalizeDisplayText, shortVendorName } from '#lib/util/format.ts';
+import { EMPTY_VALUE, formatCount } from '#lib/util/format.ts';
 import { getHostIcon } from '#lib/util/hostIcons.ts';
+import { hostKindLabel, hostVendorFullLabel, hostVendorLabel } from '#lib/util/hostLabels.ts';
 import { hostMatchesQuery } from '#lib/util/hostSearch.ts';
-import { isPrivateMac } from '#lib/util/mac.ts';
 import { getPortTarget, primaryPortTarget, type PortTarget } from '#lib/util/portTargets.ts';
 import { scanStore, type ScanStoreState } from '#lib/util/scanStore.ts';
 import { customNameFor, iconName, listName } from './hostNames';
@@ -150,27 +150,6 @@ function rowStatus(s: RowState): RowStatus {
   return '';
 }
 
-function kindText(host: Host): string {
-  const fp = host.fingerprint;
-  if (!fp) return EMPTY_VALUE;
-  return normalizeDisplayText(fp.device_type || fp.os_guess || fp.model_guess || '') || 'Unknown';
-}
-
-function vendorText(host: Host): string {
-  const fp = host.fingerprint;
-  if (!fp) return EMPTY_VALUE;
-
-  const raw = fp.vendor || fp.manufacturer;
-  const short = raw ? shortVendorName(normalizeDisplayText(raw)) : '';
-  if (short) return short;
-  return isPrivateMac(fp.mac_address) ? 'Private address' : 'Unknown';
-}
-
-function vendorFullText(host: Host): string {
-  const fp = host.fingerprint;
-  return fp?.vendor || fp?.manufacturer || (isPrivateMac(fp?.mac_address) ? 'Private address' : 'Unknown');
-}
-
 function portsText(host: Host): string {
   const ports = host.open_ports;
   if (ports.length === 0) return EMPTY_VALUE;
@@ -221,9 +200,9 @@ function hostRow(host: Host, s: RowState): HostRow {
     listName: listName(host, s.customName),
     iconName: iconName(host, s.customName),
     icon: Object.freeze({ kind: icon.kind, label: icon.label, small: SMALL_ICON[icon.kind], large: icon.src }),
-    kind: kindText(host),
-    vendor: vendorText(host),
-    vendorFull: vendorFullText(host),
+    kind: hostKindLabel(host),
+    vendor: hostVendorLabel(host),
+    vendorFull: hostVendorFullLabel(host),
     portsText: portsText(host),
     portCount: host.open_ports.length,
     lastSeenMs: timeOf(host.last_seen),
