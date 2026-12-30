@@ -282,6 +282,46 @@ it('stops a deep scan without overwriting the host with partial results', async 
   scanStore.destroy();
 });
 
+it('keeps the deep scan port totals when the result arrives', async () => {
+  let finish!: (h: Host) => void;
+  answers = {
+    get_network_interfaces: [EN0],
+    get_scan_results: null,
+    scan_host_ports: () => new Promise<Host>((r) => (finish = r))
+  };
+  const { scanStore, scanProgress } = await freshStore();
+  await scanStore.init();
+
+  const running = scanStore.refreshHostPorts('192.168.1.31');
+  emit('host-scan-progress', {
+    phase: 'ports',
+    scanned: 2087,
+    total: 2087,
+    found: 4,
+    running: true,
+    current_ip: '192.168.1.31'
+  });
+  expect(get(scanProgress).hostScanProgress).toMatchObject({ scanned: 2087, total: 2087 });
+
+  const finished = host('192.168.1.31');
+  finished.open_ports = [22, 80, 443, 445, 5900].map((port) => ({
+    port,
+    state: 'open' as const,
+    service: null,
+    banner: null
+  }));
+  finish(finished);
+  await running;
+
+  expect(get(scanProgress).hostScanProgress).toMatchObject({
+    scanned: 2087,
+    total: 2087,
+    found: 5,
+    running: false
+  });
+  scanStore.destroy();
+});
+
 it('reads its saved state through storage.ts, garbage as defaults', async () => {
   localStorage.setItem('lantenna.favoriteIps', '["192.168.1.9", 7, "192.168.1.2"]');
   localStorage.setItem('lantenna.hiddenIps', '{not json');

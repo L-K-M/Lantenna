@@ -79,8 +79,10 @@ impl ScanManager {
     }
 
     pub fn finish_host_scan(&self) {
-        self.host_running.store(false, Ordering::SeqCst);
+        // Clear the flag before releasing the slot, so a scan that starts in
+        // between cannot have its stop flag cleared by the finishing scan.
         self.host_cancel_flag.store(false, Ordering::SeqCst);
+        self.host_running.store(false, Ordering::SeqCst);
     }
 
     pub fn cancel_host_scan(&self) {

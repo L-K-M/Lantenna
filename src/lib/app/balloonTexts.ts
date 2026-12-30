@@ -41,7 +41,7 @@ export function scanBalloon(state: ScanButtonState): string {
     case 'stop':
       return `Stop button\n\nStops the scan. Hosts found so far are kept and identified. Keyboard: ${cmdName}-period.`;
     case 'stopDeep':
-      return `Stop button\n\nStops the deep scan of this host. Keyboard: ${cmdName}-period.`;
+      return `Stop button\n\nStops the deep scan. The ports from the last scan stay. Keyboard: ${cmdName}-period.`;
     case 'stopping':
       return 'Stop button\n\nLantenna is finishing the current step and identifying the hosts it found.';
   }
