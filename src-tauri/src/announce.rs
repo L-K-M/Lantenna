@@ -921,7 +921,11 @@ pub(crate) async fn fetch_upnp_description(
 const TITLE_LOGIN_WORDS: [&str; 5] = ["login", "log in", "sign in", "anmelden", "anmeldung"];
 
 fn is_title_separator(ch: char) -> bool {
-    !ch.is_alphanumeric()
+    ch.is_whitespace()
+        || matches!(
+            ch,
+            '-' | '–' | '—' | '|' | ':' | '·' | '•' | '/' | ',' | '»' | '«'
+        )
 }
 
 /// Removes a login word with its separator from either end of a page title,
@@ -934,10 +938,10 @@ fn strip_login_title_edges(title: &str) -> &str {
         let mut changed = false;
         for word in TITLE_LOGIN_WORDS {
             if lower.starts_with(word)
-                && !lower[word.len()..]
+                && lower[word.len()..]
                     .chars()
                     .next()
-                    .is_some_and(|ch| ch.is_alphanumeric())
+                    .is_none_or(is_title_separator)
             {
                 text = text[word.len()..].trim_matches(is_title_separator);
                 changed = true;
@@ -945,10 +949,10 @@ fn strip_login_title_edges(title: &str) -> &str {
             }
             if lower.ends_with(word) {
                 let before = text.len().saturating_sub(word.len());
-                if !lower[..before]
+                if text[..before]
                     .chars()
                     .next_back()
-                    .is_some_and(|ch| ch.is_alphanumeric())
+                    .is_none_or(is_title_separator)
                 {
                     text = text[..before].trim_matches(is_title_separator);
                     changed = true;
@@ -1538,6 +1542,11 @@ mod tests {
         for (title, expected) in [
             ("Router Login", None),
             ("Synology DS920 - Login", Some("Synology DS920")),
+            ("Synology (DS920) - Login", Some("Synology (DS920)")),
+            (
+                "Willkommen bei Müller & Co. | Login",
+                Some("Willkommen bei Müller & Co."),
+            ),
             ("Login", None),
             ("Login | Synology DS920", Some("Synology DS920")),
             ("Sign in - FRITZ!Box", Some("FRITZ!Box")),
