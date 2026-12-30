@@ -921,11 +921,7 @@ pub(crate) async fn fetch_upnp_description(
 const TITLE_LOGIN_WORDS: [&str; 5] = ["login", "log in", "sign in", "anmelden", "anmeldung"];
 
 fn is_title_separator(ch: char) -> bool {
-    ch.is_whitespace()
-        || matches!(
-            ch,
-            '-' | '–' | '—' | '|' | ':' | '·' | '•' | '/' | '\\' | ',' | '.' | '_' | ';'
-        )
+    !ch.is_alphanumeric()
 }
 
 /// Removes a login word with its separator from either end of a page title,
