@@ -350,7 +350,7 @@ describe('custom scan', () => {
     const custom = {
       addresses: '192.168.1.10-50',
       ports: '22, 80, 443',
-      summary: { addresses: 41, ports: 3 }
+      summary: { addresses: 41, ports: 3, ranges: null }
     };
     const h = headerState(
       input({ store: { customScan: custom, lastScanAt: null, hosts: [] } }),
@@ -360,7 +360,7 @@ describe('custom scan', () => {
 
     const portsOnly = headerState(
       input({
-        store: { customScan: { addresses: '', ports: '22, 80, 443', summary: { addresses: null, ports: 3 } }, lastScanAt: null, hosts: [] }
+        store: { customScan: { addresses: '', ports: '22, 80, 443', summary: { addresses: null, ports: 3, ranges: null } }, lastScanAt: null, hosts: [] }
       }),
       NOW
     );
@@ -370,7 +370,7 @@ describe('custom scan', () => {
 
     const addressesOnly = headerState(
       input({
-        store: { customScan: { addresses: '192.168.1.10-50', ports: '', summary: { addresses: 41, ports: null } }, lastScanAt: null, hosts: [] }
+        store: { customScan: { addresses: '192.168.1.10-50', ports: '', summary: { addresses: 41, ports: null, ranges: null } }, lastScanAt: null, hosts: [] }
       }),
       NOW
     );
@@ -384,7 +384,7 @@ describe('custom scan', () => {
           customScan: {
             addresses: '192.168.1.10-50',
             ports: '',
-            summary: { addresses: 41, ports: null }
+            summary: { addresses: 41, ports: null, ranges: null }
           }
         }
       }),
@@ -398,7 +398,7 @@ describe('custom scan result after its own scan', () => {
   const custom = {
     addresses: '192.168.1.10-50',
     ports: '',
-    summary: { addresses: 41, ports: null }
+    summary: { addresses: 41, ports: null, ranges: null }
   };
 
   it('shows the host count and last scan time for the same target', () => {
@@ -434,7 +434,7 @@ describe('custom scan result after its own scan', () => {
   });
 
   it('describes extra ports in the result sentence', () => {
-    const withPorts = { ...custom, ports: '22, 80, 443', summary: { addresses: 41, ports: 3 } };
+    const withPorts = { ...custom, ports: '22, 80, 443', summary: { addresses: 41, ports: 3, ranges: null } };
     const target = scanTargetKey('en0', '192.168.1.0/24', withPorts.addresses, withPorts.ports);
     const h = headerState(
       input({

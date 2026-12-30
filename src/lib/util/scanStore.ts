@@ -19,7 +19,6 @@ import {
   identityIp,
   isIdentityKey,
   isIpv4,
-  macIdentityForHost,
   migrateLegacyRecords,
   reconcileRecords,
   sanitizeHostSnapshot,
@@ -29,6 +28,7 @@ import { errorMessage } from './errors';
 import { lookUpMakersOnline } from './privacySettings';
 import { MAX_SCAN_HOSTS } from './scanLimits';
 import { scanEvents } from './scanEvents';
+import { keepCustomScanHosts } from './customScanHosts';
 import { readJson, readString, writeJson, writeString } from './storage';
 
 export interface ScanStoreState {
@@ -154,11 +154,28 @@ function loadCustomNames(): Record<string, string> {
   return Object.fromEntries(entries);
 }
 
+function isCustomScanRanges(value: unknown): value is [string, string][] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (entry) =>
+        Array.isArray(entry) &&
+        entry.length === 2 &&
+        typeof entry[0] === 'string' &&
+        typeof entry[1] === 'string'
+    )
+  );
+}
+
 function isCustomScanSummary(value: unknown): value is CustomScanSummary {
   if (typeof value !== 'object' || value === null) return false;
   const record = value as Record<string, unknown>;
   const count = (v: unknown) => v === null || (typeof v === 'number' && Number.isInteger(v) && v >= 0);
-  return count(record.addresses) && count(record.ports);
+  return (
+    count(record.addresses) &&
+    count(record.ports) &&
+    (record.ranges === undefined || record.ranges === null || isCustomScanRanges(record.ranges))
+  );
 }
 
 function isCustomScanState(value: unknown): value is CustomScanState {
@@ -174,7 +191,12 @@ function isCustomScanState(value: unknown): value is CustomScanState {
 function loadCustomScan(): CustomScanState | null {
   const stored = readJson(CUSTOM_SCAN_STORAGE_KEY, isCustomScanState);
   if (!stored || (!stored.addresses.trim() && !stored.ports.trim())) return null;
-  return { ...stored, addresses: stored.addresses.trim(), ports: stored.ports.trim() };
+  return {
+    ...stored,
+    addresses: stored.addresses.trim(),
+    ports: stored.ports.trim(),
+    summary: { ...stored.summary, ranges: stored.summary.ranges ?? null }
+  };
 }
 
 function saveCustomScan(customScan: CustomScanState | null) {
@@ -413,6 +435,11 @@ function ipToNumber(ip: string): number {
   return parts[0] * 256 ** 3 + parts[1] * 256 ** 2 + parts[2] * 256 + parts[3];
 }
 
+function ipInRanges(ip: string, ranges: readonly (readonly [string, string])[]): boolean {
+  const value = ipToNumber(ip);
+  return ranges.some(([first, last]) => value >= ipToNumber(first) && value <= ipToNumber(last));
+}
+
 function sortHosts(hosts: Host[]): Host[] {
   return [...hosts].sort((a, b) => ipToNumber(a.ip) - ipToNumber(b.ip));
 }
@@ -480,27 +507,6 @@ export interface ScanProgressState {
  * and re-render the whole host table.
  */
 export const scanProgress = writable<ScanProgressState>({ progress: null, hostScanProgress: null });
-
-/**
- * The rows a custom scan leaves alone: hosts outside its range, which it did
- * not look for. A device whose MAC address was found at a new address has
- * moved, so its old row goes, unless it had several addresses before.
- */
-function hostsOutsideCustomRange(state: ScanStoreState, result: ScanResult): Host[] {
-  if ((result.options.custom_addresses ?? '').trim() === '') return [];
-  const skipped = new Set([
-    ...(result.target_ips ?? []),
-    ...result.hosts.map((host) => host.ip),
-    ...state.staleFavoriteIps
-  ]);
-  const foundMacs = new Set(result.hosts.map(macIdentityForHost));
-  const addressesOf = (mac: string) => state.hosts.filter((host) => macIdentityForHost(host) === mac).length;
-  return state.hosts.filter((host) => {
-    if (skipped.has(host.ip)) return false;
-    const mac = macIdentityForHost(host);
-    return mac === null || !foundMacs.has(mac) || addressesOf(mac) > 1;
-  });
-}
 
 function createScanStore() {
   const { subscribe, update } = writable<ScanStoreState>(initialState);
@@ -720,7 +726,15 @@ function createScanStore() {
             ? completedHostIps.filter((ip) => !activeBaselineIps.has(ip))
             : [];
 
-          const keptHosts = hostsOutsideCustomRange(state, event.payload);
+          const custom = (event.payload.options.custom_addresses ?? '').trim() !== '';
+          const keptHosts = custom
+            ? keepCustomScanHosts(
+                state.hosts,
+                scannedHosts,
+                new Set(event.payload.target_ips ?? []),
+                new Set(state.staleFavoriteIps)
+              )
+            : [];
 
           return applyRecords(
             state,
@@ -834,12 +848,15 @@ function createScanStore() {
               previous.options.custom_ports
             )
           : null;
-        latestScanHostIps = previous ? uniqueSortedIps(previous.hosts.map((host) => host.ip)) : [];
-
         const previousTargetIps = new Set(previous?.target_ips ?? []);
         const previousScanHostIps = previous
-          ? latestScanHostIps.filter((ip) => previousTargetIps.size === 0 || previousTargetIps.has(ip))
+          ? uniqueSortedIps(
+              previous.hosts
+                .filter((host) => previousTargetIps.size === 0 || previousTargetIps.has(host.ip))
+                .map((host) => host.ip)
+            )
           : null;
+        latestScanHostIps = previousScanHostIps ?? [];
 
         update((state) => {
           const knownHosts = previous ? sortHosts(previous.hosts) : [];
@@ -1020,6 +1037,7 @@ function createScanStore() {
       const custom = currentState.customScan ?? null;
       const customAddresses = custom?.addresses ?? '';
       const customPorts = custom?.ports ?? '';
+      const customRanges = custom?.summary.ranges ?? null;
 
       activeComparisonEnabled = scanTargetMatches(
         latestScanTarget,
@@ -1040,7 +1058,10 @@ function createScanStore() {
           scanning: true,
           stopping: false,
           error: null,
-          pendingIps: next.hosts.map((host) => host.ip).filter((ip) => !staleIps.has(ip)),
+          pendingIps: next.hosts
+            .map((host) => host.ip)
+            .filter((ip) => !staleIps.has(ip))
+            .filter((ip) => customRanges === null || ipInRanges(ip, customRanges)),
           newHostIps: []
         };
       });

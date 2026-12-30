@@ -2654,7 +2654,7 @@ fn oui_from_mac(mac: &str) -> Option<String> {
     }
 }
 
-fn normalize_mac(mac: &str) -> Option<String> {
+pub(crate) fn normalize_mac(mac: &str) -> Option<String> {
     let compact = mac.trim().replace('-', ":").to_ascii_uppercase();
     let parts: Vec<&str> = compact.split(':').collect();
     if parts.len() != 6 {

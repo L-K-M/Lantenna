@@ -787,7 +787,11 @@ it('describes custom ranges and adds extra ports to the chosen depth', async () 
     backend.handle('describe_custom_scan', {
       input: { addresses: '192.168.1.10-12', ports: '22, 8000-8001' }
     })
-  ).resolves.toEqual({ addresses: 3, ports: 3 });
+  ).resolves.toEqual({
+    addresses: 3,
+    ports: 3,
+    ranges: [['192.168.1.10', '192.168.1.12']]
+  });
 
   await backend.handle('start_scan', {
     options: {

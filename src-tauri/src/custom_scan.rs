@@ -2,6 +2,7 @@
 //! scanner and stored options, so every error names the part at fault.
 
 use crate::models::{Host, ScanResult};
+use crate::scanner::normalize_mac;
 use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
@@ -44,6 +45,29 @@ pub struct CustomScanSummary {
     pub addresses: Option<usize>,
     /// Number of ports, or None when the depth's profile is used.
     pub ports: Option<usize>,
+    /// Parsed addresses grouped into contiguous inclusive ranges, or
+    /// None when the whole interface network is meant.
+    #[serde(default)]
+    pub ranges: Option<Vec<(Ipv4Addr, Ipv4Addr)>>,
+}
+
+/// Groups sorted addresses into contiguous inclusive ranges.
+pub fn address_ranges(addresses: &[Ipv4Addr]) -> Vec<(Ipv4Addr, Ipv4Addr)> {
+    let mut sorted = addresses.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+
+    let mut ranges: Vec<(Ipv4Addr, Ipv4Addr)> = Vec::new();
+    for ip in sorted {
+        if let Some((_, last)) = ranges.last_mut() {
+            if u32::from(*last).checked_add(1) == Some(u32::from(ip)) {
+                *last = ip;
+                continue;
+            }
+        }
+        ranges.push((ip, ip));
+    }
+    ranges
 }
 
 /// Trimmed text, with an empty field meaning "use the default".
@@ -65,9 +89,21 @@ pub fn parse_port_option(input: Option<&str>) -> Result<Option<Vec<u16>>> {
     }
 }
 
+fn host_mac(host: &Host) -> Option<String> {
+    host.fingerprint
+        .as_ref()?
+        .mac_address
+        .as_deref()
+        .and_then(normalize_mac)
+}
+
 /// The hosts to store after a scan: the newly found hosts plus the hosts
 /// of the previous stored scan whose addresses were outside this scan's
 /// custom target. Hosts inside the target that were not found are gone.
+/// A kept host whose normalised MAC address belongs to a host this scan
+/// found has moved and is dropped, unless the previous list already had
+/// that MAC address at two or more addresses (one device with several
+/// addresses).
 pub fn merge_hosts_with_previous_scan(
     scanned: &[Host],
     previous: Option<&ScanResult>,
@@ -85,12 +121,33 @@ pub fn merge_hosts_with_previous_scan(
         .iter()
         .map(|host| host.ip.as_str())
         .collect::<HashSet<&str>>();
-    let mut hosts = scanned.to_vec();
-
+    let scanned_macs = scanned.iter().filter_map(host_mac).collect::<HashSet<_>>();
+    let mut previous_mac_ips: std::collections::HashMap<String, HashSet<&str>> =
+        std::collections::HashMap::new();
     for host in &previous.hosts {
-        if !targets.contains(host.ip.as_str()) && !present.contains(host.ip.as_str()) {
-            hosts.push(host.clone());
+        if let Some(mac) = host_mac(host) {
+            previous_mac_ips
+                .entry(mac)
+                .or_default()
+                .insert(host.ip.as_str());
         }
+    }
+
+    let mut hosts = scanned.to_vec();
+    for host in &previous.hosts {
+        if targets.contains(host.ip.as_str()) || present.contains(host.ip.as_str()) {
+            continue;
+        }
+        if let Some(mac) = host_mac(host) {
+            let multi_address = previous_mac_ips
+                .get(&mac)
+                .map(|ips| ips.len() >= 2)
+                .unwrap_or(false);
+            if scanned_macs.contains(&mac) && !multi_address {
+                continue;
+            }
+        }
+        hosts.push(host.clone());
     }
     hosts.sort_by_key(|host| {
         Ipv4Addr::from_str(&host.ip)
@@ -590,6 +647,110 @@ mod tests {
                 ("192.168.1.57", Some("outside")),
             ]
         );
+    }
+
+    fn host_with_mac(ip: &str, name: &str, mac: &str) -> Host {
+        let mut host = host(ip, name);
+        host.fingerprint = Some(crate::models::DeviceFingerprint {
+            mac_address: Some(mac.to_string()),
+            oui: None,
+            vendor: None,
+            manufacturer: None,
+            model_guess: None,
+            device_type: None,
+            os_guess: None,
+            confidence: 50,
+            sources: Vec::new(),
+            notes: Vec::new(),
+            discovered_services: Vec::new(),
+            last_updated: String::new(),
+        });
+        host
+    }
+
+    #[test]
+    fn merging_drops_a_moved_mac_but_keeps_multi_address_macs_and_unknown_macs() {
+        let scanned = vec![host_with_mac(
+            "192.168.1.12",
+            "phone-now",
+            "AA:BB:CC:DD:EE:FF",
+        )];
+
+        // Moved: the previous .57 had the same MAC (written differently)
+        // and the scanned .12 now has it; drop .57.
+        let moved_previous = scan_result(vec![host_with_mac(
+            "192.168.1.57",
+            "phone-old",
+            "aa-bb-cc-dd-ee-ff",
+        )]);
+        let moved = merge_hosts_with_previous_scan(
+            &scanned,
+            Some(&moved_previous),
+            &moved_previous.target_ips,
+        );
+        assert_eq!(
+            moved
+                .iter()
+                .map(|host| host.ip.as_str())
+                .collect::<Vec<_>>(),
+            vec!["192.168.1.12"]
+        );
+
+        // Two addresses for one MAC in the previous list: keep both rows.
+        let multi_previous = scan_result(vec![
+            host_with_mac("192.168.1.57", "repeater-a", "AA:BB:CC:DD:EE:FF"),
+            host_with_mac("192.168.1.58", "repeater-b", "AA:BB:CC:DD:EE:FF"),
+        ]);
+        let multi = merge_hosts_with_previous_scan(
+            &scanned,
+            Some(&multi_previous),
+            &multi_previous.target_ips,
+        );
+        assert_eq!(
+            multi
+                .iter()
+                .map(|host| host.ip.as_str())
+                .collect::<Vec<_>>(),
+            vec!["192.168.1.12", "192.168.1.57", "192.168.1.58"]
+        );
+
+        // No known MAC: keep the kept host.
+        let no_mac_previous = scan_result(vec![host("192.168.1.57", "unknown")]);
+        let no_mac = merge_hosts_with_previous_scan(
+            &scanned,
+            Some(&no_mac_previous),
+            &no_mac_previous.target_ips,
+        );
+        assert_eq!(
+            no_mac
+                .iter()
+                .map(|host| host.ip.as_str())
+                .collect::<Vec<_>>(),
+            vec!["192.168.1.12", "192.168.1.57"]
+        );
+    }
+
+    #[test]
+    fn ranges_group_contiguous_addresses() {
+        let addresses = parse_addresses("192.168.1.10-12, 192.168.1.14, 192.168.1.20-21").unwrap();
+        assert_eq!(
+            address_ranges(&addresses),
+            vec![
+                (
+                    "192.168.1.10".parse::<Ipv4Addr>().unwrap(),
+                    "192.168.1.12".parse::<Ipv4Addr>().unwrap()
+                ),
+                (
+                    "192.168.1.14".parse::<Ipv4Addr>().unwrap(),
+                    "192.168.1.14".parse::<Ipv4Addr>().unwrap()
+                ),
+                (
+                    "192.168.1.20".parse::<Ipv4Addr>().unwrap(),
+                    "192.168.1.21".parse::<Ipv4Addr>().unwrap()
+                ),
+            ]
+        );
+        assert!(address_ranges(&[]).is_empty());
     }
 
     #[test]

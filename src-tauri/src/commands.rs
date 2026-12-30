@@ -172,12 +172,19 @@ pub async fn get_network_interfaces() -> Result<Vec<NetworkInterface>, String> {
 #[tauri::command]
 pub fn describe_custom_scan(input: CustomScanInput) -> Result<CustomScanSummary, CustomScanError> {
     let addresses = custom_scan::parse_address_option(input.addresses.as_deref())
-        .map(|list| list.map(|items| items.len()))
         .map_err(|error| CustomScanError::new("addresses", error))?;
+    let ranges = addresses
+        .as_ref()
+        .map(|list| custom_scan::address_ranges(list));
+    let address_count = addresses.as_ref().map(Vec::len);
     let ports = custom_scan::parse_port_option(input.ports.as_deref())
         .map(|list| list.map(|items| items.len()))
         .map_err(|error| CustomScanError::new("ports", error))?;
-    Ok(CustomScanSummary { addresses, ports })
+    Ok(CustomScanSummary {
+        addresses: address_count,
+        ports,
+        ranges,
+    })
 }
 
 #[tauri::command]
