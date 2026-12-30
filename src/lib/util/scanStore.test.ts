@@ -318,3 +318,76 @@ it('saves its state under the unchanged keys and formats', async () => {
   expect(localStorage.getItem('lantenna.selectedInterface')).toBeNull();
   scanStore.destroy();
 });
+
+
+function restoreListenMock() {
+  native.listen.mockImplementation(async (event: string, handler: (event: { payload: unknown }) => void) => {
+    native.handlers.set(event, handler);
+    return () => {};
+  });
+}
+
+it('unlistens a late listener and ignores init after destroy', async () => {
+  const unlisten = vi.fn();
+  let settle: ((fn: () => void) => void) | null = null;
+  native.listen.mockImplementation(
+    (event: string, handler: (event: { payload: unknown }) => void) =>
+      new Promise((resolve) => {
+        settle = (fn) => {
+          native.handlers.set(event, handler);
+          resolve(fn);
+        };
+      })
+  );
+  try {
+    const { scanStore } = await freshStore();
+    const init = scanStore.init();
+    await Promise.resolve();
+    expect(native.listen).toHaveBeenCalledTimes(1);
+
+    scanStore.destroy();
+    settle!(unlisten);
+    await init;
+
+    expect(unlisten).toHaveBeenCalledOnce();
+    expect(native.listen).toHaveBeenCalledTimes(1);
+    expect(get(scanStore).loading).toBe(true);
+  } finally {
+    restoreListenMock();
+  }
+});
+
+it('attaches only one copy of the listeners when init runs twice', async () => {
+  const unlisten = vi.fn();
+  const resolvers: (() => void)[] = [];
+  native.listen.mockImplementation(
+    (event: string, handler: (event: { payload: unknown }) => void) =>
+      new Promise((resolve) => {
+        resolvers.push(() => {
+          native.handlers.set(event, handler);
+          resolve(unlisten);
+        });
+      })
+  );
+  const flush = async () => {
+    for (let turn = 0; turn < 10; turn += 1) {
+      while (resolvers.length > 0) resolvers.shift()!();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+  };
+  try {
+    answers = { get_network_interfaces: [EN0], get_scan_results: null };
+    const { scanStore } = await freshStore();
+    const first = scanStore.init();
+    const second = scanStore.init();
+    await flush();
+    await Promise.all([first, second]);
+
+    expect(native.listen).toHaveBeenCalledTimes(5);
+    expect(get(scanStore).loading).toBe(false);
+    scanStore.destroy();
+    expect(unlisten).toHaveBeenCalledTimes(5);
+  } finally {
+    restoreListenMock();
+  }
+});
