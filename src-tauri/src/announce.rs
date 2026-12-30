@@ -7,12 +7,14 @@
 //! redirects and any URL whose host is not the device's own IPv4 address.
 
 use crate::scanner::{parse_dns_name, DiscoveredService};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
-use tokio::time::timeout;
+use tokio::sync::oneshot;
+use tokio::time::{sleep, sleep_until, timeout, Instant};
 
 /// Longest device name kept, in characters.
 const MAX_DEVICE_NAME_CHARS: usize = 80;
@@ -29,6 +31,18 @@ const UPNP_HTTP_TIMEOUT: Duration = Duration::from_millis(900);
 const TITLE_HTTP_TIMEOUT: Duration = Duration::from_millis(1000);
 const NETBIOS_TIMEOUT: Duration = Duration::from_millis(600);
 const SSDP_WAIT: Duration = Duration::from_millis(1300);
+/// Senders remembered across both announcement protocols during one scan.
+pub(crate) const MAX_ANNOUNCEMENT_SENDERS: usize = 1024;
+/// mDNS questions at 0, 1 and 3 s: at least one second apart, then doubling.
+const MDNS_LISTEN_SEND_OFFSETS: [Duration; 3] = [
+    Duration::from_secs(0),
+    Duration::from_secs(1),
+    Duration::from_secs(3),
+];
+/// SSDP M-SEARCH at 0 and 1 s.
+const SSDP_LISTEN_SEND_OFFSETS: [Duration; 2] = [Duration::from_secs(0), Duration::from_secs(1)];
+/// Never listen for less than 1.3 s, the time an SSDP answer may take.
+const ANNOUNCEMENT_MIN_LISTEN: Duration = SSDP_WAIT;
 
 /// Cleans a device-supplied name or model for storage and display: drops
 /// control, zero-width and bidirectional override characters, drops angle
@@ -687,8 +701,9 @@ fn extract_tag_text(body: &str, tag: &str) -> Option<String> {
         let open_end = start + open_end_rel + 1;
         let close = format!("</{}>", tag.to_ascii_lowercase());
         let Some(close_rel) = lower[open_end..].find(&close) else {
-            search_from = open_end;
-            continue;
+            // No closing tag follows this opening tag, so none can follow a
+            // later one either; stop instead of rescanning the tail each time.
+            return None;
         };
         let raw = &body[open_end..open_end + close_rel];
         let decoded = decode_entities(raw);
@@ -836,7 +851,7 @@ pub(crate) async fn sweep_ssdp_locations(
                 let IpAddr::V4(ip) = source.ip() else {
                     continue;
                 };
-                if locations.contains_key(&ip) {
+                if locations.contains_key(&ip) || locations.len() >= MAX_ANNOUNCEMENT_SENDERS {
                     continue;
                 }
                 if let Some(location) = parse_ssdp_location(&buffer[..read], ip) {
@@ -917,6 +932,55 @@ pub(crate) async fn fetch_upnp_description(
     (!description.is_empty()).then_some(description)
 }
 
+const TITLE_LOGIN_WORDS: [&str; 5] = ["login", "log in", "sign in", "anmelden", "anmeldung"];
+
+fn is_title_separator(ch: char) -> bool {
+    ch.is_whitespace()
+        || matches!(
+            ch,
+            '-' | '–' | '—' | '|' | ':' | '·' | '•' | '/' | ',' | '»' | '«'
+        )
+}
+
+/// Removes a login word with its separator from either end of a page title,
+/// so "Router Login" reduces to the generic "Router" while
+/// "Synology DS920 - Login" keeps the device model.
+fn strip_login_title_edges(title: &str) -> &str {
+    let mut text = title.trim();
+    for _ in 0..4 {
+        let lower = text.to_ascii_lowercase();
+        let mut changed = false;
+        for word in TITLE_LOGIN_WORDS {
+            if lower.starts_with(word)
+                && lower[word.len()..]
+                    .chars()
+                    .next()
+                    .is_none_or(is_title_separator)
+            {
+                text = text[word.len()..].trim_matches(is_title_separator);
+                changed = true;
+                break;
+            }
+            if lower.ends_with(word) {
+                let before = text.len().saturating_sub(word.len());
+                if text[..before]
+                    .chars()
+                    .next_back()
+                    .is_none_or(is_title_separator)
+                {
+                    text = text[..before].trim_matches(is_title_separator);
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    text
+}
+
 /// Extracts the first `<title>` text of an HTML document.
 pub(crate) fn parse_html_title(body: &str) -> Option<String> {
     let lower = body.to_ascii_lowercase();
@@ -930,12 +994,16 @@ pub(crate) fn parse_html_title(body: &str) -> Option<String> {
     let close = lower[open_end..].find("</title")? + open_end;
     let raw = decode_entities(&body[open_end..close]);
     let clean = sanitize_device_name(&raw)?;
-    let key = clean
+    let stripped = strip_login_title_edges(&clean);
+    if stripped.is_empty() {
+        return None;
+    }
+    let key = stripped
         .chars()
         .flat_map(|ch| ch.to_lowercase())
         .filter(|ch| ch.is_alphanumeric())
         .collect::<String>();
-    const GENERIC: [&str; 25] = [
+    const GENERIC: [&str; 28] = [
         "untitled",
         "untitleddocument",
         "indexof",
@@ -961,11 +1029,14 @@ pub(crate) fn parse_html_title(body: &str) -> Option<String> {
         "default",
         "webserver",
         "maintenance",
+        "router",
+        "gateway",
+        "willkommen",
     ];
     if GENERIC.contains(&key.as_str()) {
         return None;
     }
-    Some(clean)
+    Some(stripped.to_string())
 }
 
 fn preferred_title_ports() -> &'static [u16] {
@@ -1076,6 +1147,241 @@ pub(crate) fn bind_announcement_socket(local: Option<Ipv4Addr>) -> Option<UdpSoc
     }
     socket.set_nonblocking(true).ok()?;
     UdpSocket::from_std(socket.into()).ok()
+}
+
+/// What a listener heard during a scan: mDNS services and SSDP description
+/// URLs grouped by the address that sent them.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct HeardAnnouncements {
+    pub(crate) mdns_services: HashMap<Ipv4Addr, Vec<DiscoveredService>>,
+    pub(crate) ssdp_locations: HashMap<Ipv4Addr, String>,
+    senders: HashSet<Ipv4Addr>,
+}
+
+impl HeardAnnouncements {
+    pub(crate) fn from_sweeps(
+        mdns_services: HashMap<Ipv4Addr, Vec<DiscoveredService>>,
+        ssdp_locations: HashMap<Ipv4Addr, String>,
+    ) -> Self {
+        Self {
+            mdns_services,
+            ssdp_locations,
+            senders: HashSet::new(),
+        }
+    }
+
+    fn admit_sender(&mut self, sender: Ipv4Addr) -> bool {
+        if self.senders.contains(&sender) {
+            return true;
+        }
+        if self.senders.len() >= MAX_ANNOUNCEMENT_SENDERS {
+            return false;
+        }
+        self.senders.insert(sender);
+        true
+    }
+
+    fn record_mdns(&mut self, sender: Ipv4Addr, services: Vec<DiscoveredService>) {
+        if services.is_empty() || !self.admit_sender(sender) {
+            return;
+        }
+        merge_services(self.mdns_services.entry(sender).or_default(), services);
+    }
+
+    fn record_ssdp(&mut self, sender: Ipv4Addr, location: String) {
+        if !self.admit_sender(sender) {
+            return;
+        }
+        self.ssdp_locations.entry(sender).or_insert(location);
+    }
+}
+
+/// A background mDNS/SSDP listener started before a scan's ports and stopped
+/// when the scan ends. Dropping it aborts the task and closes its sockets.
+pub(crate) struct AnnouncementListener {
+    handle: Option<tokio::task::JoinHandle<HeardAnnouncements>>,
+    stop_tx: Option<oneshot::Sender<()>>,
+    started: Instant,
+    #[cfg(test)]
+    alive: std::sync::Weak<()>,
+}
+
+impl AnnouncementListener {
+    /// Stops after listening at least 1.3 s, the time an SSDP answer may take.
+    pub(crate) async fn finish(mut self) -> HeardAnnouncements {
+        let remaining = ANNOUNCEMENT_MIN_LISTEN.saturating_sub(self.started.elapsed());
+        if !remaining.is_zero() {
+            sleep(remaining).await;
+        }
+        self.shutdown().await
+    }
+
+    /// Stops immediately, for a cancelled or failed scan.
+    pub(crate) async fn stop_now(mut self) -> HeardAnnouncements {
+        self.shutdown().await
+    }
+
+    async fn shutdown(&mut self) -> HeardAnnouncements {
+        if let Some(stop_tx) = self.stop_tx.take() {
+            let _ = stop_tx.send(());
+        }
+        match self.handle.take() {
+            Some(handle) => handle.await.unwrap_or_default(),
+            None => HeardAnnouncements::default(),
+        }
+    }
+}
+
+impl Drop for AnnouncementListener {
+    fn drop(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            handle.abort();
+        }
+    }
+}
+
+/// Starts the background listener bound to the scanned interface address.
+/// Returns `None` when neither socket can be opened, so the caller falls back
+/// to the sweep after the scan.
+pub(crate) fn start_announcement_listener(local: Ipv4Addr) -> Option<AnnouncementListener> {
+    let mdns_socket = bind_announcement_socket(Some(local));
+    let ssdp_socket = bind_announcement_socket(Some(local));
+    if mdns_socket.is_none() && ssdp_socket.is_none() {
+        log::warn!("announcement listener could not open mDNS or SSDP sockets");
+        return None;
+    }
+    if mdns_socket.is_none() {
+        log::warn!("announcement listener could not open the mDNS socket; mDNS names are missing from this scan");
+    }
+    if ssdp_socket.is_none() {
+        log::warn!("announcement listener could not open the SSDP socket; SSDP locations are missing from this scan");
+    }
+
+    let (stop_tx, stop_rx) = oneshot::channel();
+    let started = Instant::now();
+    let marker = Arc::new(());
+    let task_marker = marker.clone();
+    #[cfg(test)]
+    let alive = Arc::downgrade(&marker);
+    let handle = tokio::spawn(async move {
+        let _marker = task_marker;
+        listen_for_announcements(mdns_socket, ssdp_socket, stop_rx, started).await
+    });
+
+    Some(AnnouncementListener {
+        handle: Some(handle),
+        stop_tx: Some(stop_tx),
+        started,
+        #[cfg(test)]
+        alive,
+    })
+}
+
+async fn recv_announcement(
+    socket: Option<&UdpSocket>,
+    buffer: &mut [u8],
+) -> std::io::Result<(usize, SocketAddr)> {
+    match socket {
+        Some(socket) => socket.recv_from(buffer).await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn listen_for_announcements(
+    mdns_socket: Option<UdpSocket>,
+    ssdp_socket: Option<UdpSocket>,
+    mut stop_rx: oneshot::Receiver<()>,
+    started: Instant,
+) -> HeardAnnouncements {
+    let mut heard = HeardAnnouncements::default();
+    let mdns_packet = crate::scanner::mdns_query_packet();
+    let m_search = concat!(
+        "M-SEARCH * HTTP/1.1\r\n",
+        "HOST: 239.255.255.250:1900\r\n",
+        "MAN: \"ssdp:discover\"\r\n",
+        "MX: 1\r\n",
+        "ST: ssdp:all\r\n",
+        "\r\n"
+    );
+    let mdns_multicast: SocketAddr = "224.0.0.251:5353".parse().expect("mDNS multicast address");
+    let ssdp_multicast: SocketAddr = "239.255.255.250:1900"
+        .parse()
+        .expect("SSDP multicast address");
+    let mut mdns_sent = 0usize;
+    let mut ssdp_sent = 0usize;
+    let mut mdns_buffer = vec![0u8; 4096];
+    let mut ssdp_buffer = vec![0u8; 4096];
+
+    loop {
+        let now = Instant::now();
+        if let Some(socket) = mdns_socket.as_ref() {
+            while mdns_sent < MDNS_LISTEN_SEND_OFFSETS.len()
+                && now >= started + MDNS_LISTEN_SEND_OFFSETS[mdns_sent]
+            {
+                let _ = socket.send_to(&mdns_packet, mdns_multicast).await;
+                mdns_sent += 1;
+            }
+        } else {
+            mdns_sent = MDNS_LISTEN_SEND_OFFSETS.len();
+        }
+        if let Some(socket) = ssdp_socket.as_ref() {
+            while ssdp_sent < SSDP_LISTEN_SEND_OFFSETS.len()
+                && now >= started + SSDP_LISTEN_SEND_OFFSETS[ssdp_sent]
+            {
+                let _ = socket.send_to(m_search.as_bytes(), ssdp_multicast).await;
+                ssdp_sent += 1;
+            }
+        } else {
+            ssdp_sent = SSDP_LISTEN_SEND_OFFSETS.len();
+        }
+
+        let mdns_deadline = (mdns_sent < MDNS_LISTEN_SEND_OFFSETS.len())
+            .then(|| started + MDNS_LISTEN_SEND_OFFSETS[mdns_sent]);
+        let ssdp_deadline = (ssdp_sent < SSDP_LISTEN_SEND_OFFSETS.len())
+            .then(|| started + SSDP_LISTEN_SEND_OFFSETS[ssdp_sent]);
+        let mdns_sleep = async {
+            match mdns_deadline {
+                Some(deadline) => sleep_until(deadline).await,
+                None => std::future::pending::<()>().await,
+            }
+        };
+        let ssdp_sleep = async {
+            match ssdp_deadline {
+                Some(deadline) => sleep_until(deadline).await,
+                None => std::future::pending::<()>().await,
+            }
+        };
+
+        tokio::select! {
+            _ = &mut stop_rx => break,
+            _ = mdns_sleep => {}
+            _ = ssdp_sleep => {}
+            result = recv_announcement(mdns_socket.as_ref(), &mut mdns_buffer) => {
+                if let Ok((read, source)) = result {
+                    if let IpAddr::V4(ip) = source.ip() {
+                        if let Some(services) = parse_mdns_response(&mdns_buffer[..read]) {
+                            heard.record_mdns(ip, services);
+                        }
+                    }
+                } else {
+                    sleep(Duration::from_millis(10)).await;
+                }
+            }
+            result = recv_announcement(ssdp_socket.as_ref(), &mut ssdp_buffer) => {
+                if let Ok((read, source)) = result {
+                    if let IpAddr::V4(ip) = source.ip() {
+                        if let Some(location) = parse_ssdp_location(&ssdp_buffer[..read], ip) {
+                            heard.record_ssdp(ip, location);
+                        }
+                    }
+                } else {
+                    sleep(Duration::from_millis(10)).await;
+                }
+            }
+        }
+    }
+
+    heard
 }
 
 /// Reads the workstation name from a NetBIOS node status response.
@@ -1481,6 +1787,98 @@ mod tests {
     }
 
     #[test]
+    fn heard_announcements_remember_at_most_1024_senders() {
+        let mut heard = HeardAnnouncements::default();
+        let service = |name: &str| DiscoveredService {
+            service_type: "_smb._tcp".to_string(),
+            service_name: Some(name.to_string()),
+            port: Some(445),
+            properties: HashMap::new(),
+        };
+        for index in 0..1_500u32 {
+            let ip = Ipv4Addr::from(0x0A00_0001 + index);
+            heard.record_mdns(ip, vec![service(&format!("Device {index}"))]);
+            heard.record_ssdp(ip, format!("http://{ip}:80/desc.xml"));
+        }
+        assert_eq!(heard.mdns_services.len(), MAX_ANNOUNCEMENT_SENDERS);
+        assert_eq!(heard.ssdp_locations.len(), MAX_ANNOUNCEMENT_SENDERS);
+        let last = Ipv4Addr::from(0x0A00_0001 + 1_499);
+        assert!(!heard.mdns_services.contains_key(&last));
+        assert!(!heard.ssdp_locations.contains_key(&last));
+        assert!(heard.senders.len() <= MAX_ANNOUNCEMENT_SENDERS);
+
+        let first = Ipv4Addr::from(0x0A00_0001);
+        heard.record_mdns(
+            first,
+            (0..20)
+                .map(|index| service(&format!("Extra {index}")))
+                .collect(),
+        );
+        assert!(heard.mdns_services[&first].len() <= MAX_MDNS_SERVICES_PER_HOST);
+    }
+
+    #[tokio::test]
+    async fn stopping_listener_ends_its_task_without_waiting() {
+        let started = Instant::now();
+        let listener = start_announcement_listener(Ipv4Addr::LOCALHOST).expect("listener starts");
+        let _heard = tokio::time::timeout(Duration::from_secs(1), listener.stop_now())
+            .await
+            .expect("listener stops promptly");
+        assert!(started.elapsed() < Duration::from_millis(900));
+    }
+
+    #[tokio::test]
+    async fn dropping_listener_aborts_its_task_and_socket() {
+        let listener = start_announcement_listener(Ipv4Addr::LOCALHOST).expect("listener starts");
+        let alive = listener.alive.clone();
+        drop(listener);
+        for _ in 0..100 {
+            if alive.strong_count() == 0 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(alive.strong_count(), 0, "listener task survived its drop");
+    }
+
+    #[tokio::test]
+    async fn finishing_listener_listens_at_least_1_3_seconds() {
+        let started = Instant::now();
+        let listener = start_announcement_listener(Ipv4Addr::LOCALHOST).expect("listener starts");
+        let _heard = listener.finish().await;
+        assert!(started.elapsed() >= ANNOUNCEMENT_MIN_LISTEN);
+    }
+
+    #[test]
+    fn login_words_are_cut_from_page_title_edges_before_generic_check() {
+        for (title, expected) in [
+            ("Router Login", None),
+            ("Synology DS920 - Login", Some("Synology DS920")),
+            ("Synology (DS920) - Login", Some("Synology (DS920)")),
+            (
+                "Willkommen bei Müller & Co. | Login",
+                Some("Willkommen bei Müller & Co."),
+            ),
+            ("Login", None),
+            ("Login | Synology DS920", Some("Synology DS920")),
+            ("Sign in - FRITZ!Box", Some("FRITZ!Box")),
+            ("FRITZ!Box Anmeldung", Some("FRITZ!Box")),
+            ("Anmeldung: FRITZ!Box", Some("FRITZ!Box")),
+            ("Log in - Synology DS920", Some("Synology DS920")),
+            ("Router", None),
+            ("Gateway", None),
+            ("Welcome", None),
+            ("Willkommen", None),
+        ] {
+            assert_eq!(
+                parse_html_title(&format!("<title>{}</title>", title)).as_deref(),
+                expected,
+                "{title}"
+            );
+        }
+    }
+
+    #[test]
     fn response_body_reads_cut_multibyte_pages_and_latin1() {
         let mut response = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<title>\xe5\x8f\xb0\xe6\x89\x80</title>".to_vec();
         // Cut in the middle of a three-byte character after the title.
@@ -1552,6 +1950,19 @@ mod tests {
         assert_eq!(
             parse_nbstat_response(&response).as_deref(),
             Some("DESK-7Q2")
+        );
+    }
+
+    #[test]
+    fn unclosed_upnp_tags_return_quickly() {
+        let body = "<friendlyName>".repeat(1_000_000 / "<friendlyName>".len());
+        let started = std::time::Instant::now();
+        let description = parse_upnp_description(&body);
+        assert!(description.friendly_name.is_none());
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "unclosed tags took {:?}",
+            started.elapsed()
         );
     }
 
