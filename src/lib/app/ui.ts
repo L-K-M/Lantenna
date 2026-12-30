@@ -41,6 +41,7 @@ const LIST_COLUMNS_KEY = 'lantenna.listColumns';
 const BALLOON_HELP_KEY = 'lantenna.balloonHelp';
 const SOUND_KEY = 'lantenna.sound';
 
+const VIEW_MODES: readonly HostViewMode[] = ['list', 'icons', 'map'];
 const INFO_TABS: readonly InfoTab[] = ['general', 'ports', 'fingerprint'];
 const COLUMNS: readonly string[] = COLUMN_IDS;
 
@@ -70,13 +71,11 @@ function isColumnWidths(v: unknown): v is Record<string, number> {
 }
 
 function loadState(): UiState {
+  const mode = readString(VIEW_MODE_KEY);
   const tab = readString(INFO_TAB_KEY);
 
   return {
-    viewMode: (() => {
-      const mode = readString(VIEW_MODE_KEY);
-      return mode === 'icons' || mode === 'map' ? mode : 'list';
-    })(),
+    viewMode: VIEW_MODES.find((m) => m === mode) ?? 'list',
     scope: 'all',
     infoPaneShown: readString(INFO_PANE_KEY) !== 'hidden',
     infoTab: INFO_TABS.find((t) => t === tab) ?? 'general',
