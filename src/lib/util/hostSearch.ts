@@ -8,21 +8,21 @@ type QueryTerm =
   | { readonly kind: 'field'; readonly field: FieldName; readonly value: string }
   | { readonly kind: 'unmatchable' };
 
-const FIELD_ALIASES: Readonly<Record<string, FieldName>> = {
-  vendor: 'vendor',
-  maker: 'vendor',
-  manufacturer: 'vendor',
-  kind: 'kind',
-  type: 'kind',
-  os: 'os',
-  name: 'name',
-  host: 'name',
-  mac: 'mac',
-  oui: 'mac',
-  ip: 'ip',
-  address: 'ip',
-  service: 'service'
-};
+const FIELD_ALIASES: ReadonlyMap<string, FieldName> = new Map([
+  ['vendor', 'vendor'],
+  ['maker', 'vendor'],
+  ['manufacturer', 'vendor'],
+  ['kind', 'kind'],
+  ['type', 'kind'],
+  ['os', 'os'],
+  ['name', 'name'],
+  ['host', 'name'],
+  ['mac', 'mac'],
+  ['oui', 'mac'],
+  ['ip', 'ip'],
+  ['address', 'ip'],
+  ['service', 'service']
+]);
 
 const PORT_PREFIXES = new Set(['port', 'ports']);
 
@@ -83,7 +83,7 @@ function parseTokens(query: string): QueryTerm[] {
         continue;
       }
 
-      const field = FIELD_ALIASES[fieldWord];
+      const field = FIELD_ALIASES.get(fieldWord);
       if (field !== undefined) {
         if (value === '' && words[i + 1] !== undefined) {
           value = words[i + 1];

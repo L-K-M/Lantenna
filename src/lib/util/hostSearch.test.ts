@@ -89,6 +89,13 @@ describe('hostMatchesQuery', () => {
     expect(hostMatchesQuery(sshHost, '', 'ip:192.168.1.10')).toBe(true);
   });
 
+  it('does not treat inherited object names as field names', () => {
+    for (const query of ['constructor:x', '__proto__:x', 'toString:x', 'hasOwnProperty:y']) {
+      expect(() => hostMatchesQuery(printer, '', query)).not.toThrow();
+      expect(hostMatchesQuery(printer, '', query)).toBe(false);
+    }
+  });
+
   it('keeps unqualified terms matching across fields', () => {
     expect(hostMatchesQuery(sshHost, '', 'apple ssh')).toBe(true);
     expect(hostMatchesQuery(printer, '', 'brother ipp')).toBe(true);
