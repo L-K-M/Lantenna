@@ -94,20 +94,20 @@ it('words reachability and its evidence without overstating it', () => {
   const base = { reachable: true, open_ports: [] };
 
   expect(reachableText({ ...base, open_ports: [openPort(443)], discovered_via: { method: 'tcp', port: 443 } }, false)).toBe(
-    'Yes (answered on port 443)'
+    'Yes (port 443)'
   );
   expect(reachableText({ ...base, open_ports: [openPort(62078)], discovered_via: { method: 'tcp', port: 22 } }, false)).toBe(
-    'Yes (answered on port 62078)'
+    'Yes (port 62078)'
   );
   expect(reachableText({ ...base, open_ports: [openPort(62078), openPort(80)], discovered_via: { method: 'arp' } }, false)).toBe(
-    'Yes (answered on port 80)'
+    'Yes (port 80)'
   );
   expect(reachableText({ ...base, discovered_via: { method: 'tcp', port: 21 } }, false)).toBe(
-    'Yes (answered, but no port is open)'
+    'Yes (no open port)'
   );
-  expect(reachableText({ ...base, discovered_via: { method: 'tcp' } }, false)).toBe('Yes (answered, but no port is open)');
+  expect(reachableText({ ...base, discovered_via: { method: 'tcp' } }, false)).toBe('Yes (no open port)');
   expect(reachableText({ ...base, discovered_via: { method: 'ping' } }, false)).toBe('Yes (answered a ping)');
-  expect(reachableText({ ...base, discovered_via: { method: 'arp' } }, false)).toBe('Yes (no port answered, ARP only)');
+  expect(reachableText({ ...base, discovered_via: { method: 'arp' } }, false)).toBe('Yes (no port answered)');
   expect(reachableText({ ...base, open_ports: [openPort(80)] }, false)).toBe('Yes');
   expect(reachableText({ ...base, reachable: false, discovered_via: { method: 'arp' } }, false)).toBe('No');
   expect(reachableText({ ...base, reachable: false, discovered_via: { method: 'arp' } }, true)).toBe(

@@ -66,7 +66,8 @@ export function normalizeDisplayText(value: string): string {
 
 /** General's Reachable value, including how the scan knows the host is
  * there when it knows. An open port is named rather than the evidence port:
- * the first TCP answer is often a refusal on a closed port. */
+ * the first TCP answer is often a refusal on a closed port. Short on
+ * purpose: the value column cuts longer text off. */
 export function reachableText(host: Pick<Host, 'reachable' | 'open_ports' | 'discovered_via'>, stale: boolean): string {
   if (stale) return 'No (not found in the last scan)';
   if (!host.reachable) return 'No';
@@ -76,12 +77,12 @@ export function reachableText(host: Pick<Host, 'reachable' | 'open_ports' | 'dis
   if (evidence && openPorts.length > 0) {
     const evidencePortOpen = evidence.method === 'tcp' && evidence.port !== undefined && openPorts.includes(evidence.port);
     const port = evidencePortOpen ? evidence.port : Math.min(...openPorts);
-    return `Yes (answered on port ${port})`;
+    return `Yes (port ${port})`;
   }
 
-  if (evidence?.method === 'tcp') return 'Yes (answered, but no port is open)';
+  if (evidence?.method === 'tcp') return 'Yes (no open port)';
   if (evidence?.method === 'ping') return 'Yes (answered a ping)';
-  if (evidence?.method === 'arp') return 'Yes (no port answered, ARP only)';
+  if (evidence?.method === 'arp') return 'Yes (no port answered)';
   return 'Yes';
 }
 
