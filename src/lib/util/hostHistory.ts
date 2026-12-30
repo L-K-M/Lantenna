@@ -11,13 +11,15 @@
 
 import { get, writable } from 'svelte/store';
 import type { Host, PortProfile } from '#lib/types.ts';
-import { formatLongDate } from './format.ts';
+import { formatCount, formatLongDate } from './format.ts';
 import { scanStore } from './scanStore.ts';
 import { readJson, writeJson } from './storage.ts';
 
 export const HOST_HISTORY_STORAGE_KEY = 'lantenna.hostHistory';
 const MAX_HISTORY_ENTRIES = 500;
 const MAX_SHARED_MACS = 4096;
+const MAX_NOTE_PORTS = 12;
+const MAX_STORED_PORTS = 500;
 const PROFILES: readonly PortProfile[] = ['quick', 'standard', 'deep'];
 
 export interface HostHistoryEntry {
@@ -27,8 +29,14 @@ export interface HostHistoryEntry {
   seenCount: number;
   /** Last ports seen per scan depth, so a Fast scan never compares with a Balanced one. */
   lastPortsByProfile: Partial<Record<PortProfile, number[]>>;
+  /** At most the first 12 ports shown in the note, ascending. */
   openedPorts: number[];
+  /** Total number of ports opened since the previous same-depth scan. */
+  openedPortsCount?: number;
+  /** At most the first 12 ports shown in the note, ascending. */
   noLongerFoundPorts: number[];
+  /** Total number of ports no longer found since the previous same-depth scan. */
+  noLongerFoundPortsCount?: number;
 }
 
 export interface HostHistoryDocument {
@@ -77,6 +85,13 @@ function isMacIdentity(value: unknown): value is string {
   return typeof value === 'string' && value.startsWith('mac:') && normalizeMac(value.slice(4)) === value.slice(4);
 }
 
+function isIdentityKey(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  if (value.startsWith('mac:')) return isMacIdentity(value);
+  if (value.startsWith('ip:')) return isIpv4(value.slice(3));
+  return false;
+}
+
 /** The address-only identity key. */
 export function ipIdentity(ip: string): string {
   return `ip:${ip}`;
@@ -105,9 +120,27 @@ function portsByProfile(value: unknown): Partial<Record<PortProfile, number[]>> 
   if (!isRecord(value)) return result;
 
   for (const profile of PROFILES) {
-    if (profile in value) result[profile] = portList(value[profile]);
+    if (!(profile in value)) continue;
+    const ports = portList(value[profile]);
+    if (ports.length <= MAX_STORED_PORTS) result[profile] = ports;
   }
   return result;
+}
+
+function changeList(
+  value: unknown,
+  rawCount: unknown
+): { shown: number[]; count: number } {
+  const all = portList(value);
+  const count =
+    all.length > 0 &&
+    typeof rawCount === 'number' &&
+    Number.isInteger(rawCount) &&
+    rawCount >= all.length &&
+    rawCount <= 65535
+      ? rawCount
+      : all.length;
+  return { shown: all.slice(0, MAX_NOTE_PORTS), count };
 }
 
 function timestampOf(value: string): number {
@@ -131,14 +164,19 @@ function sanitizeEntry(value: unknown): HostHistoryEntry | null {
     return null;
   }
 
+  const opened = changeList(value.openedPorts, value.openedPortsCount);
+  const noLonger = changeList(value.noLongerFoundPorts, value.noLongerFoundPortsCount);
+
   return {
     firstSeen: value.firstSeen,
     lastSeen: value.lastSeen,
     lastIp: value.lastIp,
     seenCount: value.seenCount,
     lastPortsByProfile: portsByProfile(value.lastPortsByProfile),
-    openedPorts: portList(value.openedPorts),
-    noLongerFoundPorts: portList(value.noLongerFoundPorts)
+    openedPorts: opened.shown,
+    openedPortsCount: opened.count,
+    noLongerFoundPorts: noLonger.shown,
+    noLongerFoundPortsCount: noLonger.count
   };
 }
 
@@ -150,7 +188,7 @@ export function parseHistoryDocument(value: unknown): HostHistoryDocument {
   const hosts: Record<string, HostHistoryEntry> = {};
   if (isRecord(value.hosts)) {
     for (const [id, raw] of Object.entries(value.hosts)) {
-      if (typeof id !== 'string' || id.length === 0) continue;
+      if (!isIdentityKey(id)) continue;
       const entry = sanitizeEntry(raw);
       if (entry) hosts[id] = entry;
     }
@@ -235,22 +273,58 @@ export function recordHosts(
     const seenAt = host.last_seen || scanAt;
     const previous = nextHosts[id];
 
+    if (previous && ports.length > MAX_STORED_PORTS) {
+      nextHosts[id] = {
+        firstSeen: previous.firstSeen,
+        lastSeen: later(previous.lastSeen, seenAt),
+        lastIp: host.ip,
+        seenCount: previous.seenCount + 1,
+        lastPortsByProfile: {},
+        openedPorts: [],
+        openedPortsCount: 0,
+        noLongerFoundPorts: [],
+        noLongerFoundPortsCount: 0
+      };
+      continue;
+    }
+
+    if (!previous && ports.length > MAX_STORED_PORTS) {
+      nextHosts[id] = {
+        firstSeen: seenAt,
+        lastSeen: seenAt,
+        lastIp: host.ip,
+        seenCount: 1,
+        lastPortsByProfile: {},
+        openedPorts: [],
+        openedPortsCount: 0,
+        noLongerFoundPorts: [],
+        noLongerFoundPortsCount: 0
+      };
+      continue;
+    }
+
     if (previous) {
       const previousPorts = previous.lastPortsByProfile[profile];
+      const previousSet = previousPorts === undefined ? null : new Set(previousPorts);
+      const portSet = new Set(ports);
+      const openedAll =
+        previousPorts === undefined || previousSet === null
+          ? []
+          : ports.filter((port) => !previousSet.has(port));
+      const noLongerAll =
+        previousPorts === undefined
+          ? []
+          : previousPorts.filter((port) => !portSet.has(port));
       nextHosts[id] = {
         firstSeen: previous.firstSeen,
         lastSeen: later(previous.lastSeen, seenAt),
         lastIp: host.ip,
         seenCount: previous.seenCount + 1,
         lastPortsByProfile: { ...previous.lastPortsByProfile, [profile]: ports },
-        openedPorts:
-          previousPorts === undefined
-            ? []
-            : ports.filter((port) => !previousPorts.includes(port)),
-        noLongerFoundPorts:
-          previousPorts === undefined
-            ? []
-            : previousPorts.filter((port) => !ports.includes(port))
+        openedPorts: openedAll.slice(0, MAX_NOTE_PORTS),
+        openedPortsCount: openedAll.length,
+        noLongerFoundPorts: noLongerAll.slice(0, MAX_NOTE_PORTS),
+        noLongerFoundPortsCount: noLongerAll.length
       };
     } else {
       nextHosts[id] = {
@@ -260,7 +334,9 @@ export function recordHosts(
         seenCount: 1,
         lastPortsByProfile: { [profile]: ports },
         openedPorts: [],
-        noLongerFoundPorts: []
+        openedPortsCount: 0,
+        noLongerFoundPorts: [],
+        noLongerFoundPortsCount: 0
       };
     }
   }
@@ -298,12 +374,26 @@ export function historyNotesFor(
   const times = entry.seenCount === 1 ? 'once' : `${entry.seenCount} times`;
   const lines = [`${prefix} ${formatLongDate(entry.firstSeen)}; seen ${times}.`];
 
-  if (entry.openedPorts.length > 0 || entry.noLongerFoundPorts.length > 0) {
-    const changes: string[] = [];
-    if (entry.openedPorts.length > 0) changes.push(`opened ${entry.openedPorts.join(', ')}`);
-    if (entry.noLongerFoundPorts.length > 0) {
-      changes.push(`no longer found ${entry.noLongerFoundPorts.join(', ')}`);
-    }
+  const changed = (
+    label: string,
+    ports: number[],
+    count: number
+  ): string | null => {
+    if (count <= 0) return null;
+    const shown = ports.slice(0, MAX_NOTE_PORTS).map(formatCount).join(', ');
+    const hidden = Math.max(0, count - Math.min(ports.length, MAX_NOTE_PORTS));
+    return hidden > 0 ? `${label} ${shown} and ${formatCount(hidden)} more` : `${label} ${shown}`;
+  };
+  const changes = [
+    changed('opened', entry.openedPorts, entry.openedPortsCount ?? entry.openedPorts.length),
+    changed(
+      'no longer found',
+      entry.noLongerFoundPorts,
+      entry.noLongerFoundPortsCount ?? entry.noLongerFoundPorts.length
+    )
+  ].filter((change): change is string => change !== null);
+
+  if (changes.length > 0) {
     lines.push(`Ports changed since the previous scan: ${changes.join('; ')}.`);
   }
 

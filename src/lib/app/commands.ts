@@ -127,6 +127,7 @@ export interface CommandContext {
   textSelected: boolean;
   shaded: boolean;
   platform: Platform;
+  hasHostHistory: boolean;
 }
 
 /** Whether an Osmium alert is up. The start function reads the current
@@ -139,7 +140,17 @@ const modal: Readable<boolean> = readable(false, (set) => {
 
 export const commandContext: Readable<CommandContext> = derived(
   [scanStore, scanProgress, ui, hostModel, keyboardFocus, modal, wakingIp, textSelection, hostHistory],
-  ([$store, $progress, $ui, $model, $focus, $modal, $wakingIp, $textSelected]) => ({
+  ([
+    $store,
+    $progress,
+    $ui,
+    $model,
+    $focus,
+    $modal,
+    $wakingIp,
+    $textSelected,
+    $hostHistory
+  ]) => ({
     store: $store,
     progress: $progress,
     ui: $ui,
@@ -149,7 +160,8 @@ export const commandContext: Readable<CommandContext> = derived(
     wakingIp: $wakingIp,
     textSelected: $textSelected,
     shaded: $ui.shaded,
-    platform
+    platform,
+    hasHostHistory: Object.keys($hostHistory.hosts).length > 0
   })
 );
 
@@ -245,7 +257,7 @@ function describeIgnoringModal(ref: CommandRef, ctx: CommandContext, place: Comm
     case 'edit.clearHistory':
       return {
         title: 'Clear Host History…',
-        enabled: Object.keys(get(hostHistory).hosts).length > 0
+        enabled: ctx.hasHostHistory
       };
     case 'edit.find':
       return { title: 'Find', enabled: true, key: 'F' };

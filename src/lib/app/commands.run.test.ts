@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { get, writable } from 'svelte/store';
 import { balloonHelp, setBalloonHelp, showAlert, type HostedWindow } from 'osmium-ui';
 import type { ScanProgressState, ScanStoreState } from '#lib/util/scanStore.ts';
-import { commandContext, osmiumMenuEntries, run, viewMenuSpec, type CommandRef } from './commands';
+import { commandContext, describe, osmiumMenuEntries, run, viewMenuSpec, type CommandRef } from './commands';
 import { EMPTY_MODEL, IDLE_STORE, host, row } from './commands.fixture';
 import type { HostModel } from './hostModel';
 import { hostedWindow } from './views';
@@ -394,6 +394,33 @@ it('does nothing for an Osmium menu item chosen after its meaning changed', () =
   fake.store.set({ ...IDLE_STORE, scanning: true });
   stop.action();
   expect(scanStore.cancelScan).toHaveBeenCalledOnce();
+});
+
+it('puts whether host history exists into the command context', async () => {
+  const { hostHistory } = await import('#lib/util/hostHistory.ts');
+  const snapshot = get(hostHistory);
+  const entry = {
+    firstSeen: '2026-09-27T13:00:00Z',
+    lastSeen: '2026-09-27T13:00:00Z',
+    lastIp: '192.168.1.31',
+    seenCount: 1,
+    lastPortsByProfile: { standard: [80] },
+    openedPorts: [],
+    noLongerFoundPorts: []
+  };
+  try {
+    hostHistory.set({ version: 1, lastScanAt: null, sharedMacs: [], hosts: { 'ip:192.168.1.31': entry } });
+    const withHistory = get(commandContext);
+    expect(withHistory.hasHostHistory).toBe(true);
+    expect(describe({ id: 'edit.clearHistory' }, withHistory).enabled).toBe(true);
+    expect(describe({ id: 'edit.clearHistory' }, { ...withHistory, hasHostHistory: false }).enabled).toBe(false);
+
+    hostHistory.set({ version: 1, lastScanAt: null, sharedMacs: [], hosts: {} });
+    expect(get(commandContext).hasHostHistory).toBe(false);
+    expect(describe({ id: 'edit.clearHistory' }, get(commandContext)).enabled).toBe(false);
+  } finally {
+    hostHistory.set(snapshot);
+  }
 });
 
 it('clears host history only after confirmation', async () => {
