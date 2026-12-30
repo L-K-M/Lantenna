@@ -478,6 +478,20 @@ function createScanStore() {
   }
 
   async function attachForGeneration(generation: number): Promise<void> {
+    const registered: UnlistenFn[] = [];
+
+    /** Takes back only the listeners this attempt still owns. */
+    function cleanupRegistered(): void {
+      while (registered.length > 0) {
+        const unlisten = registered.pop()!;
+        const index = unlisteners.indexOf(unlisten);
+        if (index >= 0) {
+          unlisteners.splice(index, 1);
+          unlisten();
+        }
+      }
+    }
+
     /** Registers one listener unless destroy() ran while we awaited it. */
     async function register<T>(event: string, handler: (event: { payload: T }) => void): Promise<boolean> {
       const unlisten = await listen<T>(event, handler);
@@ -486,9 +500,11 @@ function createScanStore() {
         return false;
       }
       unlisteners.push(unlisten);
+      registered.push(unlisten);
       return true;
     }
 
+    try {
     if (
       !(await register<Host>('host-found', (event) => {
         update((state) => {
@@ -522,6 +538,7 @@ function createScanStore() {
         });
       }))
     ) {
+      cleanupRegistered();
       return;
     }
 
@@ -536,6 +553,7 @@ function createScanStore() {
         }
       }))
     ) {
+      cleanupRegistered();
       return;
     }
 
@@ -544,6 +562,7 @@ function createScanStore() {
         scanProgress.update((value) => ({ ...value, hostScanProgress: event.payload }));
       }))
     ) {
+      cleanupRegistered();
       return;
     }
 
@@ -608,6 +627,7 @@ function createScanStore() {
         });
       }))
     ) {
+      cleanupRegistered();
       return;
     }
 
@@ -630,11 +650,17 @@ function createScanStore() {
         scanEvents.emit({ type: 'scan-error', message: event.payload.message });
       }))
     ) {
+      cleanupRegistered();
       return;
     }
 
     if (generation === sessionGeneration) {
       listenersAttached = true;
+    }
+    } catch (error) {
+      cleanupRegistered();
+      listenersAttached = false;
+      throw error;
     }
   }
 

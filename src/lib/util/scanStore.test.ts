@@ -391,3 +391,37 @@ it('attaches only one copy of the listeners when init runs twice', async () => {
     restoreListenMock();
   }
 });
+
+it('takes back partly attached listeners when one listen call fails', async () => {
+  const unlistens: ReturnType<typeof vi.fn>[] = [];
+  let call = 0;
+  native.listen.mockImplementation(async (event: string, handler: (event: { payload: unknown }) => void) => {
+    call += 1;
+    if (call === 3) throw new Error('event plugin unavailable');
+    native.handlers.set(event, handler);
+    const unlisten = vi.fn();
+    unlistens.push(unlisten);
+    return unlisten;
+  });
+  try {
+    const { scanStore } = await freshStore();
+    await scanStore.init();
+    expect(native.listen).toHaveBeenCalledTimes(3);
+    expect(unlistens).toHaveLength(2);
+    expect(unlistens[0]).toHaveBeenCalledOnce();
+    expect(unlistens[1]).toHaveBeenCalledOnce();
+    expect(get(scanStore)).toMatchObject({ loading: false, error: 'event plugin unavailable' });
+
+    // The next init starts over and ends with one copy of all five listeners.
+    await scanStore.init();
+    expect(native.listen).toHaveBeenCalledTimes(8);
+    expect(unlistens).toHaveLength(7);
+    const active = unlistens.filter((fn) => fn.mock.calls.length === 0);
+    expect(active).toHaveLength(5);
+    expect(get(scanStore)).toMatchObject({ loading: false, error: null });
+    scanStore.destroy();
+    expect(unlistens.every((fn) => fn.mock.calls.length === 1)).toBe(true);
+  } finally {
+    restoreListenMock();
+  }
+});
