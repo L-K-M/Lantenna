@@ -39,6 +39,12 @@ page, file server, remote login or screen sharing.
   Information gives the list the whole window.
 - Lantenna remembers the window's size and place between launches,
   keeping it on screen when a display is no longer attached.
+- Scan > Custom Scan… opens a dialog for scanning chosen private IPv4
+  addresses (single addresses, ranges or CIDR blocks) and extra ports in
+  addition to the chosen depth. Empty fields use the selected interface’s
+  network and the depth’s ports. While a custom scan is set, the header
+  says what it will search; **Use Defaults** in the same dialog goes back
+  to the whole network.
 
 ## What Lantenna remembers
 

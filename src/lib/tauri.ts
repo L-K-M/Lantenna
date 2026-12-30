@@ -1,5 +1,14 @@
 import { invoke } from '@tauri-apps/api/core';
-import type { Host, NetworkInterface, PortProfile, ScanOptions, ScanResult, SystemColors } from './types';
+import type {
+  CustomScanInput,
+  CustomScanSummary,
+  Host,
+  NetworkInterface,
+  PortProfile,
+  ScanOptions,
+  ScanResult,
+  SystemColors
+} from './types';
 
 export class TauriService {
   static async getNetworkInterfaces(): Promise<NetworkInterface[]> {
@@ -8,6 +17,10 @@ export class TauriService {
 
   static async startScan(options: ScanOptions): Promise<void> {
     await invoke('start_scan', { options });
+  }
+
+  static async describeCustomScan(input: CustomScanInput): Promise<CustomScanSummary> {
+    return await invoke('describe_custom_scan', { input });
   }
 
   static async cancelScan(): Promise<void> {

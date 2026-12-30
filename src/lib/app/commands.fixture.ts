@@ -149,6 +149,7 @@ export interface ContextParts {
   model?: Partial<HostModel>;
   focus?: FocusKind;
   modal?: boolean;
+  customScanOpen?: boolean;
   wakingIp?: string | null;
   textSelected?: boolean;
   platform?: Platform;
@@ -167,6 +168,7 @@ export function context(parts: ContextParts = {}): CommandContext {
     model: { ...EMPTY_MODEL, ...parts.model },
     focus: parts.focus ?? 'other',
     modal: parts.modal ?? false,
+    customScanOpen: parts.customScanOpen ?? false,
     wakingIp: parts.wakingIp ?? null,
     textSelected: parts.textSelected ?? false,
     shaded: ui.shaded,

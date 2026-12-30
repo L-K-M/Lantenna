@@ -13,7 +13,7 @@
 
 import type { BalloonHelpState } from 'osmium-ui';
 import type { NetworkInterface, ScanProgress } from '#lib/types.ts';
-import type { ScanProgressState, ScanStoreState } from '#lib/util/scanStore.ts';
+import { scanTargetKey, type ScanProgressState, type ScanStoreState } from '#lib/util/scanStore.ts';
 import { formatCount, formatWhen, plural } from '#lib/util/format.ts';
 import { MAX_SCAN_HOSTS } from '#lib/util/scanLimits.ts';
 import { explainError } from './errorText';
@@ -181,6 +181,47 @@ export function headerState(input: HeaderInput, now: Date): HeaderState {
   }
 
   const iface = input.selectedInterface;
+  const custom = store.customScan ?? null;
+  const customAddresses = custom?.addresses.trim() ?? '';
+  const customPorts = custom?.ports.trim() ?? '';
+  if (iface !== null && (customAddresses !== '' || customPorts !== '')) {
+    const targetKey = scanTargetKey(iface.name, iface.subnet, customAddresses, customPorts);
+    const sameTarget = store.lastScanTarget === targetKey && store.lastScanAt !== null;
+    if (sameTarget) {
+      const count = store.lastScanHostIps?.length ?? 0;
+      const location = customAddresses !== '' ? ` in ${customAddresses}` : '';
+      const extra =
+        customPorts === ''
+          ? ''
+          : `${location ? ', ' : ' '}with ${plural(custom?.summary.ports ?? 0, 'extra port', 'extra ports')}`;
+      return row(`${plural(count, 'host', 'hosts')}${location}${extra}.${lastScanSentence(store, now)}`, false);
+    }
+
+    let text: string;
+    const extraText =
+      customPorts === ''
+        ? ''
+        : custom?.summary.ports === null || custom?.summary.ports === undefined
+          ? `with extra ports ${customPorts}`
+          : `with ${plural(custom.summary.ports, 'extra port', 'extra ports')}`;
+    if (customAddresses !== '') {
+      const count = custom?.summary.addresses ?? null;
+      const addressText =
+        count === null ? `addresses in ${customAddresses}` : `${plural(count, 'address', 'addresses')}, ${customAddresses}`;
+      text = `Click Scan to search ${addressText}${extraText ? `, ${extraText}` : ''}.`;
+    } else {
+      const targets = scanTargets(iface);
+      const addresses = targets.sampled
+        ? `${formatCount(targets.count)} sampled addresses`
+        : plural(targets.count, 'address', 'addresses');
+      text = `Click Scan to search ${addresses} on ${iface.name} (${iface.subnet}), ${extraText}. This computer is ${iface.ip}.`;
+    }
+    const first = store.lastScanAt === null && store.hosts.length === 0;
+    const hint = first && input.balloons === 'hidden' ? BALLOON_HINT : '';
+    const state = row(text + hint, false);
+    return hint ? { ...state, optional: hint } : state;
+  }
+
   if (iface !== null && iface.host_count === 0) {
     return row(
       `${iface.name} (${iface.subnet}) has no other addresses to scan. Choose another interface.`,

@@ -194,13 +194,15 @@ export const hostHistory = writable<HostHistoryDocument>(loadHistory());
 /**
  * Records one completed scan against the previous history. `profile` is the
  * scan depth from the scan-complete payload, so ports are only compared with
- * the previous scan of the same depth.
+ * the previous scan of the same depth. A scan that asked for extra ports sets
+ * `comparePorts` to false: it counts as seen, but its ports are no news.
  */
 export function recordHosts(
   document: HostHistoryDocument,
   hosts: readonly Host[],
   scanAt: string,
-  profile: PortProfile
+  profile: PortProfile,
+  comparePorts = true
 ): HostHistoryDocument {
   const nextHosts = { ...document.hosts };
   const shared = new Set(document.sharedMacs);
@@ -242,13 +244,17 @@ export function recordHosts(
         lastSeen: later(previous.lastSeen, seenAt),
         lastIp: host.ip,
         seenCount: previous.seenCount + 1,
-        lastPortsByProfile: { ...previous.lastPortsByProfile, [profile]: ports },
-        openedPorts:
-          previousPorts === undefined
+        lastPortsByProfile: comparePorts
+          ? { ...previous.lastPortsByProfile, [profile]: ports }
+          : previous.lastPortsByProfile,
+        openedPorts: !comparePorts
+          ? previous.openedPorts
+          : previousPorts === undefined
             ? []
             : ports.filter((port) => !previousPorts.includes(port)),
-        noLongerFoundPorts:
-          previousPorts === undefined
+        noLongerFoundPorts: !comparePorts
+          ? previous.noLongerFoundPorts
+          : previousPorts === undefined
             ? []
             : previousPorts.filter((port) => !ports.includes(port))
       };
@@ -258,7 +264,7 @@ export function recordHosts(
         lastSeen: seenAt,
         lastIp: host.ip,
         seenCount: 1,
-        lastPortsByProfile: { [profile]: ports },
+        lastPortsByProfile: comparePorts ? { [profile]: ports } : {},
         openedPorts: [],
         noLongerFoundPorts: []
       };
@@ -317,14 +323,15 @@ export function historyNotesFor(
 export function recordCompletedScan(
   hosts: readonly Host[],
   scanAt: string,
-  profile: PortProfile
+  profile: PortProfile,
+  comparePorts = true
 ): boolean {
   const document = get(hostHistory);
   const newer =
     document.lastScanAt === null || timestampOf(scanAt) > timestampOf(document.lastScanAt);
   if (!newer) return false;
 
-  const next = recordHosts(document, hosts, scanAt, profile);
+  const next = recordHosts(document, hosts, scanAt, profile, comparePorts);
   hostHistory.set(next);
   saveHistory(next);
   return true;
@@ -355,8 +362,11 @@ export function installHostHistory(): () => void {
     const busy = state.loading || state.scanning;
     if (wasBusy && !busy && state.lastScanAt && !state.lastScanCancelled) {
       const stale = new Set(state.staleFavoriteIps);
-      const present = state.hosts.filter((host) => !stale.has(host.ip));
-      recordCompletedScan(present, state.lastScanAt, state.lastScanProfile ?? 'standard');
+      // A custom range leaves the other rows in the list: they were not seen.
+      const seen = state.lastScanHostIps ? new Set(state.lastScanHostIps) : null;
+      const present = state.hosts.filter((host) => !stale.has(host.ip) && (seen === null || seen.has(host.ip)));
+      const extraPorts = state.lastScanExtraPorts ?? '';
+      recordCompletedScan(present, state.lastScanAt, state.lastScanProfile ?? 'standard', extraPorts === '');
     }
     wasBusy = busy;
   });

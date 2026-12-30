@@ -54,6 +54,7 @@ import {
   wakingIp
 } from './actions';
 import { DEPTHS, SCOPES } from './choices';
+import { customScanDialogOpen, openCustomScanDialog } from './customScanDialog';
 import { noteAlert, stopAlert } from './feedback';
 import { keyboardFocus, type FocusKind } from './focus';
 import { customNameFor, knownName } from './hostNames';
@@ -95,6 +96,7 @@ export type CommandId =
   | 'scan.toggle'
   | 'scan.interface'
   | 'scan.depth'
+  | 'scan.custom'
   | 'scan.lookUpMakers'
   | 'scan.sound'
   | 'host.open'
@@ -140,6 +142,8 @@ export interface CommandContext {
   model: HostModel;
   focus: FocusKind;
   modal: boolean;
+  /** The Custom Scan dialog is open (an HTML dialog, outside Osmium's alerts). */
+  customScanOpen: boolean;
   wakingIp: string | null;
   /** The document has text selected outside any field (pane values). */
   textSelected: boolean;
@@ -155,6 +159,14 @@ const modal: Readable<boolean> = readable(false, (set) => {
   return onModalChange(set);
 });
 
+const DIALOG_TEXT_EDIT_IDS: ReadonlySet<CommandId> = new Set([
+  'edit.undo',
+  'edit.cut',
+  'edit.copy',
+  'edit.paste',
+  'edit.selectAll'
+]);
+
 export const commandContext: Readable<CommandContext> = derived(
   [
     scanStore,
@@ -163,6 +175,7 @@ export const commandContext: Readable<CommandContext> = derived(
     hostModel,
     keyboardFocus,
     modal,
+    customScanDialogOpen,
     wakingIp,
     textSelection,
     lookUpMakersOnline,
@@ -176,6 +189,7 @@ export const commandContext: Readable<CommandContext> = derived(
     $model,
     $focus,
     $modal,
+    $customScanOpen,
     $wakingIp,
     $textSelected,
     $lookUpMakersOnline,
@@ -189,6 +203,7 @@ export const commandContext: Readable<CommandContext> = derived(
     model: $model,
     focus: $focus,
     modal: $modal,
+    customScanOpen: $customScanOpen,
     wakingIp: $wakingIp,
     textSelected: $textSelected,
     shaded: $ui.shaded,
@@ -243,8 +258,12 @@ const dimmed = (title: string, extra: Partial<CommandInfo> = {}): CommandInfo =>
 /** What `ref` looks like and whether it can run in `ctx`. Pure. */
 export function describe(ref: CommandRef, ctx: CommandContext, place: CommandPlace = 'menubar'): CommandInfo {
   const info = describeIgnoringModal(ref, ctx, place);
-  // Mac OS 8 dims every menu item while an alert is up.
-  return ctx.modal && info.enabled ? { ...info, enabled: false } : info;
+  // Mac OS 8 dims every menu item while an alert is up. The Custom
+  // Scan dialog also holds the page, but its two text fields still need
+  // the Edit commands for clipboard and selection.
+  const blocked =
+    ctx.modal || (ctx.customScanOpen && !(DIALOG_TEXT_EDIT_IDS.has(ref.id) && ctx.focus === 'text'));
+  return blocked && info.enabled ? { ...info, enabled: false } : info;
 }
 
 function describeIgnoringModal(ref: CommandRef, ctx: CommandContext, place: CommandPlace): CommandInfo {
@@ -336,6 +355,8 @@ function describeIgnoringModal(ref: CommandRef, ctx: CommandContext, place: Comm
       if (title === null) return dimmed(ref.arg ?? '', { checked: false });
       return { title, enabled: !store.scanning, checked: store.scanApproach === ref.arg };
     }
+    case 'scan.custom':
+      return { title: 'Custom Scan…', enabled: !store.scanning && !store.loading };
     case 'scan.lookUpMakers':
       return {
         title: 'Look Up Makers Online',
@@ -499,6 +520,9 @@ export function run(ref: CommandRef): void {
       return;
     case 'scan.depth':
       scanStore.setScanApproach(ref.arg as ScanApproach);
+      return;
+    case 'scan.custom':
+      openCustomScanDialog();
       return;
     case 'scan.lookUpMakers':
       setLookUpMakersOnline(!ctx.lookUpMakersOnline);
@@ -764,6 +788,8 @@ function scanMenu(ctx: CommandContext): MenuSpec {
       SEP,
       ...(interfaces.length > 0 ? [...interfaces, SEP] : []),
       ...DEPTHS.map(([depth]) => cmd('scan.depth', depth)),
+      SEP,
+      cmd('scan.custom'),
       SEP,
       cmd('scan.lookUpMakers'),
       cmd('scan.sound')

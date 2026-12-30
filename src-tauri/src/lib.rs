@@ -1,5 +1,6 @@
 mod announce;
 mod commands;
+mod custom_scan;
 mod default_route;
 mod models;
 mod report;
@@ -66,6 +67,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_network_interfaces,
+            commands::describe_custom_scan,
             commands::start_scan,
             commands::cancel_scan,
             commands::cancel_host_scan,

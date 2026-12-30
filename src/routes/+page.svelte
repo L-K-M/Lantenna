@@ -22,6 +22,7 @@
   } from 'osmium-ui';
 
   import ControlStrip from '#lib/components/ControlStrip.svelte';
+  import CustomScanDialog from '#lib/components/CustomScanDialog.svelte';
   import HostIconView from '#lib/components/HostIconView.svelte';
   import HostInfoPane from '#lib/components/HostInfoPane.svelte';
   import HostList from '#lib/components/HostList.svelte';
@@ -155,6 +156,7 @@
     </div>
   </div>
 </div>
+<CustomScanDialog />
 
 <style>
   .lan-content {

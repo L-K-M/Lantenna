@@ -126,6 +126,14 @@ pub struct ScanOptions {
     pub online_lookups: bool,
     pub timeout_ms: Option<u64>,
     pub max_hosts: Option<usize>,
+    /// Raw text from the Custom Scan dialog. Empty or missing uses the
+    /// interface's subnet and the chosen depth.
+    #[serde(default)]
+    pub custom_addresses: Option<String>,
+    /// Extra ports from the Custom Scan dialog, asked in addition to the
+    /// chosen depth's port profile. Empty or missing means none.
+    #[serde(default)]
+    pub custom_ports: Option<String>,
 }
 
 /// Stage of a scan. For a network scan, `scanned`/`total` in [`ScanProgress`]
@@ -162,6 +170,10 @@ pub struct ScanResult {
     pub cancelled: bool,
     pub hosts: Vec<Host>,
     pub options: ScanOptions,
+    /// Every address this scan looked at, for treating hosts outside a
+    /// custom range as unknown rather than gone. Missing in older files.
+    #[serde(default)]
+    pub target_ips: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -211,6 +223,8 @@ mod tests {
             online_lookups: false,
             timeout_ms: None,
             max_hosts: None,
+            custom_addresses: None,
+            custom_ports: None,
         };
         let json = serde_json::to_string(&options).expect("serializes");
         let legacy: LegacyOptions =

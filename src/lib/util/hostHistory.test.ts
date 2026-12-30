@@ -123,6 +123,21 @@ describe('host history', () => {
     );
   });
 
+  it('counts a scan with extra ports as seen without calling those ports opened or gone', () => {
+    const nas = (ports: number[]) => host('192.168.1.20', 'AA:BB:CC:DD:EE:20', ports);
+    const id = historyIdentity(nas([]));
+    const first = recordHosts(empty(), [nas([80, 443])], '2026-09-27T13:00:00Z', 'standard');
+    const extra = recordHosts(first, [nas([80, 443, 8123])], '2026-09-28T13:00:00Z', 'standard', false);
+    expect(extra.hosts[id]).toMatchObject({
+      seenCount: 2,
+      openedPorts: [],
+      noLongerFoundPorts: [],
+      lastPortsByProfile: { standard: [80, 443] }
+    });
+    const after = recordHosts(extra, [nas([80, 443])], '2026-09-29T13:00:00Z', 'standard');
+    expect(after.hosts[id]).toMatchObject({ seenCount: 3, openedPorts: [], noLongerFoundPorts: [] });
+  });
+
   it('keeps hosts behind one repeater separate and remembers the shared MAC', () => {
     const shared = '02:11:22:33:44:55';
     const h31 = host('192.168.1.31', shared, [80]);
