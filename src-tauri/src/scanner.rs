@@ -1945,10 +1945,16 @@ fn infer_device_profile(
     }
 
     if has(5000) && has(7000) && apple_hint && !has_any(&[22, 445, 548, 5900]) {
-        set_if_none(&mut inferred_type, "Media device");
-        set_if_none(&mut inferred_model, "Apple TV");
-        confidence_boost = confidence_boost.saturating_add(16);
-        notes.push("AirPlay receiver ports (5000/7000) suggest an Apple TV".to_string());
+        if has(3689) {
+            set_if_none(&mut inferred_type, "Media device");
+            set_if_none(&mut inferred_model, "Apple TV");
+            confidence_boost = confidence_boost.saturating_add(16);
+            notes.push("AirPlay receiver with Home Sharing suggests an Apple TV".to_string());
+        } else {
+            set_if_none(&mut inferred_type, "Apple device");
+            confidence_boost = confidence_boost.saturating_add(12);
+            notes.push("AirPlay receiver: a Mac, an Apple TV or a HomePod".to_string());
+        }
     }
 
     if (has_nas_management && contains_hint(&["synology", "diskstation", "dsm", "nas"]))
@@ -3421,9 +3427,19 @@ mod tests {
     }
 
     #[test]
-    fn apple_airplay_receiver_is_a_media_device_unless_it_is_a_computer() {
-        let tv = host("10.77.0.19", None, &[5000, 7000]);
-        let (tv_type, _, tv_model, _, _) = infer_device_profile(&tv, Some("Apple, Inc."), None);
+    fn apple_airplay_ports_stay_an_apple_device_until_home_sharing_joins() {
+        let bare = host("10.77.0.12", None, &[5000, 7000]);
+        let (bare_type, _, bare_model, bare_notes, _) =
+            infer_device_profile(&bare, Some("Apple, Inc."), None);
+        assert_eq!(bare_type.as_deref(), Some("Apple device"));
+        assert_eq!(bare_model, None);
+        assert!(bare_notes
+            .iter()
+            .any(|note| note == "AirPlay receiver: a Mac, an Apple TV or a HomePod"));
+
+        let home_sharing = host("10.77.0.19", None, &[5000, 7000, 3689]);
+        let (tv_type, _, tv_model, _, _) =
+            infer_device_profile(&home_sharing, Some("Apple, Inc."), None);
         assert_eq!(tv_type.as_deref(), Some("Media device"));
         assert_eq!(tv_model.as_deref(), Some("Apple TV"));
 
@@ -3431,6 +3447,16 @@ mod tests {
             let mac = host("10.77.0.12", Some("Studio Mac"), &[5000, 7000, extra]);
             let (mac_type, _, _, _, _) = infer_device_profile(&mac, Some("Apple, Inc."), None);
             assert_eq!(mac_type.as_deref(), Some("Apple device"), "extra {extra}");
+
+            let mac_with_home_sharing =
+                host("10.77.0.12", Some("Studio Mac"), &[5000, 7000, 3689, extra]);
+            let (type_with_both, _, _, _, _) =
+                infer_device_profile(&mac_with_home_sharing, Some("Apple, Inc."), None);
+            assert_eq!(
+                type_with_both.as_deref(),
+                Some("Apple device"),
+                "home sharing and extra {extra}"
+            );
         }
     }
 
