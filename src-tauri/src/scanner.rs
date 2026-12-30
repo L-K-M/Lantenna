@@ -28,6 +28,8 @@ use tokio::process::Command as TokioCommand;
 use tokio::sync::{oneshot, Mutex, Semaphore};
 use tokio::time::{sleep, timeout, Duration};
 
+mod cancel;
+
 /// Ports probed on every target address to find live hosts. A host is live
 /// when any of them answers, open or refused. On the local subnet each probe
 /// also makes the kernel ARP for the address, so hosts that silently drop the
@@ -393,6 +395,7 @@ where
     );
 
     let is_cancelled = || cancel_flag.load(Ordering::Relaxed);
+    let (cancel, _cancel_watcher) = cancel::watch(cancel_flag.clone());
     let mut throttle = ProgressThrottle::new(PROGRESS_EVENT_INTERVAL);
     let mut report_progress = |progress: ScanProgress| {
         if throttle.should_emit(&progress, Instant::now()) {
@@ -420,6 +423,7 @@ where
     let mut sweep = stream::iter(targets.into_iter().map(|ip| {
         let discovery_ports = discovery_ports.clone();
         let cancel_flag = cancel_flag.clone();
+        let cancel = cancel.clone();
         let connection_semaphore = connection_semaphore.clone();
         async move {
             if cancel_flag.load(Ordering::Relaxed) {
@@ -432,7 +436,7 @@ where
                 timeout_duration,
                 DISCOVERY_PORTS.len(),
                 connection_semaphore,
-                cancel_flag,
+                cancel.clone(),
                 |_, _, _| {},
             )
             .await;
@@ -515,7 +519,7 @@ where
         let replies = discover_hosts_via_icmp(
             quiet_targets,
             icmp_timeout,
-            cancel_flag.clone(),
+            cancel.clone(),
             |checked, replied| {
                 report_progress(scan_progress(
                     ScanPhase::Ping,
@@ -572,6 +576,7 @@ where
                 all_profile_ports.clone()
             };
             let cancel_flag = cancel_flag.clone();
+            let cancel = cancel.clone();
             let connection_semaphore = connection_semaphore.clone();
             async move {
                 if cancel_flag.load(Ordering::Relaxed) {
@@ -584,7 +589,7 @@ where
                     timeout_duration,
                     port_concurrency,
                     connection_semaphore,
-                    cancel_flag,
+                    cancel.clone(),
                     |_, _, _| {},
                 )
                 .await;
@@ -722,10 +727,15 @@ async fn hosts_with_names(ips: Vec<Ipv4Addr>) -> Vec<Host> {
     .await
 }
 
-pub async fn scan_single_host_with_progress<F>(
+/// Scans one host's ports for a profile. The caller's cancel flag stops the
+/// probe promptly: port probes and their open connections are dropped as soon
+/// as it is set, and a cancelled scan keeps the ports it found so far without
+/// resolving a host name.
+pub async fn scan_single_host_with_cancel<F>(
     ip: String,
     profile: PortProfile,
     timeout_ms: u64,
+    cancel_flag: Arc<AtomicBool>,
     on_progress: F,
 ) -> Result<Host>
 where
@@ -733,7 +743,6 @@ where
 {
     let parsed_ip =
         Ipv4Addr::from_str(&ip).with_context(|| format!("Invalid IPv4 address '{}'", ip))?;
-    let cancel_flag = Arc::new(AtomicBool::new(false));
     let ports = Arc::new(ports_for_profile(&profile));
     let timeout_duration = Duration::from_millis(timeout_ms.clamp(50, 5000));
     let workers = available_workers();
@@ -741,6 +750,7 @@ where
     let connection_semaphore = Arc::new(Semaphore::new(global_connection_limit_for_profile(
         &profile, workers,
     )));
+    let (cancel, _cancel_watcher) = cancel::watch(cancel_flag.clone());
 
     let (open_ports, reachable) = scan_open_ports(
         parsed_ip,
@@ -748,11 +758,15 @@ where
         timeout_duration,
         port_concurrency,
         connection_semaphore,
-        cancel_flag,
+        cancel,
         on_progress,
     )
     .await;
-    let name = resolve_hostname_with_timeout(parsed_ip, HOSTNAME_LOOKUP_TIMEOUT).await;
+    let name = if cancel_flag.load(Ordering::Relaxed) {
+        None
+    } else {
+        resolve_hostname_with_timeout(parsed_ip, HOSTNAME_LOOKUP_TIMEOUT).await
+    };
     let name_source = name.as_ref().map(|_| "reverse-dns".to_string());
 
     Ok(Host {
@@ -784,7 +798,7 @@ fn discovered_host(ip: Ipv4Addr, name: Option<String>, open_ports: Vec<PortInfo>
 async fn discover_hosts_via_icmp<F>(
     targets: Vec<Ipv4Addr>,
     probe_timeout: Duration,
-    cancel_flag: Arc<AtomicBool>,
+    cancel: cancel::Token,
     mut on_progress: F,
 ) -> Vec<Ipv4Addr>
 where
@@ -800,16 +814,16 @@ where
     let mut discovered = Vec::new();
 
     let mut stream = stream::iter(targets.into_iter().map(|ip| {
-        let cancel_flag = cancel_flag.clone();
+        let mut probe_cancel = cancel.clone();
         async move {
-            if cancel_flag.load(Ordering::Relaxed) {
+            if probe_cancel.is_cancelled() {
                 return None;
             }
 
-            if ping_host(ip, probe_timeout).await {
-                Some(ip)
-            } else {
-                None
+            tokio::select! {
+                biased;
+                _ = probe_cancel.cancelled() => None,
+                replied = ping_host(ip, probe_timeout) => replied.then_some(ip),
             }
         }
     }))
@@ -817,7 +831,7 @@ where
 
     let mut checked = 0usize;
     while let Some(result) = stream.next().await {
-        if cancel_flag.load(Ordering::Relaxed) {
+        if cancel.is_cancelled() {
             break;
         }
 
@@ -924,7 +938,7 @@ async fn scan_open_ports<F>(
     timeout_duration: Duration,
     port_concurrency: usize,
     connection_semaphore: Arc<Semaphore>,
-    cancel_flag: Arc<AtomicBool>,
+    cancel: cancel::Token,
     mut on_progress: F,
 ) -> (Vec<PortInfo>, bool)
 where
@@ -933,14 +947,18 @@ where
     let concurrency = port_concurrency.clamp(1, 1024).min(ports.len().max(1));
 
     let mut stream = stream::iter(ports.iter().copied().map(|port| {
-        let cancel_flag = cancel_flag.clone();
         let connection_semaphore = connection_semaphore.clone();
+        let mut probe_cancel = cancel.clone();
         async move {
-            if cancel_flag.load(Ordering::Relaxed) {
+            if probe_cancel.is_cancelled() {
                 return None;
             }
 
-            scan_port(ip, port, timeout_duration, connection_semaphore).await
+            tokio::select! {
+                biased;
+                _ = probe_cancel.cancelled() => None,
+                outcome = scan_port(ip, port, timeout_duration, connection_semaphore) => outcome,
+            }
         }
     }))
     .buffer_unordered(concurrency);
@@ -954,7 +972,7 @@ where
     on_progress(scanned_ports, total_ports, found_open_ports);
 
     while let Some(port) = stream.next().await {
-        if cancel_flag.load(Ordering::Relaxed) {
+        if cancel.is_cancelled() {
             break;
         }
 
@@ -3473,6 +3491,54 @@ mod tests {
         assert!(
             started.elapsed() < Duration::from_millis(800),
             "banner wait is bounded"
+        );
+    }
+
+    #[tokio::test]
+    async fn cancel_during_a_slow_banner_stops_promptly() {
+        let mut listener = None;
+        let mut port = 0u16;
+        for candidate in HTTP_BANNER_PORTS {
+            if let Ok(bound) = tokio::net::TcpListener::bind(("127.0.0.1", candidate)).await {
+                listener = Some(bound);
+                port = candidate;
+                break;
+            }
+        }
+        let Some(listener) = listener else {
+            return;
+        };
+        let server = tokio::spawn(async move {
+            if let Ok((_stream, _)) = listener.accept().await {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        });
+
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let canceller = cancel_flag.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            canceller.store(true, Ordering::SeqCst);
+        });
+
+        let (cancel, _cancel_watcher) = cancel::watch(cancel_flag);
+        let started = Instant::now();
+        let _ = scan_open_ports(
+            Ipv4Addr::LOCALHOST,
+            Arc::new(vec![port]),
+            Duration::from_millis(5000),
+            1,
+            Arc::new(Semaphore::new(1)),
+            cancel,
+            |_, _, _| {},
+        )
+        .await;
+        let elapsed = started.elapsed();
+        server.abort();
+
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "cancellation waited for the banner timeout: {elapsed:?}"
         );
     }
 

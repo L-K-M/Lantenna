@@ -13,6 +13,7 @@ export type ScanEvent =
   | { type: 'cancel-failed'; message: string }
   | { type: 'deep-scan-busy'; ip: string }
   | { type: 'deep-scan-done'; ip: string; openPorts: number }
+  | { type: 'deep-scan-cancelled'; ip: string }
   | { type: 'deep-scan-failed'; ip: string; message: string };
 
 type Listener = (e: ScanEvent) => void;

@@ -84,6 +84,17 @@ group('describe', () => {
       enabled: false,
       key: '.'
     });
+    const deep = { phase: 'ports' as const, scanned: 3, total: 9, found: 0, running: true, current_ip: '192.168.1.40' };
+    expect(describe(ref('scan.toggle'), context({ progress: { hostScanProgress: deep } }))).toEqual({
+      title: 'Stop Deep Scan',
+      enabled: true,
+      key: '.'
+    });
+    expect(describe(ref('scan.toggle'), context({ progress: { hostScanProgress: { ...deep, running: false } } }))).toEqual({
+      title: 'Scan Network',
+      enabled: true,
+      key: 'R'
+    });
   });
 
   it('checks the current interface and depth, and dims them while scanning', () => {

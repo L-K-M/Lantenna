@@ -14,6 +14,8 @@ it('names the platform’s command key and follows the scan state', () => {
   expect(scanBalloon('idle')).toContain(`Keyboard: ${cmdName}-R.`);
   expect(scanBalloon('stop')).toMatch(/^Stop button\n\n/);
   expect(scanBalloon('stop')).toContain(`${cmdName}-period`);
+  expect(scanBalloon('stopDeep')).toContain('Stops the deep scan. The ports from the last scan stay.');
+  expect(scanBalloon('stopDeep')).toContain(`${cmdName}-period`);
   expect(scanBalloon('noInterface')).toContain('no network interface');
 });
 

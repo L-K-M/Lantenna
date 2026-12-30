@@ -27,6 +27,7 @@ vi.mock('#lib/util/scanStore.ts', async (importOriginal) => {
       subscribe: fake.store.subscribe,
       startScan: vi.fn(async () => {}),
       cancelScan: vi.fn(async () => {}),
+      cancelDeepScan: vi.fn(async () => {}),
       setInterface: vi.fn(),
       setScanApproach: vi.fn(),
       setCustomName: vi.fn(),
@@ -205,6 +206,28 @@ it('starts a scan when idle and stops it while scanning', () => {
   go('scan.toggle');
   expect(scanStore.cancelScan).toHaveBeenCalledOnce();
   expect(scanStore.startScan).toHaveBeenCalledOnce();
+});
+
+it('stops a running deep scan with the scan toggle', async () => {
+  const { scanProgress } = await import('#lib/util/scanStore.ts');
+  scanProgress.set({
+    progress: null,
+    hostScanProgress: {
+      phase: 'ports',
+      scanned: 12,
+      total: 2087,
+      found: 1,
+      running: true,
+      current_ip: '192.168.1.31'
+    }
+  });
+  try {
+    go('scan.toggle');
+    expect(scanStore.cancelDeepScan).toHaveBeenCalledOnce();
+    expect(scanStore.startScan).not.toHaveBeenCalled();
+  } finally {
+    scanProgress.set({ progress: null, hostScanProgress: null });
+  }
 });
 
 it('chooses an interface and a depth only while idle', () => {

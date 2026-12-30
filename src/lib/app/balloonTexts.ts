@@ -30,7 +30,7 @@ export const DEPTH_BALLOON =
   'Depth pop-up menu\n\nChooses how thoroughly to scan. Fast checks common ports and finds hosts over TCP only. Balanced (recommended) checks more ports and also pings quiet addresses. Thorough also checks every port from 1 to 2048 and takes longest.\n\nSubnets with more than 4,096 addresses are sampled evenly.';
 
 /** The Scan/Stop button: "idle" also covers dimmed while loading. */
-export type ScanButtonState = 'idle' | 'noInterface' | 'stop' | 'stopping';
+export type ScanButtonState = 'idle' | 'noInterface' | 'stop' | 'stopDeep' | 'stopping';
 
 export function scanBalloon(state: ScanButtonState): string {
   switch (state) {
@@ -40,6 +40,8 @@ export function scanBalloon(state: ScanButtonState): string {
       return 'Scan button\n\nNot available because no network interface was found.';
     case 'stop':
       return `Stop button\n\nStops the scan. Hosts found so far are kept and identified. Keyboard: ${cmdName}-period.`;
+    case 'stopDeep':
+      return `Stop button\n\nStops the deep scan. The ports from the last scan stay. Keyboard: ${cmdName}-period.`;
     case 'stopping':
       return 'Stop button\n\nLantenna is finishing the current step and identifying the hosts it found.';
   }

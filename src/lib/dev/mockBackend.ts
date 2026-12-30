@@ -447,6 +447,8 @@ export class MockBackend {
   private stored: ScanResult | null | 'never';
   private scanRunning = false;
   private cancelRequested = false;
+  private hostScanRunning = false;
+  private hostScanCancelRequested = false;
   private hold: HoldPoint | null = null;
   private releaseHold: (() => void) | null = null;
   private holdWaiters: (() => void)[] = [];
@@ -571,6 +573,17 @@ export class MockBackend {
       case 'cancel_scan':
         if (fail.has('cancel')) throw 'ipc channel closed';
         if (this.scanRunning) this.cancelRequested = true;
+        return null;
+
+      case 'cancel_host_scan':
+        if (this.hostScanRunning) {
+          this.hostScanCancelRequested = true;
+          // A scripted deep scan can be parked at its hold point for a
+          // screenshot; stopping it must not wait for that hold to end.
+          this.hold = null;
+          this.releaseHold?.();
+          this.releaseHold = null;
+        }
         return null;
 
       case 'scan_host_ports':
@@ -1242,39 +1255,63 @@ export class MockBackend {
         current_ip: ip
       });
 
-    emitProgress(0);
-    const step = Math.max(12, Math.ceil(total / 50));
-    let scanned = 0;
-    while (scanned < total) {
-      await this.sleep(TICK_MS);
-      scanned = this.nextStop('deep', scanned, step, total);
-      emitProgress(scanned);
-      await this.checkpoint('deep', scanned, total);
-    }
+    this.hostScanRunning = true;
+    this.hostScanCancelRequested = false;
+    try {
+      emitProgress(0);
+      const step = Math.max(12, Math.ceil(total / 50));
+      let scanned = 0;
+      while (scanned < total) {
+        await this.sleep(TICK_MS);
+        if (this.hostScanCancelRequested) {
+          this.progress('host-scan-progress', {
+            phase: 'ports',
+            scanned,
+            total,
+            found: open.filter((i) => i < scanned).length,
+            running: false,
+            current_ip: ip
+          });
+          return {
+            ip,
+            name: null,
+            reachable: false,
+            open_ports: [],
+            last_seen: new Date(this.deps.now()).toISOString(),
+            fingerprint: null
+          };
+        }
+        scanned = this.nextStop('deep', scanned, step, total);
+        emitProgress(scanned);
+        await this.checkpoint('deep', scanned, total);
+      }
 
-    if (this.scenario.fail.has('deep')) {
-      this.progress('host-scan-progress', { phase: 'ports', scanned: 0, total, found: 0, running: false, current_ip: ip });
-      throw 'Too many open files (os error 24)';
-    }
+      if (this.scenario.fail.has('deep')) {
+        this.progress('host-scan-progress', { phase: 'ports', scanned, total, found: 0, running: false, current_ip: ip });
+        throw 'Too many open files (os error 24)';
+      }
 
-    await this.sleep(300);
-    const seen = new Date(this.deps.now()).toISOString();
-    // The backend stamps last_seen even for a host that didn't answer
-    // (ANALYSIS BUG-3).
-    const result: Host = host
-      ? reportedHost(host, profile, 'complete', seen)
-      : known
-        ? { ...reportedHost(known, profile, 'complete', seen), reachable: false, open_ports: [] }
-        : { ip, name: null, reachable: false, open_ports: [], last_seen: seen, fingerprint: null };
-    this.progress('host-scan-progress', {
-      phase: 'ports',
-      scanned: total,
-      total,
-      found: result.open_ports.length,
-      running: false,
-      current_ip: ip
-    });
-    return result;
+      await this.sleep(300);
+      const seen = new Date(this.deps.now()).toISOString();
+      // The backend stamps last_seen even for a host that didn't answer
+      // (ANALYSIS BUG-3).
+      const result: Host = host
+        ? reportedHost(host, profile, 'complete', seen)
+        : known
+          ? { ...reportedHost(known, profile, 'complete', seen), reachable: false, open_ports: [] }
+          : { ip, name: null, reachable: false, open_ports: [], last_seen: seen, fingerprint: null };
+      this.progress('host-scan-progress', {
+        phase: 'ports',
+        scanned: total,
+        total,
+        found: result.open_ports.length,
+        running: false,
+        current_ip: ip
+      });
+      return result;
+    } finally {
+      this.hostScanRunning = false;
+    }
   }
 }
 
