@@ -20,6 +20,15 @@ export interface PortInfo {
   banner: string | null;
 }
 
+export type DiscoveryMethod = 'tcp' | 'arp' | 'ping';
+
+/** The evidence that put a host into a scan result. TCP evidence includes
+ * the port that answered, open or closed, when the scanner recorded one. */
+export interface DiscoveryEvidence {
+  method: DiscoveryMethod;
+  port?: number;
+}
+
 export interface DeviceFingerprint {
   mac_address: string | null;
   oui: string | null;
@@ -42,6 +51,8 @@ export interface Host {
   open_ports: PortInfo[];
   last_seen: string;
   fingerprint: DeviceFingerprint | null;
+  /** Missing in scan files written before this evidence was recorded. */
+  discovered_via?: DiscoveryEvidence;
 }
 
 export interface ScanOptions {

@@ -896,14 +896,18 @@ function createScanStore() {
       try {
         const host = await TauriService.scanHostPorts(ip, profile);
         update((state) => {
-          rememberFavoriteHost(host, state.favoriteIps);
+          // A deep scan that receives no answer has no discovery evidence of
+          // its own; don't erase the evidence of the scan that listed the host.
+          const previousEvidence = state.hosts.find((item) => item.ip === host.ip)?.discovered_via;
+          const mergedHost = host.discovered_via ? host : { ...host, discovered_via: previousEvidence };
+          rememberFavoriteHost(mergedHost, state.favoriteIps);
           const staleFavoriteIps = state.staleFavoriteIps.filter((item) => item !== host.ip);
 
           return {
             ...state,
             staleFavoriteIps,
             hosts: mergeStaleFavoritesIntoHosts(
-              upsertHost(state.hosts, host),
+              upsertHost(state.hosts, mergedHost),
               staleFavoriteIps,
               favoriteHostSnapshots
             )

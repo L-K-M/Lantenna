@@ -1,3 +1,5 @@
+import type { Host } from '#lib/types.ts';
+
 /**
  * Corporate suffixes stripped from vendor names for compact display, e.g.
  * "Espressif Inc." -> "Espressif". Applied repeatedly from the end.
@@ -60,6 +62,27 @@ export function normalizeDisplayText(value: string): string {
     .replace(/,(?=\p{L})/gu, ', ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+/** General's Reachable value, including how the scan knows the host is
+ * there when it knows. An open port is named rather than the evidence port:
+ * the first TCP answer is often a refusal on a closed port. */
+export function reachableText(host: Pick<Host, 'reachable' | 'open_ports' | 'discovered_via'>, stale: boolean): string {
+  if (stale) return 'No (not found in the last scan)';
+  if (!host.reachable) return 'No';
+
+  const evidence = host.discovered_via;
+  const openPorts = host.open_ports.map((port) => port.port);
+  if (evidence && openPorts.length > 0) {
+    const evidencePortOpen = evidence.method === 'tcp' && evidence.port !== undefined && openPorts.includes(evidence.port);
+    const port = evidencePortOpen ? evidence.port : Math.min(...openPorts);
+    return `Yes (answered on port ${port})`;
+  }
+
+  if (evidence?.method === 'tcp') return 'Yes (answered, but no port is open)';
+  if (evidence?.method === 'ping') return 'Yes (answered a ping)';
+  if (evidence?.method === 'arp') return 'Yes (no port answered, ARP only)';
+  return 'Yes';
 }
 
 /** Finder's mark for an empty value (spec 3.4). */

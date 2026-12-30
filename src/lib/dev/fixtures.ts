@@ -906,6 +906,13 @@ export function openPorts(host: NetworkHost, ports: readonly number[] | null): P
   return host.ports.filter((spec) => probed === null || probed.has(spec.port)).map(portInfo);
 }
 
+function discoveryEvidenceFor(host: NetworkHost, ports: readonly number[]): Host['discovered_via'] {
+  const answeredOpenPort = host.ports.find((spec) => ports.includes(spec.port))?.port;
+  if (answeredOpenPort !== undefined) return { method: 'tcp', port: answeredOpenPort };
+  if (host.via === 'sweep') return { method: 'tcp' };
+  return { method: host.via };
+}
+
 /** `host` as the backend reports it at `stage` of a scan with `profile`,
  * seen at `seenAt` (ISO). */
 export function reportedHost(host: NetworkHost, profile: PortProfile, stage: HostStage, seenAt: string): Host {
@@ -916,7 +923,8 @@ export function reportedHost(host: NetworkHost, profile: PortProfile, stage: Hos
     reachable: true,
     open_ports: openPorts(host, ports),
     last_seen: seenAt,
-    fingerprint: stage === 'complete' ? fingerprintOf(host.fingerprint, seenAt) : null
+    fingerprint: stage === 'complete' ? fingerprintOf(host.fingerprint, seenAt) : null,
+    discovered_via: discoveryEvidenceFor(host, ports)
   };
 }
 
@@ -929,7 +937,8 @@ export function snapshotOf(host: NetworkHost, now: number): Host {
     reachable: true,
     open_ports: openPorts(host, portsForProfile('standard')),
     last_seen: seenAt,
-    fingerprint: fingerprintOf(host.fingerprint, seenAt)
+    fingerprint: fingerprintOf(host.fingerprint, seenAt),
+    discovered_via: discoveryEvidenceFor(host, portsForProfile('standard'))
   };
 }
 

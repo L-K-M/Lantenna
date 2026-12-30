@@ -17,7 +17,7 @@
   import type { HostRow } from '#lib/app/hostModel.ts';
   import { commitName, nameFieldValue } from '#lib/app/nameCommit.ts';
   import { balloon, checkboxBalloon, highlight } from '#lib/osm/actions.ts';
-  import { formatLongDate } from '#lib/util/format.ts';
+  import { formatLongDate, reachableText } from '#lib/util/format.ts';
   import { isImeKey } from '#lib/util/keyboard.ts';
   import { scanStore } from '#lib/util/scanStore.ts';
 
@@ -113,8 +113,7 @@
   }
 
   function reachableOf(r: HostRow): string {
-    if (r.stale) return 'No (not found in the last scan)';
-    return r.host.reachable ? 'Yes' : 'No';
+    return reachableText(r.host, r.stale);
   }
 </script>
 
