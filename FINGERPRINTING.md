@@ -92,7 +92,9 @@ kind hint for routers, speakers, NAS boxes and TVs.
 
 #### Detected name precedence
 Names that devices announce beat names returned by DNS. The first available
-source wins, and `Host.name_source` records which one:
+source wins, `Host.name_source` records which one, and the General tab shows it
+as Name Source. A name the user typed in the Name field always wins over all
+of them:
 
 1. mDNS instance name or Google Cast `fn` (`mdns`)
 2. UPnP `friendlyName` (`upnp`)

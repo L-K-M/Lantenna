@@ -1053,23 +1053,20 @@ async fn apply_announcements(
                 .unwrap_or_else(|| "reverse-dns".to_string()),
         )
     });
-    let mut chosen = None;
+    let title = if mdns_name.is_none()
+        && upnp_name.is_none()
+        && netbios_name.is_none()
+        && existing.is_none()
+        && !ip.is_loopback()
+    {
+        announce::fetch_http_title(ip, &host).await
+    } else {
+        None
+    };
 
-    if let Some(name) = mdns_name {
-        chosen = Some((name, "mdns".to_string()));
-    } else if let Some(name) = upnp_name {
-        chosen = Some((name, "upnp".to_string()));
-    } else if let Some(name) = netbios_name {
-        chosen = Some((name, "netbios".to_string()));
-    } else if let Some((name, source)) = existing {
-        chosen = Some((name, source));
-    } else if !ip.is_loopback() {
-        if let Some(title) = announce::fetch_http_title(ip, &host).await {
-            chosen = Some((title, "http-title".to_string()));
-        }
-    }
-
-    if let Some((name, source)) = chosen {
+    if let Some((name, source)) =
+        announce::pick_detected_name(mdns_name, upnp_name, netbios_name, existing, title)
+    {
         host.name = Some(name);
         host.name_source = Some(source);
     }

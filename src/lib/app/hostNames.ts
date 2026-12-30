@@ -52,10 +52,10 @@ export function nameSourceLabel(source: string | null | undefined): string | nul
   }
 }
 
-/** General's Detected Name value: the name plus where it came from when
- * the backend recorded a source. */
-export function detectedNameWithSource(host: Host): string {
-  if (!host.name) return 'None';
+/** General's Name Source value: the readable source, "None" without a
+ * name, or "Unknown" for a name saved before sources were recorded. */
+export function detectedNameSource(host: Host): string {
   const label = nameSourceLabel(host.name_source);
-  return label ? `${host.name} (${label})` : host.name;
+  if (label) return label;
+  return host.name ? 'Unknown' : 'None';
 }

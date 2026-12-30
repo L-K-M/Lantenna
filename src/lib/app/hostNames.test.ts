@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { Host } from '#lib/types.ts';
-import { customNameFor, detectedNameWithSource, iconName, knownName, listName, nameSourceLabel } from './hostNames';
+import { customNameFor, detectedNameSource, iconName, knownName, listName, nameSourceLabel } from './hostNames';
 
 function host(name: string | null): Host {
   return { ip: '192.168.1.31', name, reachable: true, open_ports: [], last_seen: '', fingerprint: null };
@@ -30,6 +30,14 @@ it('names hosts as the list, the icons and the menus do', () => {
   expect(knownName(unnamed, null)).toBeNull();
 });
 
+it('always lets a name the user gave win over a detected name', () => {
+  const detected = { ...host('Office Laser Printer'), name_source: 'mdns' };
+
+  expect(listName(detected, 'Printer')).toBe('Printer');
+  expect(iconName(detected, 'Printer')).toBe('Printer');
+  expect(knownName(detected, 'Printer')).toBe('Printer');
+});
+
 
 it('shows where a detected name came from', () => {
   expect(nameSourceLabel('mdns')).toBe('mDNS');
@@ -39,7 +47,7 @@ it('shows where a detected name came from', () => {
   expect(nameSourceLabel('reverse-dns')).toBe('reverse DNS');
   expect(nameSourceLabel(undefined)).toBeNull();
 
-  expect(detectedNameWithSource({ ...host('Studio Mac'), name_source: 'mdns' })).toBe('Studio Mac (mDNS)');
-  expect(detectedNameWithSource(host('BRN30055C123456.local'))).toBe('BRN30055C123456.local');
-  expect(detectedNameWithSource(host(null))).toBe('None');
+  expect(detectedNameSource({ ...host('Studio Mac'), name_source: 'mdns' })).toBe('mDNS');
+  expect(detectedNameSource(host('BRN30055C123456.local'))).toBe('Unknown');
+  expect(detectedNameSource(host(null))).toBe('None');
 });

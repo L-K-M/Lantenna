@@ -15,7 +15,7 @@
   import { centerText } from 'osmium-ui';
   import { FAVORITE_BALLOON, HIDDEN_BALLOON, NAME_BALLOON } from '#lib/app/balloonTexts.ts';
   import type { HostRow } from '#lib/app/hostModel.ts';
-  import { detectedNameWithSource } from '#lib/app/hostNames.ts';
+  import { detectedNameSource } from '#lib/app/hostNames.ts';
   import { commitName, nameFieldValue } from '#lib/app/nameCommit.ts';
   import { balloon, checkboxBalloon, highlight } from '#lib/osm/actions.ts';
   import { formatLongDate } from '#lib/util/format.ts';
@@ -145,7 +145,8 @@
       <span class="osm-label">IP Address:</span><span class="lan-value">{row.ip}</span>
       <span class="osm-label">MAC Address:</span><span class="lan-value">{row.host.fingerprint?.mac_address || 'Unknown'}</span>
       <span class="osm-label">Vendor:</span><span class="lan-value">{row.vendorFull}</span>
-      <span class="osm-label">Detected Name:</span><span class="lan-value">{detectedNameWithSource(row.host)}</span>
+      <span class="osm-label">Detected Name:</span><span class="lan-value">{row.host.name || 'None'}</span>
+      <span class="osm-label">Name Source:</span><span class="lan-value">{detectedNameSource(row.host)}</span>
       <span class="osm-label">Reachable:</span><span class="lan-value">{reachableOf(row)}</span>
       <span class="osm-label">Last Seen:</span><span class="lan-value">{formatLongDate(row.host.last_seen)}</span>
     </div>
@@ -237,10 +238,10 @@
   }
 
   .lan-favorite {
-    top: 180px;
+    top: 198px;
   }
 
   .lan-hidden {
-    top: 198px;
+    top: 216px;
   }
 </style>

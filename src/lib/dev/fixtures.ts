@@ -248,6 +248,8 @@ export interface NetworkHost {
   readonly ip: string;
   /** Reverse DNS or mDNS name. */
   readonly name: string | null;
+  /** Source of the name, when the backend knows it. */
+  readonly nameSource?: string | null;
   /** Every open port the device has; a scan finds those its profile
    * probes. */
   readonly ports: readonly PortSpec[];
@@ -908,11 +910,20 @@ export function openPorts(host: NetworkHost, ports: readonly number[] | null): P
 
 /** `host` as the backend reports it at `stage` of a scan with `profile`,
  * seen at `seenAt` (ISO). */
+export function nameSourceOf(host: NetworkHost): string | null {
+  if (!host.name) return null;
+  if (host.nameSource !== undefined) return host.nameSource;
+  if (host.fingerprint.sources.includes('mdns')) return 'mdns';
+  if (host.fingerprint.sources.includes('reverse-dns')) return 'reverse-dns';
+  return null;
+}
+
 export function reportedHost(host: NetworkHost, profile: PortProfile, stage: HostStage, seenAt: string): Host {
   const ports = stage === 'discovery' ? DISCOVERY_PORTS : portsForProfile(profile);
   return {
     ip: host.ip,
     name: host.name,
+    name_source: nameSourceOf(host),
     reachable: true,
     open_ports: openPorts(host, ports),
     last_seen: seenAt,
@@ -926,6 +937,7 @@ export function snapshotOf(host: NetworkHost, now: number): Host {
   return {
     ip: host.ip,
     name: host.name,
+    name_source: nameSourceOf(host),
     reachable: true,
     open_ports: openPorts(host, portsForProfile('standard')),
     last_seen: seenAt,

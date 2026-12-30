@@ -311,6 +311,48 @@ mod tests {
     }
 
     #[test]
+    fn scan_stored_by_version_1_1_0_loads_without_name_source() {
+        let legacy = r#"{"latest_scan":{"started_at":"2026-09-27T12:00:00Z","completed_at":null,"cancelled":false,"hosts":[{"ip":"192.168.1.31","name":"printer.local","reachable":true,"open_ports":[],"last_seen":"2026-09-27T12:00:00Z","fingerprint":null}],"options":{"interface_name":"en0","subnet":null,"port_profile":"quick","timeout_ms":null,"max_hosts":null}},"fingerbank_cache":{},"oui_vendor_cache":{}}"#;
+
+        let data: StoredData = serde_json::from_str(legacy).expect("1.1.0 scan loads");
+        let scan = data.latest_scan.expect("stored scan");
+        assert_eq!(scan.hosts[0].name.as_deref(), Some("printer.local"));
+        assert_eq!(scan.hosts[0].name_source, None);
+    }
+
+    #[test]
+    fn version_1_1_0_readers_ignore_the_new_name_source_field() {
+        #[derive(Deserialize)]
+        struct Version110Host {
+            ip: String,
+            name: Option<String>,
+            reachable: bool,
+            open_ports: Vec<crate::models::PortInfo>,
+            last_seen: String,
+            fingerprint: Option<crate::models::DeviceFingerprint>,
+        }
+
+        let host = crate::models::Host {
+            ip: "192.168.1.12".to_string(),
+            name: Some("Studio Mac".to_string()),
+            name_source: Some("mdns".to_string()),
+            reachable: true,
+            open_ports: Vec::new(),
+            last_seen: "2026-09-27T12:00:00Z".to_string(),
+            fingerprint: None,
+        };
+        let json = serde_json::to_string(&host).expect("serializes");
+        let old: Version110Host =
+            serde_json::from_str(&json).expect("1.1.0 reader ignores extra field");
+        assert_eq!(old.ip, "192.168.1.12");
+        assert_eq!(old.name.as_deref(), Some("Studio Mac"));
+        assert!(old.reachable);
+        assert!(old.open_ports.is_empty());
+        assert_eq!(old.last_seen, "2026-09-27T12:00:00Z");
+        assert!(old.fingerprint.is_none());
+    }
+
+    #[test]
     fn oui_cache_prune_enforces_max_entries() {
         let mut cache = HashMap::new();
         for index in 0..(MAX_OUI_VENDOR_CACHE_ENTRIES + 10) {

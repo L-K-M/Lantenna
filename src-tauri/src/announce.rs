@@ -37,18 +37,24 @@ const SSDP_WAIT: Duration = Duration::from_millis(700);
 pub(crate) fn sanitize_device_name(raw: &str) -> Option<String> {
     let cleaned = raw
         .chars()
-        .filter(|ch| {
-            !ch.is_control()
-                && !matches!(
-                    ch,
-                    '\u{200B}'..='\u{200F}'
-                        | '\u{202A}'..='\u{202E}'
-                        | '\u{2060}'..='\u{2069}'
-                        | '\u{FEFF}'
-                        | '\u{00AD}'
-                        | '<'
-                        | '>'
-                )
+        .filter_map(|ch| {
+            if ch.is_control() {
+                // Line breaks and tabs separate words instead of gluing them.
+                return Some(' ');
+            }
+            if matches!(
+                ch,
+                '\u{200B}'..='\u{200F}'
+                    | '\u{202A}'..='\u{202E}'
+                    | '\u{2060}'..='\u{2069}'
+                    | '\u{FEFF}'
+                    | '\u{00AD}'
+                    | '<'
+                    | '>'
+            ) {
+                return None;
+            }
+            Some(ch)
         })
         .collect::<String>();
     let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -929,6 +935,32 @@ fn build_nbstat_query() -> Vec<u8> {
     packet
 }
 
+/// Chooses the detected host name from the available sources. The order is
+/// the documented precedence: announced names first (mDNS, UPnP, NetBIOS),
+/// then the existing reverse DNS name, then an HTTP page title. A name the
+/// user typed is stored separately by the UI and always wins over this.
+pub(crate) fn pick_detected_name(
+    mdns: Option<String>,
+    upnp: Option<String>,
+    netbios: Option<String>,
+    existing: Option<(String, String)>,
+    title: Option<String>,
+) -> Option<(String, String)> {
+    if let Some(name) = mdns {
+        return Some((name, "mdns".to_string()));
+    }
+    if let Some(name) = upnp {
+        return Some((name, "upnp".to_string()));
+    }
+    if let Some(name) = netbios {
+        return Some((name, "netbios".to_string()));
+    }
+    if let Some(existing) = existing {
+        return Some(existing);
+    }
+    title.map(|name| (name, "http-title".to_string()))
+}
+
 /// Reads the workstation name from a NetBIOS node status response.
 pub(crate) fn parse_nbstat_response(data: &[u8]) -> Option<String> {
     if data.len() < 12 {
@@ -1169,7 +1201,12 @@ mod tests {
         let name = services[0].service_name.as_deref().unwrap();
         assert!(!name.contains('<'));
         assert!(!name.contains('\u{202E}'));
+        assert!(!name.contains('\n'));
         assert!(name.chars().count() <= MAX_DEVICE_NAME_CHARS);
+        assert_eq!(
+            sanitize_device_name("  one\n\ttwo\u{202E}  three  ").as_deref(),
+            Some("one two three")
+        );
 
         let mut loop_packet = header(0, 1, 0);
         loop_packet.extend_from_slice(&[0xC0, 0x0C, 0x00, 0x0C, 0x00, 0x01, 0, 0, 0, 120, 0, 2]);
@@ -1191,6 +1228,50 @@ mod tests {
             extract_service_type("_services._dns-sd._udp.local").as_deref(),
             Some("_dns-sd._udp")
         );
+    }
+
+    #[test]
+    fn detected_name_precedence_is_mdns_upnp_netbios_dns_then_title() {
+        let mdns = Some("Studio Mac".to_string());
+        let upnp = Some("Home Router".to_string());
+        let netbios = Some("DESK-7Q2".to_string());
+        let existing = Some(("desk-7q2.home.arpa".to_string(), "reverse-dns".to_string()));
+        let title = Some("Home Assistant".to_string());
+
+        let pick = |m, u, n, e, t| pick_detected_name(m, u, n, e, t);
+        assert_eq!(
+            pick(
+                mdns.clone(),
+                upnp.clone(),
+                netbios.clone(),
+                existing.clone(),
+                title.clone()
+            ),
+            Some(("Studio Mac".to_string(), "mdns".to_string()))
+        );
+        assert_eq!(
+            pick(
+                None,
+                upnp.clone(),
+                netbios.clone(),
+                existing.clone(),
+                title.clone()
+            ),
+            Some(("Home Router".to_string(), "upnp".to_string()))
+        );
+        assert_eq!(
+            pick(None, None, netbios.clone(), existing.clone(), title.clone()),
+            Some(("DESK-7Q2".to_string(), "netbios".to_string()))
+        );
+        assert_eq!(
+            pick(None, None, None, existing.clone(), title.clone()),
+            existing
+        );
+        assert_eq!(
+            pick(None, None, None, None, title.clone()),
+            Some(("Home Assistant".to_string(), "http-title".to_string()))
+        );
+        assert_eq!(pick(None, None, None, None, None), None);
     }
 
     #[test]
