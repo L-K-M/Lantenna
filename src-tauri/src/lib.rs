@@ -41,6 +41,19 @@ pub fn run() {
                     if let Err(error) = window_activity::track(&window) {
                         log::error!("window activity not tracked: {error}");
                     }
+                    // The window starts hidden so the page can restore its saved
+                    // frame before it appears. If the page never shows it (a load
+                    // failure), show it anyway after a short wait so the app cannot
+                    // launch with no visible window.
+                    let fallback = window.clone();
+                    tauri::async_runtime::spawn(async move {
+                        tokio::time::sleep(std::time::Duration::from_millis(2000)).await;
+                        if !fallback.is_visible().unwrap_or(true) {
+                            if let Err(error) = fallback.show() {
+                                log::error!("window could not be shown: {error}");
+                            }
+                        }
+                    });
                 }
                 // Only reachable if the window label in tauri.conf.json stops
                 // being "main".

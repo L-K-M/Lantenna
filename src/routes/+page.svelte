@@ -71,6 +71,9 @@
     });
     hostedWindow.set(hosted);
     bindWindow(hosted);
+    // Restore the remembered window frame, then show the window (it
+    // starts hidden so it does not jump from the default size).
+    disposers.push(windowManager.startWindow());
 
     // hostWindow unfolds the page itself when the window grows tall
     // again while shaded (an OS resize), without posting an op.

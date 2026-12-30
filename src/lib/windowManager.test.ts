@@ -18,7 +18,12 @@ const native = vi.hoisted(() => ({
   startResizeDragging: vi.fn(),
   scaleFactor: vi.fn(),
   outerPosition: vi.fn(),
-  currentMonitor: vi.fn()
+  currentMonitor: vi.fn(),
+  availableMonitors: vi.fn(),
+  show: vi.fn(),
+  setFocus: vi.fn(),
+  onMoved: vi.fn(),
+  onResized: vi.fn()
 }));
 
 vi.mock('@tauri-apps/api/window', async (importOriginal) => ({
@@ -32,9 +37,14 @@ vi.mock('@tauri-apps/api/window', async (importOriginal) => ({
     setPosition: native.setPosition,
     startResizeDragging: native.startResizeDragging,
     scaleFactor: native.scaleFactor,
-    outerPosition: native.outerPosition
+    outerPosition: native.outerPosition,
+    show: native.show,
+    setFocus: native.setFocus,
+    onMoved: native.onMoved,
+    onResized: native.onResized
   }),
-  currentMonitor: native.currentMonitor
+  currentMonitor: native.currentMonitor,
+  availableMonitors: native.availableMonitors
 }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: native.invoke }));
 
@@ -114,6 +124,11 @@ beforeEach(() => {
   native.scaleFactor.mockResolvedValue(1);
   native.outerPosition.mockResolvedValue({ x: 100, y: 80 });
   native.currentMonitor.mockResolvedValue(monitor(1));
+  native.availableMonitors.mockResolvedValue([monitor(1)]);
+  native.show.mockResolvedValue(undefined);
+  native.setFocus.mockResolvedValue(undefined);
+  native.onMoved.mockResolvedValue(() => {});
+  native.onResized.mockResolvedValue(() => {});
   setViewport(1200, 760);
   // A release ends the press recovery an earlier test's drag started.
   window.dispatchEvent(new PointerEvent('pointerup', { pointerType: 'mouse' }));
@@ -571,6 +586,101 @@ describe('zoom box (winZoom)', () => {
 
     await vi.waitFor(() => expect(report).toHaveBeenCalledWith('Failed to zoom the window:', error));
     expect(native.setSize).not.toHaveBeenCalled();
+  });
+});
+
+describe('window frame', () => {
+  beforeEach(() => {
+    localStorage.removeItem('lantenna.windowFrame');
+  });
+
+  it('shows the window with no remembered frame', async () => {
+    const manager = new WindowManager();
+    const stop = manager.startWindow();
+
+    await vi.waitFor(() => expect(native.show).toHaveBeenCalledOnce());
+    expect(native.setFocus).toHaveBeenCalledOnce();
+    expect(native.setSize).not.toHaveBeenCalled();
+    expect(native.setPosition).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(native.onMoved).toHaveBeenCalledOnce());
+    expect(native.onResized).toHaveBeenCalledOnce();
+    stop();
+  });
+
+  it('restores the saved frame before showing the window', async () => {
+    localStorage.setItem('lantenna.windowFrame', JSON.stringify({ x: 100, y: 80, w: 1000, h: 700 }));
+    const manager = new WindowManager();
+    const stop = manager.startWindow();
+
+    await vi.waitFor(() => expect(native.show).toHaveBeenCalledOnce());
+    expect(native.setSize).toHaveBeenCalledExactlyOnceWith(new LogicalSize(1000, 700));
+    expect(native.setPosition).toHaveBeenCalledExactlyOnceWith(new LogicalPosition(100, 80));
+    expect(native.setSize.mock.invocationCallOrder[0]).toBeLessThan(native.show.mock.invocationCallOrder[0]);
+    stop();
+  });
+
+  it('shows the window and says why when restoring the frame fails', async () => {
+    const error = new Error('monitors unavailable');
+    const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+    native.availableMonitors.mockRejectedValueOnce(error);
+    localStorage.setItem('lantenna.windowFrame', JSON.stringify({ x: 100, y: 80, w: 1000, h: 700 }));
+    const manager = new WindowManager();
+    const stop = manager.startWindow();
+
+    await vi.waitFor(() => expect(native.show).toHaveBeenCalledOnce());
+    expect(report).toHaveBeenCalledWith('Failed to restore the window frame:', error);
+    stop();
+  });
+
+  it('keeps the restored size when the window manager refuses placement (Wayland)', async () => {
+    native.setPosition.mockRejectedValue(new Error('not supported'));
+    localStorage.setItem('lantenna.windowFrame', JSON.stringify({ x: 100, y: 80, w: 1000, h: 700 }));
+    const manager = new WindowManager();
+    const stop = manager.startWindow();
+
+    await vi.waitFor(() => expect(native.show).toHaveBeenCalledOnce());
+    expect(native.setSize).toHaveBeenCalledWith(new LogicalSize(1000, 700));
+    stop();
+  });
+
+  it('saves the frame after a move or resize settles and skips a folded window', async () => {
+    const handlers: { moved?: () => void; resized?: () => void } = {};
+    native.onMoved.mockImplementation(async (handler: () => void) => {
+      handlers.moved = handler;
+      return () => {};
+    });
+    native.onResized.mockImplementation(async (handler: () => void) => {
+      handlers.resized = handler;
+      return () => {};
+    });
+    native.scaleFactor.mockResolvedValue(2);
+    native.outerPosition.mockResolvedValue({ x: 400, y: 150 });
+    const manager = new WindowManager();
+    const stop = manager.startWindow();
+    await vi.waitFor(() => expect(handlers.moved).toBeDefined());
+    await vi.waitFor(() => expect(handlers.resized).toBeDefined());
+
+    setViewport(1000, 700);
+    handlers.resized!();
+    await vi.waitFor(
+      () => expect(JSON.parse(localStorage.getItem('lantenna.windowFrame')!)).toEqual({
+        x: 200,
+        y: 75,
+        w: 1000,
+        h: 700
+      }),
+      { timeout: 1000 }
+    );
+
+    // Folding changes the height to the title bar: not remembered.
+    manager.apply({ op: 'winShade', on: true });
+    await vi.waitFor(() => expect(native.setSize).toHaveBeenCalledWith(new LogicalSize(1000, 23)));
+    setViewport(1000, 23);
+    localStorage.removeItem('lantenna.windowFrame');
+    handlers.resized!();
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(localStorage.getItem('lantenna.windowFrame')).toBeNull();
+    stop();
   });
 });
 
