@@ -2538,29 +2538,6 @@ async fn build_fingerprint(
         }
     }
 
-    let announced_model = if mdns_services.is_empty() {
-        None
-    } else {
-        announce::mdns_model(mdns_services)
-    };
-    let (mdns_type, mdns_os, mdns_model, mdns_notes) = if !mdns_services.is_empty() {
-        sources.push("mdns".to_string());
-        let mut seen_services = HashSet::new();
-        for service in mdns_services {
-            if seen_services.insert(service.service_type.clone()) {
-                discovered_services.push(service.service_type.clone());
-                notes.push(format!("mDNS service: {}", service.service_type));
-            }
-        }
-        if let Some(model) = &announced_model {
-            notes.push(format!("mDNS model: {}", model));
-        }
-        confidence = confidence.saturating_add(10);
-        infer_device_from_mdns(mdns_services)
-    } else {
-        (None, None, None, Vec::new())
-    };
-
     if let Some(description) = upnp {
         if !description.is_empty() {
             sources.push("upnp".to_string());
@@ -2582,32 +2559,44 @@ async fn build_fingerprint(
     let (heuristic_type, heuristic_os, heuristic_model, heuristic_notes, heuristic_boost) =
         infer_device_profile(host, vendor.as_deref(), manufacturer.as_deref());
 
+    let announced_model = if mdns_services.is_empty() {
+        None
+    } else {
+        announce::mdns_model(mdns_services)
+    };
+    if !mdns_services.is_empty() {
+        sources.push("mdns".to_string());
+        let mut seen_services = HashSet::new();
+        for service in mdns_services {
+            if seen_services.insert(service.service_type.clone()) {
+                discovered_services.push(service.service_type.clone());
+                notes.push(format!("mDNS service: {}", service.service_type));
+            }
+        }
+        if let Some(model) = &announced_model {
+            notes.push(format!("mDNS model: {}", model));
+        }
+        confidence = confidence.saturating_add(10);
+    }
+    let (mdns_type, mdns_os, mdns_model, mdns_notes) = if !mdns_services.is_empty() {
+        infer_device_from_mdns(
+            mdns_services,
+            heuristic_type.as_deref(),
+            host.name.as_deref(),
+        )
+    } else {
+        (None, None, None, Vec::new())
+    };
     let announced_kind = announced_model
         .as_deref()
         .and_then(announce::apple_model_kind);
-    let mdns_specific_type = mdns_type.as_deref().filter(|value| {
-        matches!(
-            *value,
-            "Printer"
-                | "Media device"
-                | "IoT device"
-                | "Camera"
-                | "KVM device"
-                | "Network device"
-                | "Mobile device"
-        )
-    });
-    if device_type.is_none() {
-        if let Some(kind) = announced_kind {
-            device_type = Some(kind.to_string());
-        } else if mdns_specific_type.is_some() {
-            device_type = mdns_type.clone();
-        } else {
-            device_type = heuristic_type.clone().or_else(|| mdns_type.clone());
-        }
+    if let Some(kind) = announced_kind {
+        device_type = Some(kind.to_string());
+    } else if device_type.is_none() {
+        device_type = mdns_type.clone().or_else(|| heuristic_type.clone());
     } else if matches!(device_type.as_deref(), Some("Apple device")) {
-        if let Some(specific) = mdns_specific_type {
-            device_type = Some(specific.to_string());
+        if let Some(kind) = mdns_type.as_deref().filter(|kind| *kind != "Apple device") {
+            device_type = Some(kind.to_string());
         }
     }
     if device_type.is_none() {
@@ -2622,6 +2611,11 @@ async fn build_fingerprint(
         model_guess = heuristic_model
             .or_else(|| announced_model.clone())
             .or(mdns_model);
+    }
+    if let Some(model) = model_guess.as_deref() {
+        if !service_model_fits_device_type(model, device_type.as_deref()) {
+            model_guess = None;
+        }
     }
     if let Some(description) = upnp {
         if let Some(upnp_model) = description.model_or_name() {
@@ -2724,15 +2718,38 @@ fn extract_os_from_banners(ports: &[PortInfo]) -> Option<(Option<String>, Option
     None
 }
 
+fn host_name_is_apple_media(name: Option<&str>) -> bool {
+    let mut normalized = normalize_hint_text(name.unwrap_or_default());
+    normalized.retain(|ch| !ch.is_whitespace());
+    normalized.contains("appletv") || normalized.contains("homepod")
+}
+
+/// True when a model guessed from an mDNS service agrees with the device kind
+/// that was finally chosen.
+fn service_model_fits_device_type(model: &str, device_type: Option<&str>) -> bool {
+    match model {
+        "Apple AirPlay device"
+        | "Google Cast device"
+        | "Spotify Connect speaker"
+        | "Apple iTunes/Home Sharing device" => device_type == Some("Media device"),
+        "Apple HomeKit device" => device_type == Some("IoT device"),
+        "Apple Mac/iOS device" => device_type == Some("Apple device"),
+        "Apple mobile device" => device_type == Some("Mobile device"),
+        _ => true,
+    }
+}
+
 fn infer_device_from_mdns(
     services: &[DiscoveredService],
+    from_ports: Option<&str>,
+    host_name: Option<&str>,
 ) -> (Option<String>, Option<String>, Option<String>, Vec<String>) {
     let mut device_type = None;
     let mut os_guess = None;
     let mut model_guess = None;
     let mut notes = Vec::new();
     let announced_model = announce::mdns_model(services);
-    let airplay_model_kind = announced_model
+    let announced_kind = announced_model
         .as_deref()
         .and_then(announce::apple_model_kind);
     let has = |service_type: &str| {
@@ -2741,85 +2758,145 @@ fn infer_device_from_mdns(
             .any(|service| service.service_type == service_type)
     };
 
-    if has("_ipp._tcp") || has("_printer._tcp") || has("_pdl-datastream._tcp") {
-        set_if_none(&mut device_type, "Printer");
+    let companion_link = has("_companion-link._tcp");
+    let sleep_proxy = has("_sleep-proxy._udp");
+    let airplay = has("_airplay._tcp") || has("_raop._tcp");
+    let printer = has("_ipp._tcp") || has("_printer._tcp") || has("_pdl-datastream._tcp");
+    let cast = has("_googlecast._tcp");
+    let homekit = has("_hap._tcp") || has("_homekit._tcp");
+    let spotify = has("_spotify-connect._tcp");
+    let apple_media = has("_daap._tcp") || has("_dacp._tcp");
+    let file_sharing = has("_smb._tcp") || has("_afpovertcp._tcp");
+
+    if printer {
         notes.push("Printer service detected via mDNS".to_string());
     }
-
-    let has_airplay = has("_airplay._tcp") || has("_raop._tcp");
-    let has_cast = has("_googlecast._tcp");
-    let has_spotify = has("_spotify-connect._tcp");
-    let has_apple_media = has("_daap._tcp") || has("_dacp._tcp");
-    let airplay_only_media = has_airplay
-        && !matches!(
-            airplay_model_kind,
-            Some("Apple device") | Some("Mobile device")
-        );
-    if airplay_only_media || has_cast || has_spotify || has_apple_media {
-        set_if_none(&mut device_type, "Media device");
+    if airplay {
+        notes.push("AirPlay service detected via mDNS".to_string());
     }
-    if has_airplay {
-        match airplay_model_kind {
-            Some("Apple device") => {
-                set_if_none(&mut device_type, "Apple device");
-                set_if_none(&mut os_guess, "Apple OS family");
-                notes.push("AirPlay receiver on an Apple computer".to_string());
-            }
-            Some("Mobile device") => {
-                set_if_none(&mut device_type, "Mobile device");
-                set_if_none(&mut os_guess, "Apple iOS/iPadOS family");
-                notes.push("AirPlay receiver on an Apple mobile device".to_string());
-            }
-            Some("Media device") => {
-                notes.push("AirPlay service detected via mDNS".to_string());
-            }
-            _ => {
-                if announced_model.is_none() {
-                    set_if_none(&mut model_guess, "Apple AirPlay device");
-                }
-                notes.push("AirPlay service detected via mDNS".to_string());
-            }
-        }
-    }
-    if has_cast {
-        if announced_model.is_none() {
-            set_if_none(&mut model_guess, "Google Cast device");
-        }
+    if cast {
         notes.push("Google Cast service detected via mDNS".to_string());
     }
-    if has_spotify {
-        if announced_model.is_none() {
-            set_if_none(&mut model_guess, "Spotify Connect speaker");
-        }
+    if spotify {
         notes.push("Spotify Connect service detected via mDNS".to_string());
     }
-    if has_apple_media {
-        if announced_model.is_none() {
-            set_if_none(&mut model_guess, "Apple iTunes/Home Sharing device");
-        }
+    if apple_media {
         notes.push("Apple media sharing detected via mDNS".to_string());
     }
-
-    if has("_hap._tcp") || has("_homekit._tcp") {
-        set_if_none(&mut device_type, "IoT device");
-        if announced_model.is_none() {
-            set_if_none(&mut model_guess, "Apple HomeKit device");
-        }
+    if homekit {
         notes.push("HomeKit service detected via mDNS".to_string());
     }
-
-    if has("_smb._tcp") || has("_afpovertcp._tcp") {
-        set_if_none(&mut device_type, "File server");
+    if file_sharing {
         notes.push("File sharing service detected via mDNS".to_string());
     }
+    if companion_link {
+        notes.push("Apple Companion Link detected via mDNS".to_string());
+    }
 
-    if has("_companion-link._tcp") {
-        set_if_none(&mut device_type, "Apple device");
-        set_if_none(&mut os_guess, "Apple OS family");
-        if announced_model.is_none() {
+    // 1. An announced Apple model decides first.
+    if let Some(kind) = announced_kind {
+        match kind {
+            "Apple device" => {
+                set_if_none(&mut device_type, "Apple device");
+                set_if_none(&mut os_guess, "Apple OS family");
+            }
+            "Mobile device" => {
+                set_if_none(&mut device_type, "Mobile device");
+                set_if_none(&mut os_guess, "Apple iOS/iPadOS family");
+            }
+            "Media device" => {
+                set_if_none(&mut device_type, "Media device");
+            }
+            _ => {}
+        }
+        if model_guess.is_none() {
+            model_guess = announced_model;
+        }
+        return (device_type, os_guess, model_guess, notes);
+    }
+
+    // 2. Names with Apple TV or HomePod are media devices, regardless of the
+    //    maker hint their name also contains.
+    if host_name_is_apple_media(host_name) {
+        set_if_none(&mut device_type, "Media device");
+        if airplay {
+            set_if_none(&mut model_guess, "Apple AirPlay device");
+        } else if cast {
+            set_if_none(&mut model_guess, "Google Cast device");
+        }
+        if model_guess.is_none() {
+            model_guess = announced_model;
+        }
+        return (device_type, os_guess, model_guess, notes);
+    }
+
+    // 3. Companion Link without a sleep proxy marks a Mac or an iPhone/iPad.
+    if companion_link && !sleep_proxy {
+        if from_ports == Some("Mobile device") {
+            set_if_none(&mut device_type, "Mobile device");
+            set_if_none(&mut os_guess, "Apple iOS/iPadOS family");
+            set_if_none(&mut model_guess, "Apple mobile device");
+        } else {
+            set_if_none(&mut device_type, "Apple device");
+            set_if_none(&mut os_guess, "Apple OS family");
             set_if_none(&mut model_guess, "Apple Mac/iOS device");
         }
-        notes.push("Apple Companion Link detected via mDNS".to_string());
+        return (device_type, os_guess, model_guess, notes);
+    }
+
+    // Apple TVs and HomePods are sleep proxies and stay media devices.
+    if companion_link && sleep_proxy {
+        set_if_none(&mut device_type, "Media device");
+        set_if_none(&mut os_guess, "Apple OS family");
+        if airplay {
+            set_if_none(&mut model_guess, "Apple AirPlay device");
+        }
+        return (device_type, os_guess, model_guess, notes);
+    }
+
+    // 4. When maker or name already say Apple device and there is no sleep
+    //    proxy, AirPlay, printer and file sharing services do not change it.
+    if from_ports == Some("Apple device") && !sleep_proxy {
+        set_if_none(&mut device_type, "Apple device");
+        set_if_none(&mut os_guess, "Apple OS family");
+        return (device_type, os_guess, model_guess, notes);
+    }
+
+    // 5. AirPlay/RAOP, Google Cast and printer services decide for others.
+    if printer {
+        set_if_none(&mut device_type, "Printer");
+    }
+    if airplay {
+        set_if_none(&mut device_type, "Media device");
+        set_if_none(&mut model_guess, "Apple AirPlay device");
+    }
+    if cast {
+        set_if_none(&mut device_type, "Media device");
+        set_if_none(&mut model_guess, "Google Cast device");
+    }
+
+    // 6. HomeKit, Spotify Connect, iTunes sharing and file sharing also run
+    //    on ordinary computers, NAS boxes, home servers and cameras, so they
+    //    only decide when ports and name have not. File sharing may still
+    //    refine a plain Workstation/Server.
+    if from_ports.is_none() {
+        if device_type.is_none() && homekit {
+            set_if_none(&mut device_type, "IoT device");
+            set_if_none(&mut model_guess, "Apple HomeKit device");
+        }
+        if device_type.is_none() && spotify {
+            set_if_none(&mut device_type, "Media device");
+            set_if_none(&mut model_guess, "Spotify Connect speaker");
+        }
+        if device_type.is_none() && apple_media {
+            set_if_none(&mut device_type, "Media device");
+            set_if_none(&mut model_guess, "Apple iTunes/Home Sharing device");
+        }
+        if device_type.is_none() && file_sharing {
+            set_if_none(&mut device_type, "File server");
+        }
+    } else if file_sharing && from_ports == Some("Workstation/Server") {
+        set_if_none(&mut device_type, "File server");
     }
 
     if model_guess.is_none() {
@@ -5347,20 +5424,22 @@ not-an-ip        0x1         0x0         00:00:00:00:00:00     *        eth0
         };
 
         let (mac_type, mac_os, mac_model, _) =
-            infer_device_from_mdns(&services(Some("MacBookPro18,3")));
+            infer_device_from_mdns(&services(Some("MacBookPro18,3")), None, None);
         assert_eq!(mac_type.as_deref(), Some("Apple device"));
         assert_eq!(mac_os.as_deref(), Some("Apple OS family"));
         assert_eq!(mac_model.as_deref(), Some("MacBook Pro"));
 
-        let (iphone_type, iphone_os, _, _) = infer_device_from_mdns(&services(Some("iPhone15,2")));
+        let (iphone_type, iphone_os, _, _) =
+            infer_device_from_mdns(&services(Some("iPhone15,2")), None, None);
         assert_eq!(iphone_type.as_deref(), Some("Mobile device"));
         assert_eq!(iphone_os.as_deref(), Some("Apple iOS/iPadOS family"));
 
-        let (tv_type, _, tv_model, _) = infer_device_from_mdns(&services(Some("AppleTV14,1")));
+        let (tv_type, _, tv_model, _) =
+            infer_device_from_mdns(&services(Some("AppleTV14,1")), None, None);
         assert_eq!(tv_type.as_deref(), Some("Media device"));
         assert_eq!(tv_model.as_deref(), Some("Apple TV"));
 
-        let (bare_type, _, bare_model, _) = infer_device_from_mdns(&services(None));
+        let (bare_type, _, bare_model, _) = infer_device_from_mdns(&services(None), None, None);
         assert_eq!(bare_type.as_deref(), Some("Media device"));
         assert_eq!(bare_model.as_deref(), Some("Apple AirPlay device"));
     }
@@ -5397,7 +5476,7 @@ not-an-ip        0x1         0x0         00:00:00:00:00:00     *        eth0
     }
 
     #[test]
-    fn mdns_media_services_beat_a_generic_apple_kind() {
+    fn mdns_sleep_proxy_media_services_beat_a_generic_apple_kind() {
         let services = vec![
             DiscoveredService {
                 service_type: "_airplay._tcp".to_string(),
@@ -5411,9 +5490,15 @@ not-an-ip        0x1         0x0         00:00:00:00:00:00     *        eth0
                 port: Some(49153),
                 properties: HashMap::new(),
             },
+            DiscoveredService {
+                service_type: "_sleep-proxy._udp".to_string(),
+                service_name: None,
+                port: None,
+                properties: HashMap::new(),
+            },
         ];
 
-        let (device_type, os_guess, model_guess, _) = infer_device_from_mdns(&services);
+        let (device_type, os_guess, model_guess, _) = infer_device_from_mdns(&services, None, None);
 
         assert_eq!(device_type.as_deref(), Some("Media device"));
         assert_eq!(os_guess.as_deref(), Some("Apple OS family"));
@@ -5838,6 +5923,216 @@ not-an-ip        0x1         0x0         00:00:00:00:00:00     *        eth0
         packet.extend_from_slice(&answer_count.to_be_bytes());
         packet.extend_from_slice(&[0x00, 0x00, 0x00, 0x00]);
         packet
+    }
+
+    /// A reply with one PTR record for each service type, each pointing at
+    /// its own instance name so the parser keeps every service.
+    fn mdns_reply(service_types: &[&str]) -> Vec<u8> {
+        let mut packet = mdns_response_header(service_types.len() as u16);
+        for service_type in service_types {
+            encode_dns_name(&mut packet, &format!("{service_type}.local"));
+            let mut instance = Vec::new();
+            encode_dns_name(&mut instance, &format!("box.{service_type}.local"));
+            packet.extend_from_slice(&[0x00, 0x0C, 0x00, 0x01, 0, 0, 0, 120]);
+            packet.extend_from_slice(&(instance.len() as u16).to_be_bytes());
+            packet.extend_from_slice(&instance);
+        }
+        packet
+    }
+
+    async fn fingerprint_from_mdns(
+        name: &str,
+        ports: &[u16],
+        service_types: &[&str],
+    ) -> DeviceFingerprint {
+        let services =
+            announce::parse_mdns_response(&mdns_reply(service_types)).expect("valid mDNS reply");
+        let (fingerprint, _) = build_fingerprint(
+            &host("192.168.1.10", Some(name), ports),
+            None,
+            &services,
+            None,
+            &Arc::new(Storage::in_memory()),
+            Arc::new(Mutex::new(HashMap::new())),
+        )
+        .await;
+        fingerprint
+    }
+
+    #[tokio::test]
+    async fn offered_services_name_the_kind_of_device() {
+        const MAC: &[&str] = &[
+            "_airplay._tcp",
+            "_raop._tcp",
+            "_companion-link._tcp",
+            "_smb._tcp",
+            "_ipp._tcp",
+        ];
+        const APPLE_TV: &[&str] = &[
+            "_airplay._tcp",
+            "_raop._tcp",
+            "_companion-link._tcp",
+            "_sleep-proxy._udp",
+        ];
+
+        for (label, name, ports, services, device_type) in [
+            (
+                "speaker",
+                "kitchen",
+                &[80][..],
+                &["_raop._tcp"][..],
+                "Media device",
+            ),
+            ("Apple TV", "den", &[7000], APPLE_TV, "Media device"),
+            (
+                "Apple TV without a sleep proxy",
+                "Apple-TV",
+                &[7000],
+                &["_airplay._tcp", "_raop._tcp"],
+                "Media device",
+            ),
+            ("Mac", "studio", &[22, 445], MAC, "Apple device"),
+            (
+                "Mac without Handoff",
+                "Anas-MacBook-Air",
+                &[],
+                &["_airplay._tcp", "_smb._tcp", "_ipp._tcp"],
+                "Apple device",
+            ),
+            (
+                "iPhone",
+                "phone",
+                &[62078],
+                &["_companion-link._tcp"],
+                "Mobile device",
+            ),
+            ("printer", "office", &[80], &["_ipp._tcp"], "Printer"),
+            ("Hue bridge", "lights", &[80], &["_hap._tcp"], "IoT device"),
+            ("HomeKit camera", "door", &[554], &["_hap._tcp"], "Camera"),
+            (
+                "Samba host",
+                "files",
+                &[22, 445],
+                &["_smb._tcp"],
+                "File server",
+            ),
+            (
+                "NAS",
+                "diskstation",
+                &[445, 5000],
+                &["_smb._tcp"],
+                "NAS/Storage",
+            ),
+            (
+                "PC with Spotify",
+                "desk",
+                &[135, 445],
+                &["_spotify-connect._tcp"],
+                "Workstation/Server",
+            ),
+        ] {
+            let fingerprint = fingerprint_from_mdns(name, ports, services).await;
+            assert_eq!(
+                fingerprint.device_type.as_deref(),
+                Some(device_type),
+                "{label}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn services_shared_with_computers_leave_the_kind_and_model_alone() {
+        for (label, name, ports, services, device_type, forbidden_model) in [
+            (
+                "Raspberry Pi Home Assistant",
+                "raspberrypi",
+                &[22, 8123][..],
+                &["_hap._tcp"][..],
+                "Single-board computer",
+                Some("Apple HomeKit device"),
+            ),
+            (
+                "Home Assistant host",
+                "homeassistant",
+                &[22, 8123],
+                &["_hap._tcp"],
+                "Workstation/Server",
+                Some("Apple HomeKit device"),
+            ),
+            (
+                "Linux PC with Spotify",
+                "linuxpc",
+                &[22],
+                &["_spotify-connect._tcp"],
+                "Workstation/Server",
+                Some("Spotify Connect speaker"),
+            ),
+            (
+                "Mac sharing a printer",
+                "studio",
+                &[22, 445],
+                &["_companion-link._tcp", "_ipp._tcp"],
+                "Apple device",
+                None,
+            ),
+            (
+                "Real printer",
+                "printer",
+                &[80, 631, 9100],
+                &["_ipp._tcp"],
+                "Printer",
+                None,
+            ),
+            (
+                "AirPlay speaker without a model",
+                "kitchen",
+                &[80],
+                &["_raop._tcp"],
+                "Media device",
+                None,
+            ),
+            (
+                "PC with HomeKit service",
+                "desktop",
+                &[135, 445],
+                &["_hap._tcp"],
+                "Workstation/Server",
+                Some("Apple HomeKit device"),
+            ),
+            (
+                "Camera with HomeKit service",
+                "door",
+                &[554],
+                &["_hap._tcp"],
+                "Camera",
+                Some("Apple HomeKit device"),
+            ),
+            (
+                "NAS with Spotify service",
+                "diskstation",
+                &[445, 5000],
+                &["_spotify-connect._tcp"],
+                "NAS/Storage",
+                Some("Spotify Connect speaker"),
+            ),
+        ] {
+            let fingerprint = fingerprint_from_mdns(name, ports, services).await;
+            assert_eq!(
+                fingerprint.device_type.as_deref(),
+                Some(device_type),
+                "{label}"
+            );
+            if let Some(forbidden) = forbidden_model {
+                assert_ne!(
+                    fingerprint.model_guess.as_deref(),
+                    Some(forbidden),
+                    "{label} model"
+                );
+            }
+        }
+
+        let speaker = fingerprint_from_mdns("kitchen", &[80], &["_raop._tcp"]).await;
+        assert_eq!(speaker.model_guess.as_deref(), Some("Apple AirPlay device"));
     }
 
     #[test]
