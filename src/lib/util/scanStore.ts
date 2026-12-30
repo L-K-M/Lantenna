@@ -16,6 +16,7 @@ import type {
 import { errorMessage } from './errors';
 import { MAX_SCAN_HOSTS } from './scanLimits';
 import { scanEvents } from './scanEvents';
+import { keepCustomScanHosts } from './customScanHosts';
 import { readJson, readString, writeJson, writeString } from './storage';
 
 export interface ScanStoreState {
@@ -44,8 +45,8 @@ export interface ScanStoreState {
   customScan?: CustomScanState | null;
   /** Target key of the last completed scan, for the custom-scan header. */
   lastScanTarget?: string | null;
-  /** Hosts found by that last scan (not the outside ones kept on screen). */
-  lastScanHostCount?: number | null;
+  /** Addresses of the hosts that last scan really saw (not kept rows). */
+  lastScanHostIps?: string[] | null;
 }
 
 type FavoriteHostSnapshots = Record<string, Host>;
@@ -399,7 +400,7 @@ const initialState: ScanStoreState = {
   lastScanCancelled: false,
   customScan: initialCustomScan,
   lastScanTarget: null,
-  lastScanHostCount: null
+  lastScanHostIps: null
 };
 
 function ipToNumber(ip: string): number {
@@ -593,22 +594,20 @@ function createScanStore() {
 
           const customAddresses = (event.payload.options.custom_addresses ?? '').trim();
           const targetIps = new Set(event.payload.target_ips ?? []);
+          const previouslyStale = new Set(state.staleFavoriteIps);
           let preservedHosts: Host[] = [];
           let staleFavoriteIps: string[];
 
           if (customAddresses !== '') {
             // Addresses outside the custom range were not looked for:
-            // keep their known hosts and do not call their favorites gone.
+            // keep their known hosts and preserve stale favorites.
             if (targetIps.size > 0) {
-              preservedHosts = state.hosts.filter((host) => !targetIps.has(host.ip) && !scannedIps.has(host.ip));
-              const keptIps = new Set([...completedHostIps, ...preservedHosts.map((host) => host.ip)]);
-              const previouslyStale = new Set(state.staleFavoriteIps);
+              preservedHosts = keepCustomScanHosts(state.hosts, scannedHosts, targetIps, previouslyStale);
               staleFavoriteIps = state.favoriteIps.filter(
-                (ip) => !keptIps.has(ip) && (targetIps.has(ip) || previouslyStale.has(ip))
+                (ip) => !scannedIps.has(ip) && (targetIps.has(ip) || previouslyStale.has(ip))
               );
             } else {
-              preservedHosts = state.hosts.filter((host) => !scannedIps.has(host.ip));
-              const previouslyStale = new Set(state.staleFavoriteIps);
+              preservedHosts = keepCustomScanHosts(state.hosts, scannedHosts, new Set(), previouslyStale);
               staleFavoriteIps = state.favoriteIps.filter(
                 (ip) => !scannedIps.has(ip) && previouslyStale.has(ip)
               );
@@ -630,7 +629,7 @@ function createScanStore() {
             lastScanAt: event.payload.completed_at,
             lastScanCancelled: wasCancelled,
             lastScanTarget: completedTarget,
-            lastScanHostCount: event.payload.hosts.length,
+            lastScanHostIps: completedHostIps,
             error: null
           };
         });
@@ -708,51 +707,20 @@ function createScanStore() {
               previous.options.custom_ports
             )
           : null;
-        latestScanHostIps = previous ? uniqueSortedIps(previous.hosts.map((host) => host.ip)) : [];
-
-        let restoredCustomScan = currentState.customScan ?? null;
-        const previousAddresses = (previous?.options.custom_addresses ?? '').trim();
-        const previousPorts = (previous?.options.custom_ports ?? '').trim();
-        if (
-          previous &&
-          (previousAddresses || previousPorts) &&
-          (restoredCustomScan?.addresses !== previousAddresses || restoredCustomScan?.ports !== previousPorts)
-        ) {
-          try {
-            const summary = await TauriService.describeCustomScan({
-              addresses: previousAddresses || null,
-              ports: previousPorts || null
-            });
-            restoredCustomScan = { addresses: previousAddresses, ports: previousPorts, summary };
-            saveCustomScan(restoredCustomScan);
-          } catch {
-            // A stored custom range from an unreadable file is not used.
-          }
-        }
-
         const previousTargetIps = new Set(previous?.target_ips ?? []);
-        const previousScanHostCount = previous
-          ? previousTargetIps.size > 0
-            ? previous.hosts.filter((host) => previousTargetIps.has(host.ip)).length
-            : previous.hosts.length
+        const previousScanHostIps = previous
+          ? uniqueSortedIps(
+              previous.hosts
+                .filter((host) => previousTargetIps.size === 0 || previousTargetIps.has(host.ip))
+                .map((host) => host.ip)
+            )
           : null;
+        latestScanHostIps = previousScanHostIps ?? [];
 
         update((state) => {
-          let knownHosts = previous ? sortHosts(previous.hosts) : [];
+          const knownHosts = previous ? sortHosts(previous.hosts) : [];
           for (const host of knownHosts) {
             rememberFavoriteHost(host, state.favoriteIps);
-          }
-
-          const previousCustom = (previous?.options.custom_addresses ?? '').trim() !== '';
-          const previousTargets = new Set(previous?.target_ips ?? []);
-          if (previous && previousCustom && previousTargets.size > 0) {
-            const knownIps = new Set(knownHosts.map((host) => host.ip));
-            const outsideFavoriteIps = state.favoriteIps.filter(
-              (ip) => !knownIps.has(ip) && !previousTargets.has(ip)
-            );
-            if (outsideFavoriteIps.length > 0) {
-              knownHosts = mergeStaleFavoritesIntoHosts(knownHosts, outsideFavoriteIps, favoriteHostSnapshots);
-            }
           }
 
           const staleFavoriteIps = calculateStaleFavoriteIps(state.favoriteIps, knownHosts);
@@ -772,8 +740,7 @@ function createScanStore() {
             lastScanAt: previous?.completed_at || state.lastScanAt,
             lastScanCancelled: previous?.completed_at ? previous.cancelled : state.lastScanCancelled,
             lastScanTarget: latestScanTarget,
-            lastScanHostCount: previousScanHostCount ?? state.lastScanHostCount ?? null,
-            customScan: restoredCustomScan,
+            lastScanHostIps: previous ? previousScanHostIps : (state.lastScanHostIps ?? null),
             loading: false,
             error: null
           };

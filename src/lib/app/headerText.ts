@@ -188,7 +188,7 @@ export function headerState(input: HeaderInput, now: Date): HeaderState {
     const targetKey = scanTargetKey(iface.name, iface.subnet, customAddresses, customPorts);
     const sameTarget = store.lastScanTarget === targetKey && store.lastScanAt !== null;
     if (sameTarget) {
-      const count = store.lastScanHostCount ?? 0;
+      const count = store.lastScanHostIps?.length ?? 0;
       const location = customAddresses !== '' ? ` in ${customAddresses}` : '';
       const extra =
         customPorts === ''

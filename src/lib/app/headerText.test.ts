@@ -408,7 +408,7 @@ describe('custom scan result after its own scan', () => {
           customScan: custom,
           lastScanAt: LAST_SCAN.toISOString(),
           lastScanTarget: target,
-          lastScanHostCount: 4
+          lastScanHostIps: ['192.168.1.10', '192.168.1.11', '192.168.1.12', '192.168.1.13']
         }
       }),
       NOW
@@ -424,7 +424,7 @@ describe('custom scan result after its own scan', () => {
           customScan: custom,
           lastScanAt: LAST_SCAN.toISOString(),
           lastScanTarget: target,
-          lastScanHostCount: 4
+          lastScanHostIps: ['192.168.1.10', '192.168.1.11', '192.168.1.12', '192.168.1.13']
         }
       }),
       NOW
@@ -441,7 +441,7 @@ describe('custom scan result after its own scan', () => {
           customScan: withPorts,
           lastScanAt: LAST_SCAN.toISOString(),
           lastScanTarget: target,
-          lastScanHostCount: 4
+          lastScanHostIps: ['192.168.1.10', '192.168.1.11', '192.168.1.12', '192.168.1.13']
         }
       }),
       NOW
