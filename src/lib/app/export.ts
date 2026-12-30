@@ -73,9 +73,6 @@ export function hostListCsv(rows: readonly HostRow[]): string {
   return lines.join('\r\n');
 }
 
-/** Edit > Copy Host List as JSON: a readable snapshot with the fields
- * the list shows plus the MAC address and each port's service and
- * banner, so scripts and spreadsheets need not parse the text view. */
 function jsonName(row: HostRow): string | null {
   const name = row.customName ?? row.host.name ?? '';
   return name.trim() === '' ? null : name;
@@ -93,6 +90,9 @@ function jsonVendor(row: HostRow): string | null {
   return normalizeDisplayText(raw) || null;
 }
 
+/** Edit > Copy Host List as JSON: a readable snapshot with the fields
+ * the list shows plus the MAC address and each port's service and
+ * banner, so scripts and spreadsheets need not parse the text view. */
 export function hostListJson(rows: readonly HostRow[], now: number): string {
   const hosts = rows.map((row) => ({
     name: jsonName(row),
