@@ -918,6 +918,55 @@ pub(crate) async fn fetch_upnp_description(
     (!description.is_empty()).then_some(description)
 }
 
+const TITLE_LOGIN_WORDS: [&str; 5] = ["login", "log in", "sign in", "anmelden", "anmeldung"];
+
+fn is_title_separator(ch: char) -> bool {
+    ch.is_whitespace()
+        || matches!(
+            ch,
+            '-' | '–' | '—' | '|' | ':' | '·' | '•' | '/' | '\\' | ',' | '.' | '_' | ';'
+        )
+}
+
+/// Removes a login word with its separator from either end of a page title,
+/// so "Router Login" reduces to the generic "Router" while
+/// "Synology DS920 - Login" keeps the device model.
+fn strip_login_title_edges(title: &str) -> &str {
+    let mut text = title.trim();
+    for _ in 0..4 {
+        let lower = text.to_ascii_lowercase();
+        let mut changed = false;
+        for word in TITLE_LOGIN_WORDS {
+            if lower.starts_with(word)
+                && !lower[word.len()..]
+                    .chars()
+                    .next()
+                    .is_some_and(|ch| ch.is_alphanumeric())
+            {
+                text = text[word.len()..].trim_matches(is_title_separator);
+                changed = true;
+                break;
+            }
+            if lower.ends_with(word) {
+                let before = text.len().saturating_sub(word.len());
+                if !lower[..before]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|ch| ch.is_alphanumeric())
+                {
+                    text = text[..before].trim_matches(is_title_separator);
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    text
+}
+
 /// Extracts the first `<title>` text of an HTML document.
 pub(crate) fn parse_html_title(body: &str) -> Option<String> {
     let lower = body.to_ascii_lowercase();
@@ -931,12 +980,16 @@ pub(crate) fn parse_html_title(body: &str) -> Option<String> {
     let close = lower[open_end..].find("</title")? + open_end;
     let raw = decode_entities(&body[open_end..close]);
     let clean = sanitize_device_name(&raw)?;
-    let key = clean
+    let stripped = strip_login_title_edges(&clean);
+    if stripped.is_empty() {
+        return None;
+    }
+    let key = stripped
         .chars()
         .flat_map(|ch| ch.to_lowercase())
         .filter(|ch| ch.is_alphanumeric())
         .collect::<String>();
-    const GENERIC: [&str; 25] = [
+    const GENERIC: [&str; 28] = [
         "untitled",
         "untitleddocument",
         "indexof",
@@ -962,11 +1015,14 @@ pub(crate) fn parse_html_title(body: &str) -> Option<String> {
         "default",
         "webserver",
         "maintenance",
+        "router",
+        "gateway",
+        "willkommen",
     ];
     if GENERIC.contains(&key.as_str()) {
         return None;
     }
-    Some(clean)
+    Some(stripped.to_string())
 }
 
 fn preferred_title_ports() -> &'static [u16] {
@@ -1479,6 +1535,30 @@ mod tests {
             parse_html_title("<title>Home Assistant</title>").as_deref(),
             Some("Home Assistant")
         );
+    }
+
+    #[test]
+    fn login_words_are_cut_from_page_title_edges_before_generic_check() {
+        for (title, expected) in [
+            ("Router Login", None),
+            ("Synology DS920 - Login", Some("Synology DS920")),
+            ("Login", None),
+            ("Login | Synology DS920", Some("Synology DS920")),
+            ("Sign in - FRITZ!Box", Some("FRITZ!Box")),
+            ("FRITZ!Box Anmeldung", Some("FRITZ!Box")),
+            ("Anmeldung: FRITZ!Box", Some("FRITZ!Box")),
+            ("Log in - Synology DS920", Some("Synology DS920")),
+            ("Router", None),
+            ("Gateway", None),
+            ("Welcome", None),
+            ("Willkommen", None),
+        ] {
+            assert_eq!(
+                parse_html_title(&format!("<title>{}</title>", title)).as_deref(),
+                expected,
+                "{title}"
+            );
+        }
     }
 
     #[test]
