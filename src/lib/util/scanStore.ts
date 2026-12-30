@@ -454,14 +454,40 @@ function createScanStore() {
 
   let listenersAttached = false;
   const unlisteners: UnlistenFn[] = [];
+  /** Bumped by destroy(); an attach started before it is abandoned. */
+  let generation = 0;
 
-  async function attachListeners() {
-    if (listenersAttached) {
-      return;
+  /** Listen once for `event`, keeping the unlistener only while `gen`
+   * is the current generation. False means destroy() superseded this
+   * attachment, and the caller stops attaching. */
+  async function listenFor<T>(
+    gen: number,
+    attached: UnlistenFn[],
+    event: string,
+    handler: (event: { payload: T }) => void
+  ): Promise<boolean> {
+    const unlisten = await listen<T>(event, handler);
+    if (gen !== generation) {
+      unlisten();
+      return false;
     }
+    attached.push(unlisten);
+    return true;
+  }
 
-    unlisteners.push(
-      await listen<Host>('host-found', (event) => {
+  async function attachListeners(gen: number): Promise<boolean> {
+    if (listenersAttached) {
+      return true;
+    }
+    listenersAttached = true;
+    const attached: UnlistenFn[] = [];
+    const abort = () => {
+      for (const unlisten of attached.splice(0)) unlisten();
+      return false;
+    };
+
+    try {
+      if (!(await listenFor<Host>(gen, attached, 'host-found', (event) => {
         update((state) => {
           rememberFavoriteHost(event.payload, state.favoriteIps);
           const staleFavoriteIps = state.staleFavoriteIps.filter((ip) => ip !== event.payload.ip);
@@ -491,11 +517,9 @@ function createScanStore() {
             newHostIps
           };
         });
-      })
-    );
+      }))) return abort();
 
-    unlisteners.push(
-      await listen<ScanProgress>('scan-progress', (event) => {
+      if (!(await listenFor<ScanProgress>(gen, attached, 'scan-progress', (event) => {
         scanProgress.update((value) => ({ ...value, progress: event.payload }));
 
         // Only scan-complete and scan-error end a scan: the backend keeps
@@ -503,17 +527,13 @@ function createScanStore() {
         if (event.payload.running && !currentState.scanning) {
           update((state) => ({ ...state, scanning: true }));
         }
-      })
-    );
+      }))) return abort();
 
-    unlisteners.push(
-      await listen<ScanProgress>('host-scan-progress', (event) => {
+      if (!(await listenFor<ScanProgress>(gen, attached, 'host-scan-progress', (event) => {
         scanProgress.update((value) => ({ ...value, hostScanProgress: event.payload }));
-      })
-    );
+      }))) return abort();
 
-    unlisteners.push(
-      await listen<ScanResult>('scan-complete', (event) => {
+      if (!(await listenFor<ScanResult>(gen, attached, 'scan-complete', (event) => {
         const completedTarget = scanTargetKey(event.payload.options.interface_name, event.payload.options.subnet);
         const wasCancelled = event.payload.cancelled;
 
@@ -571,11 +591,9 @@ function createScanStore() {
           hostCount: event.payload.hosts.length,
           cancelled: wasCancelled
         });
-      })
-    );
+      }))) return abort();
 
-    unlisteners.push(
-      await listen<ScanErrorPayload>('scan-error', (event) => {
+      if (!(await listenFor<ScanErrorPayload>(gen, attached, 'scan-error', (event) => {
         activeComparisonEnabled = false;
         activeBaselineIps = new Set();
         update((state) => ({
@@ -591,24 +609,31 @@ function createScanStore() {
           progress: value.progress ? { ...value.progress, running: false, current_ip: null } : null
         }));
         scanEvents.emit({ type: 'scan-error', message: event.payload.message });
-      })
-    );
+      }))) return abort();
 
-    listenersAttached = true;
+      unlisteners.push(...attached);
+      return true;
+    } catch (error) {
+      abort();
+      if (gen === generation) listenersAttached = false;
+      throw error;
+    }
   }
 
   return {
     subscribe,
     init: async () => {
+      const gen = generation;
       update((state) => ({ ...state, loading: true, error: null }));
 
       try {
-        await attachListeners();
+        if (!(await attachListeners(gen)) || gen !== generation) return;
 
         const [interfaces, previous] = await Promise.all([
           TauriService.getNetworkInterfaces(),
           TauriService.getScanResults()
         ]);
+        if (gen !== generation) return;
 
         latestScanTarget = previous ? scanTargetKey(previous.options.interface_name, previous.options.subnet) : null;
         latestScanHostIps = previous ? uniqueSortedIps(previous.hosts.map((host) => host.ip)) : [];
@@ -640,12 +665,14 @@ function createScanStore() {
           };
         });
       } catch (error) {
+        if (gen !== generation) return;
         const message = errorMessage(error, 'Failed to initialize scanner');
         update((state) => ({ ...state, loading: false, error: message }));
         scanEvents.emit({ type: 'init-failed', message });
       }
     },
     destroy: () => {
+      generation += 1;
       while (unlisteners.length > 0) {
         const unlisten = unlisteners.pop();
         if (unlisten) {

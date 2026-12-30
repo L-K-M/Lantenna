@@ -104,6 +104,55 @@ it('reads as loading from launch until init settles', async () => {
   scanStore.destroy();
 });
 
+it('stops attaching and cleans up when destroyed while listeners attach', async () => {
+  const pending: { event: string; resolve: (unlisten: () => void) => void }[] = [];
+  const original = native.listen.getMockImplementation()!;
+  native.listen.mockImplementation(
+    (event: string) => new Promise<() => void>((resolve) => pending.push({ event, resolve }))
+  );
+  try {
+    const { scanStore, events } = await freshStore();
+    const init = scanStore.init();
+    expect(pending.map((item) => item.event)).toEqual(['host-found']);
+
+    scanStore.destroy();
+    const unlisten = vi.fn();
+    pending[0]!.resolve(unlisten);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(unlisten).toHaveBeenCalledOnce();
+    expect(pending.map((item) => item.event)).toEqual(['host-found']);
+    expect(native.listen).toHaveBeenCalledTimes(1);
+    await init;
+    expect(events).toEqual([]);
+    expect(get(scanStore).loading).toBe(true);
+  } finally {
+    native.listen.mockImplementation(original);
+  }
+});
+
+it('drops the last scan when destroyed while init is still loading', async () => {
+  let release: (value: ScanResult) => void = () => {};
+  answers = {
+    get_network_interfaces: [EN0],
+    get_scan_results: () =>
+      new Promise<ScanResult>((resolve) => {
+        release = resolve;
+      })
+  };
+  const { scanStore, events } = await freshStore();
+  const init = scanStore.init();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  scanStore.destroy();
+  release(result());
+  await init;
+
+  expect(get(scanStore).loading).toBe(true);
+  expect(localStorage.getItem('lantenna.selectedInterface')).toBeNull();
+  expect(events).toEqual([]);
+});
+
 it('reports a listener that fails to attach as an init failure', async () => {
   native.listen.mockRejectedValueOnce(new Error('event plugin unavailable'));
   const { scanStore, events } = await freshStore();
