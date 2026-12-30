@@ -99,9 +99,15 @@ fn select_interface<'a>(
     anyhow::bail!("Interface '{}' not found", interface_name)
 }
 
-fn build_scan_targets(
+/// Spots to scan in a subnet: every usable address but this computer's own,
+/// capped at `max_hosts`. `preferred_local_ip` is the address of the chosen
+/// interface; when the subnet is wider than a /24 and has to be sampled, its
+/// /24 is scanned in full first, because that is where the devices of the
+/// local network usually are.
+fn build_scan_targets_for(
     network: Ipv4Net,
-    local_ip: Option<Ipv4Addr>,
+    excluded: &HashSet<Ipv4Addr>,
+    preferred_local_ip: Option<Ipv4Addr>,
     max_hosts: usize,
 ) -> Vec<Ipv4Addr> {
     if max_hosts == 0 || network.prefix_len() >= 31 {
@@ -116,71 +122,93 @@ fn build_scan_targets(
     }
 
     let total_hosts = (last_host - first_host + 1) as usize;
-    let local_in_range = local_ip
-        .map(ipv4_to_u32)
-        .map(|ip| ip >= first_host && ip <= last_host)
-        .unwrap_or(false);
-    let available_hosts = total_hosts.saturating_sub(if local_in_range { 1 } else { 0 });
+    let excluded_in_range = excluded
+        .iter()
+        .map(|ip| ipv4_to_u32(*ip))
+        .filter(|ip| *ip >= first_host && *ip <= last_host)
+        .count();
+    let available_hosts = total_hosts.saturating_sub(excluded_in_range);
     let target_count = max_hosts.min(available_hosts);
 
     if target_count == 0 {
         return Vec::new();
     }
 
+    let is_usable = |raw_ip: u32| {
+        let ip = Ipv4Addr::from(raw_ip);
+        !excluded.contains(&ip)
+    };
+
     if target_count >= available_hosts {
         return (first_host..=last_host)
-            .filter_map(|raw_ip| {
-                let ip = Ipv4Addr::from(raw_ip);
-                if local_ip == Some(ip) {
-                    None
-                } else {
-                    Some(ip)
-                }
-            })
+            .filter(|raw_ip| is_usable(*raw_ip))
+            .map(Ipv4Addr::from)
             .collect();
     }
 
-    let mut selected_raw_ips = HashSet::with_capacity(target_count);
     let mut targets = Vec::with_capacity(target_count);
 
-    for index in 0..target_count {
-        let offset = ((index as u128 * total_hosts as u128) / target_count as u128) as u32;
-        let raw_ip = first_host + offset.min(last_host - first_host);
+    let local_anchor =
+        preferred_local_ip.filter(|anchor| network.prefix_len() < 24 && network.contains(anchor));
 
-        if !selected_raw_ips.insert(raw_ip) {
-            continue;
+    if let Some(anchor) = local_anchor {
+        let local_24 = Ipv4Addr::from(ipv4_to_u32(anchor) & 0xFFFF_FF00);
+        let block_start = ipv4_to_u32(local_24).max(first_host);
+        let block_end = ipv4_to_u32(local_24).saturating_add(254).min(last_host);
+        let local_block = (block_start..=block_end)
+            .filter(|raw_ip| is_usable(*raw_ip))
+            .map(Ipv4Addr::from)
+            .collect::<Vec<Ipv4Addr>>();
+
+        if local_block.len() >= target_count {
+            targets.extend(sample_evenly(&local_block, target_count));
+            targets.sort_by_key(|ip| ipv4_to_u32(*ip));
+            return targets;
         }
 
-        let ip = Ipv4Addr::from(raw_ip);
-        if local_ip == Some(ip) {
-            continue;
-        }
-
-        targets.push(ip);
+        targets.extend(local_block.iter().copied());
+        let rest = (first_host..=last_host)
+            .filter(|raw_ip| is_usable(*raw_ip) && (*raw_ip < block_start || *raw_ip > block_end))
+            .map(Ipv4Addr::from)
+            .collect::<Vec<Ipv4Addr>>();
+        let remaining = target_count - targets.len();
+        targets.extend(sample_evenly(&rest, remaining));
+        targets.sort_by_key(|ip| ipv4_to_u32(*ip));
+        return targets;
     }
 
-    if targets.len() < target_count {
-        for raw_ip in first_host..=last_host {
-            if targets.len() == target_count {
-                break;
-            }
-
-            if selected_raw_ips.contains(&raw_ip) {
-                continue;
-            }
-
-            let ip = Ipv4Addr::from(raw_ip);
-            if local_ip == Some(ip) {
-                continue;
-            }
-
-            selected_raw_ips.insert(raw_ip);
-            targets.push(ip);
-        }
-    }
-
+    let candidates = (first_host..=last_host)
+        .filter(|raw_ip| is_usable(*raw_ip))
+        .map(Ipv4Addr::from)
+        .collect::<Vec<Ipv4Addr>>();
+    targets.extend(sample_evenly(&candidates, target_count));
     targets.sort_by_key(|ip| ipv4_to_u32(*ip));
     targets
+}
+
+/// Picks `count` entries spread evenly through `candidates` in order.
+fn sample_evenly(candidates: &[Ipv4Addr], count: usize) -> Vec<Ipv4Addr> {
+    if count == 0 || candidates.is_empty() {
+        return Vec::new();
+    }
+
+    if count >= candidates.len() {
+        return candidates.to_vec();
+    }
+
+    (0..count)
+        .map(|index| candidates[(index * candidates.len()) / count])
+        .collect()
+}
+
+#[cfg(test)]
+fn build_scan_targets(
+    network: Ipv4Net,
+    local_ip: Option<Ipv4Addr>,
+    max_hosts: usize,
+) -> Vec<Ipv4Addr> {
+    let excluded = local_ip.into_iter().collect::<HashSet<Ipv4Addr>>();
+    build_scan_targets_for(network, &excluded, local_ip, max_hosts)
 }
 
 enum PortProbeOutcome {
@@ -261,10 +289,10 @@ where
         options.subnet.as_deref(),
     )?;
 
-    let subnet = options
-        .subnet
-        .clone()
-        .unwrap_or_else(|| selected.subnet.clone());
+    // The interface's own subnet wins over a stale requested one: a
+    // requested subnet that matched no interface used to be scanned over an
+    // interface that is not on it.
+    let subnet = selected.subnet.clone();
     options.subnet = Some(subnet.clone());
 
     let network =
@@ -275,7 +303,11 @@ where
         .clamp(1, 4096);
 
     let local_ip = Ipv4Addr::from_str(&selected.ip).ok();
-    let targets = build_scan_targets(network, local_ip, max_hosts);
+    let local_ips = interfaces
+        .iter()
+        .filter_map(|interface| Ipv4Addr::from_str(&interface.ip).ok())
+        .collect::<HashSet<Ipv4Addr>>();
+    let targets = build_scan_targets_for(network, &local_ips, local_ip, max_hosts);
 
     if targets.is_empty() {
         anyhow::bail!("No target hosts found in subnet {}", subnet);
@@ -2784,6 +2816,66 @@ mod tests {
         assert!(targets.windows(2).all(|pair| pair[0] < pair[1]));
     }
 
+    #[test]
+    fn build_scan_targets_excludes_every_local_address() {
+        let network = Ipv4Net::from_str("192.168.10.0/29").expect("valid CIDR");
+        let excluded = [
+            Ipv4Addr::new(192, 168, 10, 3),
+            Ipv4Addr::new(192, 168, 10, 4),
+        ]
+        .into_iter()
+        .collect::<HashSet<_>>();
+
+        let targets = build_scan_targets_for(network, &excluded, None, 16);
+
+        assert_eq!(
+            targets,
+            vec![
+                Ipv4Addr::new(192, 168, 10, 1),
+                Ipv4Addr::new(192, 168, 10, 2),
+                Ipv4Addr::new(192, 168, 10, 5),
+                Ipv4Addr::new(192, 168, 10, 6),
+            ]
+        );
+    }
+
+    #[test]
+    fn build_scan_targets_scans_the_local_slash_24_before_sampling_the_rest() {
+        let network = Ipv4Net::from_str("10.77.0.0/16").expect("valid CIDR");
+        let local_ip = Ipv4Addr::new(10, 77, 0, 100);
+        let excluded = [local_ip].into_iter().collect::<HashSet<_>>();
+
+        let targets = build_scan_targets_for(network, &excluded, Some(local_ip), 4096);
+
+        assert_eq!(targets.len(), 4096);
+        assert!(targets.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(!targets.contains(&local_ip));
+        for host in 1..=254u8 {
+            if host == 100 {
+                continue;
+            }
+            assert!(
+                targets.contains(&Ipv4Addr::new(10, 77, 0, host)),
+                "local /24 address 10.77.0.{host} should be scanned"
+            );
+        }
+    }
+
+    #[test]
+    fn build_scan_targets_caps_a_sampled_local_slash_24() {
+        let network = Ipv4Net::from_str("10.77.0.0/16").expect("valid CIDR");
+        let local_ip = Ipv4Addr::new(10, 77, 0, 100);
+        let excluded = [local_ip].into_iter().collect::<HashSet<_>>();
+
+        let targets = build_scan_targets_for(network, &excluded, Some(local_ip), 10);
+
+        assert_eq!(targets.len(), 10);
+        assert!(targets.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(targets
+            .iter()
+            .all(|ip| ip.octets()[0] == 10 && ip.octets()[1] == 77 && ip.octets()[2] == 0));
+    }
+
     fn progress_at(phase: ScanPhase, scanned: usize, total: usize) -> ScanProgress {
         scan_progress(phase, scanned, total, 0, true, None)
     }
@@ -2861,6 +2953,20 @@ mod tests {
             select_interface(&interfaces, "en0", Some("10.0.0.0/24")).expect("interface exists");
 
         assert_eq!(selected.ip, "10.0.0.8");
+    }
+
+    #[test]
+    fn select_interface_ignores_a_stale_subnet_the_interface_is_not_on() {
+        let interfaces = vec![
+            iface("en0", "192.168.1.5", "192.168.1.0/24"),
+            iface("en1", "172.16.0.2", "172.16.0.0/24"),
+        ];
+
+        let selected =
+            select_interface(&interfaces, "en0", Some("10.99.0.0/24")).expect("interface exists");
+
+        assert_eq!(selected.name, "en0");
+        assert_eq!(selected.subnet, "192.168.1.0/24");
     }
 
     /// Serves `port` on loopback, counting accepted connections and running
