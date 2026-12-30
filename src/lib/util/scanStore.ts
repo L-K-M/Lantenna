@@ -49,6 +49,8 @@ export interface ScanStoreState {
   lastScanAt: string | null;
   /** Whether the scan that set lastScanAt was stopped before it finished. */
   lastScanCancelled: boolean;
+  /** Port depth of the scan that set lastScanAt (for per-profile history). */
+  lastScanProfile?: PortProfile | null;
 }
 
 const FAVORITE_IPS_STORAGE_KEY = 'lantenna.favoriteIps';
@@ -352,7 +354,8 @@ const initialState: ScanStoreState = {
   query: '',
   selectedHostIp: null,
   lastScanAt: null,
-  lastScanCancelled: false
+  lastScanCancelled: false,
+  lastScanProfile: null
 };
 
 function ipToNumber(ip: string): number {
@@ -641,6 +644,7 @@ function createScanStore() {
               stopping: false,
               lastScanAt: event.payload.completed_at,
               lastScanCancelled: wasCancelled,
+              lastScanProfile: event.payload.options.port_profile,
               error: null
             },
             !wasCancelled
@@ -751,6 +755,7 @@ function createScanStore() {
               newHostIps: [],
               lastScanAt: previous?.completed_at || state.lastScanAt,
               lastScanCancelled: previous?.completed_at ? previous.cancelled : state.lastScanCancelled,
+              lastScanProfile: previous?.options.port_profile ?? state.lastScanProfile ?? null,
               loading: false,
               error: null
             },

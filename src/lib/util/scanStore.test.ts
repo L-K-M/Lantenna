@@ -930,3 +930,131 @@ it('loads a device document written before sharedMacs existed', async () => {
   expect(devices.sharedMacs).toEqual([]);
   scanStore.destroy();
 });
+
+async function freshStoreWithHistory() {
+  const base = await freshStore();
+  const history = await import('./hostHistory');
+  const dispose = history.installHostHistory();
+  return { ...base, history, dispose };
+}
+
+it('records a completed scan once and ignores a stopped one', async () => {
+  answers = { get_network_interfaces: [EN0], get_scan_results: null, start_scan: null };
+  const { scanStore, history, dispose } = await freshStoreWithHistory();
+  await scanStore.init();
+  await scanStore.startScan();
+
+  emit(
+    'scan-complete',
+    result({
+      completed_at: '2026-09-27T13:00:00Z',
+      hosts: [host('192.168.1.31')],
+      options: { ...result().options, port_profile: 'standard' }
+    })
+  );
+  expect(get(history.hostHistory).hosts['ip:192.168.1.31']).toMatchObject({ seenCount: 1 });
+
+  // Same timestamp again does not count twice.
+  emit(
+    'scan-complete',
+    result({
+      completed_at: '2026-09-27T13:00:00Z',
+      hosts: [host('192.168.1.31')]
+    })
+  );
+  expect(get(history.hostHistory).hosts['ip:192.168.1.31']).toMatchObject({ seenCount: 1 });
+
+  // A stopped scan changes nothing.
+  await scanStore.startScan();
+  emit(
+    'scan-complete',
+    result({
+      cancelled: true,
+      completed_at: '2026-09-27T14:00:00Z',
+      hosts: [host('192.168.1.31'), host('192.168.1.32')]
+    })
+  );
+  expect(get(history.hostHistory).hosts['ip:192.168.1.31']).toMatchObject({ seenCount: 1 });
+  expect(get(history.hostHistory).hosts['ip:192.168.1.32']).toBeUndefined();
+  dispose();
+  scanStore.destroy();
+});
+
+it('does not count the same stored scan again at the next start', async () => {
+  const stored = result({
+    completed_at: '2026-09-27T13:00:00Z',
+    hosts: [host('192.168.1.31')]
+  });
+  answers = { get_network_interfaces: [EN0], get_scan_results: stored, start_scan: null };
+  const first = await freshStoreWithHistory();
+  await first.scanStore.init();
+  expect(get(first.history.hostHistory).hosts['ip:192.168.1.31']).toMatchObject({ seenCount: 1 });
+  first.dispose();
+  first.scanStore.destroy();
+
+  const second = await freshStoreWithHistory();
+  await second.scanStore.init();
+  expect(get(second.history.hostHistory).hosts['ip:192.168.1.31']).toMatchObject({ seenCount: 1 });
+  second.dispose();
+  second.scanStore.destroy();
+});
+
+it('does not count a remembered favorite that did not answer', async () => {
+  const printer = host('192.168.1.31');
+  const tv = host('192.168.1.61');
+  answers = {
+    get_network_interfaces: [EN0],
+    get_scan_results: result({ completed_at: '2026-09-27T13:00:00Z', hosts: [printer, tv] }),
+    start_scan: null
+  };
+  const { scanStore, history, dispose } = await freshStoreWithHistory();
+  await scanStore.init();
+  scanStore.toggleFavorite('192.168.1.61');
+
+  await scanStore.startScan();
+  emit(
+    'scan-complete',
+    result({
+      completed_at: '2026-09-27T14:00:00Z',
+      hosts: [printer]
+    })
+  );
+  expect(get(scanStore).staleFavoriteIps).toEqual(['192.168.1.61']);
+  expect(get(history.hostHistory).hosts['ip:192.168.1.61']).toMatchObject({ seenCount: 1 });
+  expect(get(history.hostHistory).hosts['ip:192.168.1.31']).toMatchObject({ seenCount: 2 });
+  dispose();
+  scanStore.destroy();
+});
+
+it('takes the port profile from scan-complete, not the window setting', async () => {
+  const printer = {
+    ...host('192.168.1.31'),
+    open_ports: [8081, 9090].map((port) => ({ port, state: 'open' as const, service: null, banner: null }))
+  };
+  answers = {
+    get_network_interfaces: [EN0],
+    get_scan_results: result({ hosts: [printer], options: { ...result().options, port_profile: 'standard' } }),
+    start_scan: null
+  };
+  const { scanStore, history, dispose } = await freshStoreWithHistory();
+  await scanStore.init();
+  scanStore.setScanApproach('thorough');
+
+  await scanStore.startScan();
+  emit(
+    'scan-complete',
+    result({
+      completed_at: '2026-09-27T14:00:00Z',
+      hosts: [{ ...printer, open_ports: [{ port: 80, state: 'open', service: 'http', banner: null }] }],
+      options: { ...result().options, port_profile: 'quick' }
+    })
+  );
+  expect(get(history.hostHistory).hosts['ip:192.168.1.31']).toMatchObject({
+    seenCount: 2,
+    lastPortsByProfile: { standard: [8081, 9090], quick: [80] },
+    openedPorts: [],
+    noLongerFoundPorts: []
+  });
+  dispose();
+  scanStore.destroy();
+});

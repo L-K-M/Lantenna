@@ -27,6 +27,7 @@ import {
 } from 'osmium-ui';
 import type { HostViewMode, ScanApproach } from '#lib/types.ts';
 import { ANTENNA } from '#lib/osm/sprites.ts';
+import { clearHostHistory, hostHistory } from '#lib/util/hostHistory.ts';
 import {
   findInterfaceByKey,
   interfaceKey,
@@ -81,6 +82,7 @@ export type CommandId =
   | 'edit.copyHostList'
   | 'edit.copyHostListCsv'
   | 'edit.copyHostListJson'
+  | 'edit.clearHistory'
   | 'edit.find'
   | 'edit.clearQuery'
   | 'scan.toggle'
@@ -144,7 +146,7 @@ const modal: Readable<boolean> = readable(false, (set) => {
 });
 
 export const commandContext: Readable<CommandContext> = derived(
-  [scanStore, scanProgress, ui, hostModel, keyboardFocus, modal, wakingIp, textSelection],
+  [scanStore, scanProgress, ui, hostModel, keyboardFocus, modal, wakingIp, textSelection, hostHistory],
   ([$store, $progress, $ui, $model, $focus, $modal, $wakingIp, $textSelected]) => ({
     store: $store,
     progress: $progress,
@@ -255,6 +257,11 @@ function describeIgnoringModal(ref: CommandRef, ctx: CommandContext, place: Comm
       return { title: 'Copy Host List as CSV', enabled: ctx.model.rows.length > 0 };
     case 'edit.copyHostListJson':
       return { title: 'Copy Host List as JSON', enabled: ctx.model.rows.length > 0 };
+    case 'edit.clearHistory':
+      return {
+        title: 'Clear Host History…',
+        enabled: Object.keys(get(hostHistory).hosts).length > 0
+      };
     case 'edit.find':
       return { title: 'Find', enabled: true, key: 'F' };
     case 'edit.clearQuery':
@@ -422,6 +429,9 @@ export function run(ref: CommandRef): void {
     case 'edit.copyHostListJson':
       void copyHostListJson();
       return;
+    case 'edit.clearHistory':
+      void clearHostHistoryWithConfirm();
+      return;
     case 'edit.find':
       focusFind();
       return;
@@ -514,6 +524,16 @@ export function run(ref: CommandRef): void {
 }
 
 // ---- actions that are only the commands' ---------------------------------
+
+async function clearHostHistoryWithConfirm(): Promise<void> {
+  const result = await noteAlert({
+    message: 'Clear Host History?',
+    explanation:
+      'This removes when each device was first and last seen, how often, and which ports changed. Favorites, custom names and the last scan stay.',
+    buttons: { ok: 'Clear History', cancel: 'Cancel' }
+  });
+  if (result === 'ok') clearHostHistory();
+}
 
 async function showAbout(): Promise<void> {
   let version: string | null = null;
@@ -803,6 +823,8 @@ const MAC_EDIT_MENU: MenuSpec = {
     SEP,
     ...COPY_ENTRIES,
     SEP,
+    cmd('edit.clearHistory'),
+    SEP,
     cmd('edit.find')
   ]
 };
@@ -820,6 +842,8 @@ const LINUX_EDIT_MENU: MenuSpec = {
     cmd('edit.selectAll'),
     SEP,
     ...COPY_ENTRIES,
+    SEP,
+    cmd('edit.clearHistory'),
     SEP,
     cmd('edit.find')
   ]

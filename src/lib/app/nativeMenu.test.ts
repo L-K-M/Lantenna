@@ -269,6 +269,8 @@ it('builds the Mac OS 8 menu bar of 4.2 and sets it as the app menu', async () =
       'Copy Host List as CSV',
       'Copy Host List as JSON',
       '-',
+      '[Clear Host History…]',
+      '-',
       'Find CmdOrCtrl+F'
     ],
     Scan: [

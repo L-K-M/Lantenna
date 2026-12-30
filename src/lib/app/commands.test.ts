@@ -359,6 +359,8 @@ group('menu specs', () => {
         'Copy Host List as CSV',
         'Copy Host List as JSON',
         '-',
+        '[Clear Host History…]',
+        '-',
         'Find ⌘F'
       ],
       Scan: [
@@ -452,6 +454,8 @@ group('menu specs', () => {
       'Copy Host List',
       'Copy Host List as CSV',
       'Copy Host List as JSON',
+      '-',
+      '[Clear Host History…]',
       '-',
       'Find ⌘F'
     ]);

@@ -447,3 +447,37 @@ it('does nothing for an Osmium menu item chosen after its meaning changed', () =
   stop.action();
   expect(scanStore.cancelScan).toHaveBeenCalledOnce();
 });
+
+it('clears host history only after confirmation', async () => {
+  const { hostHistory } = await import('#lib/util/hostHistory.ts');
+  const snapshot = get(hostHistory);
+  hostHistory.set({
+    version: 1,
+    lastScanAt: null,
+    sharedMacs: [],
+    hosts: {
+      'ip:192.168.1.31': {
+        firstSeen: '2026-09-27T13:00:00Z',
+        lastSeen: '2026-09-27T13:00:00Z',
+        lastIp: '192.168.1.31',
+        seenCount: 1,
+        lastPortsByProfile: { standard: [80] },
+        openedPorts: [],
+        noLongerFoundPorts: []
+      }
+    }
+  });
+  try {
+    vi.mocked(feedback.noteAlert).mockResolvedValueOnce('cancel');
+    go('edit.clearHistory');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(Object.keys(get(hostHistory).hosts)).toHaveLength(1);
+
+    vi.mocked(feedback.noteAlert).mockResolvedValueOnce('ok');
+    go('edit.clearHistory');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(get(hostHistory).hosts).toEqual({});
+  } finally {
+    hostHistory.set(snapshot);
+  }
+});
