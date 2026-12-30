@@ -62,9 +62,8 @@ DNS-SD multicast query (transaction id 0, PTR questions, RFC 6762 section 18.1)
 to `224.0.0.251:5353` at 0, 1 and 3 s, bound to the interface address whose
 subnet holds the scanned hosts with `IP_MULTICAST_IF` (falling back to the
 system default for routed networks), and groups each reply by the address that
-sent it. It listens until the port phase ends (at least as long as the old
-post-scan window) and remembers at most 1,024 senders. Without a matching
-interface the post-scan sweep sends the query twice instead. The parser skips
+sent it. It listens until the port phase ends (at least 1.3 s, the time an SSDP answer may take) and remembers at most 1,024 senders. Without a matching
+interface the sweep sends the query twice after the scan instead. The parser skips
 the repeated question section, reads PTR, SRV, TXT and A records from the
 answer and additional sections, and bounds record counts, names and TXT
 values. Services discovered include:
@@ -85,7 +84,7 @@ names for printers and Cast devices. Services are stored in
 
 #### SSDP/UPnP Discovery
 M-SEARCH requests to `239.255.255.250:1900` at 0 and 1 s during the scan
-(two over about 1.3 s in the post-scan fallback) from the same selected
+(two over about 1.3 s when the sweep runs after the scan) from the same selected
 interface address. Responses are
 grouped by source address and the `LOCATION` is fetched only when it is plain
 HTTP on the responder's own IPv4 address (no redirects, 64 KiB and 900 ms

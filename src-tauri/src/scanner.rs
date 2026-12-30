@@ -1072,18 +1072,11 @@ fn select_announcement_address(
 }
 
 /// The interface address for a scan's announcement listener, chosen from the
-/// targets the scan will probe rather than from the hosts it later finds.
+/// ends of the scanned network rather than from the hosts the scan later finds.
 pub fn announcement_address_for_scan(options: &ScanOptions) -> Option<Ipv4Addr> {
     let interfaces = list_network_interfaces().ok()?;
-    announcement_address_for_scan_with(options, &interfaces)
-}
-
-fn announcement_address_for_scan_with(
-    options: &ScanOptions,
-    interfaces: &[NetworkInterface],
-) -> Option<Ipv4Addr> {
     let selected = select_interface(
-        interfaces,
+        &interfaces,
         &options.interface_name,
         options.subnet.as_deref(),
     )
@@ -1093,13 +1086,29 @@ fn announcement_address_for_scan_with(
         .clone()
         .unwrap_or_else(|| selected.subnet.clone());
     let network = Ipv4Net::from_str(&subnet).ok()?;
-    let max_hosts = options
-        .max_hosts
-        .unwrap_or(selected.host_count as usize)
-        .clamp(1, 4096);
-    let local_ip = Ipv4Addr::from_str(&selected.ip).ok();
-    let targets = build_scan_targets(network, local_ip, max_hosts);
-    select_announcement_address_for_ips(&targets, interfaces)
+    announcement_address_for_network(network)
+}
+
+pub fn announcement_address_for_network(network: Ipv4Net) -> Option<Ipv4Addr> {
+    let interfaces = list_network_interfaces().ok()?;
+    announcement_address_for_network_with(network, &interfaces)
+}
+
+fn announcement_address_for_network_with(
+    network: Ipv4Net,
+    interfaces: &[NetworkInterface],
+) -> Option<Ipv4Addr> {
+    let network_start = ipv4_to_u32(network.network());
+    let broadcast = ipv4_to_u32(network.broadcast());
+    let (first, last) = if network.prefix_len() >= 31 {
+        (network.network(), network.broadcast())
+    } else {
+        (
+            Ipv4Addr::from(network_start + 1),
+            Ipv4Addr::from(broadcast - 1),
+        )
+    };
+    select_announcement_address_for_ips(&[first, last], interfaces)
 }
 
 /// The interface address whose subnet contains one host being scanned alone.
@@ -3418,29 +3427,19 @@ mod tests {
     }
 
     #[test]
-    fn scan_announcement_address_uses_targets_and_interface_subnet() {
+    fn scan_announcement_address_uses_network_ends_and_interface_subnet() {
         let interfaces = vec![
             iface("eth0", "10.0.0.5", "10.0.0.0/8"),
             iface("eth1", "10.1.0.1", "10.1.0.0/24"),
         ];
-        let options = ScanOptions {
-            interface_name: "eth0".to_string(),
-            subnet: Some("10.1.0.0/24".to_string()),
-            port_profile: PortProfile::Quick,
-            discovery_mode: DiscoveryMode::Tcp,
-            timeout_ms: None,
-            max_hosts: Some(4),
-        };
+        let network = Ipv4Net::from_str("10.1.0.0/24").expect("network");
         assert_eq!(
-            announcement_address_for_scan_with(&options, &interfaces),
+            announcement_address_for_network_with(network, &interfaces),
             Some(Ipv4Addr::new(10, 1, 0, 1))
         );
-        let routed = ScanOptions {
-            subnet: Some("172.16.0.0/24".to_string()),
-            ..options
-        };
+        let routed = Ipv4Net::from_str("172.16.0.0/24").expect("network");
         assert_eq!(
-            announcement_address_for_scan_with(&routed, &interfaces),
+            announcement_address_for_network_with(routed, &interfaces),
             None
         );
     }

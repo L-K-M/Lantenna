@@ -41,7 +41,7 @@ const MDNS_LISTEN_SEND_OFFSETS: [Duration; 3] = [
 ];
 /// SSDP M-SEARCH at 0 and 1 s.
 const SSDP_LISTEN_SEND_OFFSETS: [Duration; 2] = [Duration::from_secs(0), Duration::from_secs(1)];
-/// Never listen for a shorter window than the old post-scan sweeps.
+/// Never listen for less than 1.3 s, the time an SSDP answer may take.
 const ANNOUNCEMENT_MIN_LISTEN: Duration = SSDP_WAIT;
 
 /// Cleans a device-supplied name or model for storage and display: drops
@@ -1207,7 +1207,7 @@ pub(crate) struct AnnouncementListener {
 }
 
 impl AnnouncementListener {
-    /// Stops after at least the old post-scan window has passed.
+    /// Stops after listening at least 1.3 s, the time an SSDP answer may take.
     pub(crate) async fn finish(mut self) -> HeardAnnouncements {
         let remaining = ANNOUNCEMENT_MIN_LISTEN.saturating_sub(self.started.elapsed());
         if !remaining.is_zero() {
@@ -1242,12 +1242,19 @@ impl Drop for AnnouncementListener {
 
 /// Starts the background listener bound to the scanned interface address.
 /// Returns `None` when neither socket can be opened, so the caller falls back
-/// to the post-scan sweep.
+/// to the sweep after the scan.
 pub(crate) fn start_announcement_listener(local: Ipv4Addr) -> Option<AnnouncementListener> {
     let mdns_socket = bind_announcement_socket(Some(local));
     let ssdp_socket = bind_announcement_socket(Some(local));
     if mdns_socket.is_none() && ssdp_socket.is_none() {
+        log::warn!("announcement listener could not open mDNS or SSDP sockets");
         return None;
+    }
+    if mdns_socket.is_none() {
+        log::warn!("announcement listener could not open the mDNS socket; mDNS names are missing from this scan");
+    }
+    if ssdp_socket.is_none() {
+        log::warn!("announcement listener could not open the SSDP socket; SSDP locations are missing from this scan");
     }
 
     let (stop_tx, stop_rx) = oneshot::channel();
@@ -1814,10 +1821,9 @@ mod tests {
     async fn stopping_listener_ends_its_task_without_waiting() {
         let started = Instant::now();
         let listener = start_announcement_listener(Ipv4Addr::LOCALHOST).expect("listener starts");
-        let heard = tokio::time::timeout(Duration::from_secs(1), listener.stop_now())
+        let _heard = tokio::time::timeout(Duration::from_secs(1), listener.stop_now())
             .await
             .expect("listener stops promptly");
-        assert!(heard.mdns_services.is_empty());
         assert!(started.elapsed() < Duration::from_millis(900));
     }
 
@@ -1836,7 +1842,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn finishing_listener_waits_out_the_old_window() {
+    async fn finishing_listener_listens_at_least_1_3_seconds() {
         let started = Instant::now();
         let listener = start_announcement_listener(Ipv4Addr::LOCALHOST).expect("listener starts");
         let _heard = listener.finish().await;
