@@ -181,6 +181,39 @@ export function headerState(input: HeaderInput, now: Date): HeaderState {
   }
 
   const iface = input.selectedInterface;
+  const custom = store.customScan ?? null;
+  const customAddresses = custom?.addresses.trim() ?? '';
+  const customPorts = custom?.ports.trim() ?? '';
+  if (iface !== null && (customAddresses !== '' || customPorts !== '')) {
+    let text: string;
+    if (customAddresses !== '') {
+      const count = custom?.summary.addresses ?? null;
+      const portCount = custom?.summary.ports ?? null;
+      const addressText =
+        count === null ? `addresses in ${customAddresses}` : `${plural(count, 'address', 'addresses')}, ${customAddresses}`;
+      const portText =
+        customPorts === ''
+          ? ''
+          : portCount === null
+            ? `, on ports ${customPorts}`
+            : `, on ${plural(portCount, 'port', 'ports')}`;
+      text = `Click Scan to search ${addressText}${portText}.`;
+    } else {
+      const targets = scanTargets(iface);
+      const addresses = targets.sampled
+        ? `${formatCount(targets.count)} sampled addresses`
+        : plural(targets.count, 'address', 'addresses');
+      const portCount = custom?.summary.ports ?? null;
+      const portText =
+        portCount === null ? `on ports ${customPorts}` : `on ${plural(portCount, 'port', 'ports')}`;
+      text = `Click Scan to search ${addresses} on ${iface.name} (${iface.subnet}), ${portText}. This computer is ${iface.ip}.`;
+    }
+    const first = store.lastScanAt === null && store.hosts.length === 0;
+    const hint = first && input.balloons === 'hidden' ? BALLOON_HINT : '';
+    const state = row(text + hint, false);
+    return hint ? { ...state, optional: hint } : state;
+  }
+
   if (iface !== null && iface.host_count === 0) {
     return row(
       `${iface.name} (${iface.subnet}) has no other addresses to scan. Choose another interface.`,

@@ -277,7 +277,9 @@ it('builds the Mac OS 8 menu bar of 4.2 and sets it as the app menu', async () =
       '-',
       'Fast',
       'Balanced ✓',
-      'Thorough'
+      'Thorough',
+      '-',
+      'Custom Scan…'
     ],
     Host: [
       'Open CmdOrCtrl+O',
@@ -329,7 +331,8 @@ it('patches only what changed, once per frame', async () => {
       'enabled en0 (192.168.1.0/24) -> false',
       'enabled Fast -> false',
       'enabled Balanced -> false',
-      'enabled Thorough -> false'
+      'enabled Thorough -> false',
+      'enabled Custom Scan… -> false'
     ].sort()
   );
 

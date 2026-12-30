@@ -1,3 +1,4 @@
+use crate::custom_scan::{self, CustomScanInput, CustomScanSummary};
 use crate::default_route;
 use crate::models::{
     Host, NetworkInterface, PortProfile, ScanErrorPayload, ScanOptions, ScanPhase, ScanProgress,
@@ -121,6 +122,17 @@ pub async fn get_network_interfaces() -> Result<Vec<NetworkInterface>, String> {
             .flatten();
     default_route::mark_default_route(&mut interfaces, default_interface.as_deref());
     Ok(interfaces)
+}
+
+#[tauri::command]
+pub fn describe_custom_scan(input: CustomScanInput) -> Result<CustomScanSummary, String> {
+    let addresses = custom_scan::parse_address_option(input.addresses.as_deref())
+        .map(|list| list.map(|items| items.len()))
+        .map_err(|error| error.to_string())?;
+    let ports = custom_scan::parse_port_option(input.ports.as_deref())
+        .map(|list| list.map(|items| items.len()))
+        .map_err(|error| error.to_string())?;
+    Ok(CustomScanSummary { addresses, ports })
 }
 
 #[tauri::command]

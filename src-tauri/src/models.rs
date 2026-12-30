@@ -110,6 +110,14 @@ pub struct ScanOptions {
     pub discovery_mode: DiscoveryMode,
     pub timeout_ms: Option<u64>,
     pub max_hosts: Option<usize>,
+    /// Raw text from the Custom Scan dialog. Empty or missing uses the
+    /// interface's subnet and the chosen depth.
+    #[serde(default)]
+    pub custom_addresses: Option<String>,
+    /// Raw text from the Custom Scan dialog. Empty or missing uses the
+    /// chosen depth's port profile.
+    #[serde(default)]
+    pub custom_ports: Option<String>,
 }
 
 /// Stage of a scan. For a network scan, `scanned`/`total` in [`ScanProgress`]
@@ -146,6 +154,10 @@ pub struct ScanResult {
     pub cancelled: bool,
     pub hosts: Vec<Host>,
     pub options: ScanOptions,
+    /// Every address this scan looked at, for treating hosts outside a
+    /// custom range as unknown rather than gone. Missing in older files.
+    #[serde(default)]
+    pub target_ips: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

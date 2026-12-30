@@ -1,3 +1,4 @@
+use crate::custom_scan;
 use crate::models::{
     DeviceFingerprint, DiscoveryMode, FingerbankResult, Host, NetworkInterface, PortInfo,
     PortProfile, ScanOptions, ScanPhase, ScanProgress, ScanResult,
@@ -32,6 +33,31 @@ use tokio::time::{sleep, timeout, Duration};
 /// also makes the kernel ARP for the address, so hosts that silently drop the
 /// SYNs still turn up in the ARP table read right after the sweep.
 const DISCOVERY_PORTS: [u16; 5] = [22, 80, 443, 445, 62078];
+
+/// A short custom port list joins the discovery sweep, so a device that
+/// only answers on one of those ports is still found. A longer list would
+/// make sweeping every empty address expensive; it is kept for the port
+/// phase on hosts that were found.
+const MAX_CUSTOM_SWEEP_PORTS: usize = 16;
+
+/// The ports the first sweep probes for `custom_ports` (None means a
+/// default scan). Up to 16 custom ports are added to `DISCOVERY_PORTS`;
+/// longer lists sweep only `DISCOVERY_PORTS`.
+fn discovery_sweep_ports(custom_ports: Option<&[u16]>) -> Vec<u16> {
+    let mut ports = DISCOVERY_PORTS.to_vec();
+    let Some(custom) = custom_ports else {
+        return ports;
+    };
+    if custom.len() > MAX_CUSTOM_SWEEP_PORTS {
+        return ports;
+    }
+    for &port in custom {
+        if !ports.contains(&port) {
+            ports.push(port);
+        }
+    }
+    ports
+}
 
 const HOSTNAME_LOOKUP_TIMEOUT: Duration = Duration::from_millis(250);
 const HOSTNAME_LOOKUP_CONCURRENCY: usize = 16;
@@ -254,6 +280,17 @@ where
     G: FnMut(Host),
 {
     let started_at = Utc::now().to_rfc3339();
+
+    // Validate the user's text before looking at interfaces or sending a packet.
+    let custom_addresses_text =
+        custom_scan::non_empty(options.custom_addresses.as_deref()).map(str::to_string);
+    let custom_ports_text =
+        custom_scan::non_empty(options.custom_ports.as_deref()).map(str::to_string);
+    let custom_addresses = custom_scan::parse_address_option(custom_addresses_text.as_deref())?;
+    let custom_ports = custom_scan::parse_port_option(custom_ports_text.as_deref())?;
+    options.custom_addresses = custom_addresses_text;
+    options.custom_ports = custom_ports_text;
+
     let interfaces = list_network_interfaces()?;
     let selected = select_interface(
         &interfaces,
@@ -261,25 +298,40 @@ where
         options.subnet.as_deref(),
     )?;
 
+    let local_ip = Ipv4Addr::from_str(&selected.ip).ok();
     let subnet = options
         .subnet
         .clone()
         .unwrap_or_else(|| selected.subnet.clone());
-    options.subnet = Some(subnet.clone());
+    let targets = if let Some(addresses) = custom_addresses {
+        options.subnet = Some(selected.subnet.clone());
+        let targets = addresses
+            .into_iter()
+            .filter(|ip| Some(*ip) != local_ip)
+            .collect::<Vec<_>>();
+        if targets.is_empty() {
+            anyhow::bail!(
+                "No target hosts found in {}",
+                options.custom_addresses.as_deref().unwrap_or("the range")
+            );
+        }
+        targets
+    } else {
+        options.subnet = Some(subnet.clone());
+        let network =
+            Ipv4Net::from_str(&subnet).with_context(|| format!("Invalid subnet '{}'", subnet))?;
+        let max_hosts = options
+            .max_hosts
+            .unwrap_or(selected.host_count as usize)
+            .clamp(1, 4096);
 
-    let network =
-        Ipv4Net::from_str(&subnet).with_context(|| format!("Invalid subnet '{}'", subnet))?;
-    let max_hosts = options
-        .max_hosts
-        .unwrap_or(selected.host_count as usize)
-        .clamp(1, 4096);
-
-    let local_ip = Ipv4Addr::from_str(&selected.ip).ok();
-    let targets = build_scan_targets(network, local_ip, max_hosts);
-
-    if targets.is_empty() {
-        anyhow::bail!("No target hosts found in subnet {}", subnet);
-    }
+        let targets = build_scan_targets(network, local_ip, max_hosts);
+        if targets.is_empty() {
+            anyhow::bail!("No target hosts found in subnet {}", subnet);
+        }
+        targets
+    };
+    let target_ips = targets.iter().map(ToString::to_string).collect::<Vec<_>>();
 
     let timeout_ms = options.timeout_ms.unwrap_or(350).clamp(50, 5000);
     let timeout_duration = Duration::from_millis(timeout_ms);
@@ -321,13 +373,19 @@ where
     let total = targets.len();
     let mut scanned = 0usize;
     let mut quiet_targets = Vec::new();
-    let discovery_ports = Arc::new(DISCOVERY_PORTS.to_vec());
-    let discovery_concurrency = (global_connection_limit / DISCOVERY_PORTS.len()).max(1) * 2;
+    let sweep_port_list = discovery_sweep_ports(custom_ports.as_deref());
+    let discovery_port_count = sweep_port_list.len();
+    let discovery_ports = Arc::new(sweep_port_list.clone());
+    let discovery_concurrency = (global_connection_limit / discovery_port_count).max(1) * 2;
+    let custom_port_filter = custom_ports
+        .as_ref()
+        .map(|ports| Arc::new(ports.iter().copied().collect::<HashSet<u16>>()));
 
     report_progress(scan_progress(ScanPhase::Discovery, 0, total, 0, true, None));
 
     let mut sweep = stream::iter(targets.into_iter().map(|ip| {
         let discovery_ports = discovery_ports.clone();
+        let custom_port_filter = custom_port_filter.clone();
         let cancel_flag = cancel_flag.clone();
         let connection_semaphore = connection_semaphore.clone();
         async move {
@@ -335,11 +393,11 @@ where
                 return (ip, None);
             }
 
-            let (open_ports, reachable) = scan_open_ports(
+            let (mut open_ports, reachable) = scan_open_ports(
                 ip,
                 discovery_ports,
                 timeout_duration,
-                DISCOVERY_PORTS.len(),
+                discovery_port_count,
                 connection_semaphore,
                 cancel_flag,
                 |_, _, _| {},
@@ -347,6 +405,9 @@ where
             .await;
             if !reachable {
                 return (ip, None);
+            }
+            if let Some(allowed) = &custom_port_filter {
+                open_ports.retain(|port| allowed.contains(&port.port));
             }
 
             let name = resolve_hostname_with_timeout(ip, HOSTNAME_LOOKUP_TIMEOUT).await;
@@ -447,12 +508,14 @@ where
     // Phase 2: run the chosen profile against live hosts only.
     let live_total = hosts.len();
     if !is_cancelled() && live_total > 0 {
-        let profile_ports = ports_for_profile(&options.port_profile);
+        let profile_ports = custom_ports
+            .clone()
+            .unwrap_or_else(|| ports_for_profile(&options.port_profile));
         let unprobed_ports = Arc::new(
             profile_ports
                 .iter()
                 .copied()
-                .filter(|port| !DISCOVERY_PORTS.contains(port))
+                .filter(|port| !sweep_port_list.contains(port))
                 .collect::<Vec<u16>>(),
         );
         let all_profile_ports = Arc::new(profile_ports);
@@ -547,6 +610,7 @@ where
         cancelled,
         hosts: hosts.into_values().collect(),
         options,
+        target_ips,
     })
 }
 
@@ -2847,6 +2911,29 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn sweep_ports_add_short_custom_lists_and_keep_long_ones_for_the_port_phase() {
+        assert_eq!(discovery_sweep_ports(None), DISCOVERY_PORTS.to_vec());
+        assert_eq!(
+            discovery_sweep_ports(Some(&[8000])),
+            vec![22, 80, 443, 445, 62078, 8000]
+        );
+        assert_eq!(
+            discovery_sweep_ports(Some(&[8000, 80])),
+            vec![22, 80, 443, 445, 62078, 8000]
+        );
+
+        let sixteen = (8000..8016).collect::<Vec<u16>>();
+        assert_eq!(discovery_sweep_ports(Some(&sixteen)).len(), 5 + 16);
+        assert!(discovery_sweep_ports(Some(&sixteen)).ends_with(&[8015]));
+
+        let seventeen = (8000..8017).collect::<Vec<u16>>();
+        assert_eq!(
+            discovery_sweep_ports(Some(&seventeen)),
+            DISCOVERY_PORTS.to_vec()
+        );
     }
 
     #[test]

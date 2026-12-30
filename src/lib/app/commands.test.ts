@@ -119,7 +119,9 @@ group('describe', () => {
       'separator',
       { id: 'scan.depth', arg: 'fast' },
       { id: 'scan.depth', arg: 'balanced' },
-      { id: 'scan.depth', arg: 'thorough' }
+      { id: 'scan.depth', arg: 'thorough' },
+      'separator',
+      { id: 'scan.custom' }
     ]);
   });
 
@@ -338,7 +340,9 @@ group('menu specs', () => {
         '-',
         'Fast',
         'Balanced ✓',
-        'Thorough'
+        'Thorough',
+        '-',
+        'Custom Scan…'
       ],
       Host: [
         'Open ⌘O',

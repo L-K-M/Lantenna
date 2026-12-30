@@ -51,6 +51,25 @@ export interface ScanOptions {
   discovery_mode: DiscoveryMode;
   timeout_ms: number | null;
   max_hosts: number | null;
+  /** Raw Custom Scan dialog text; null or absent uses the defaults. */
+  custom_addresses?: string | null;
+  custom_ports?: string | null;
+}
+
+export interface CustomScanInput {
+  addresses?: string | null;
+  ports?: string | null;
+}
+
+export interface CustomScanSummary {
+  addresses: number | null;
+  ports: number | null;
+}
+
+export interface CustomScanState {
+  addresses: string;
+  ports: string;
+  summary: CustomScanSummary;
 }
 
 export interface ScanProgress {
@@ -68,6 +87,8 @@ export interface ScanResult {
   cancelled: boolean;
   hosts: Host[];
   options: ScanOptions;
+  /** Every address the scan looked at. Absent in older stored results. */
+  target_ips?: string[];
 }
 
 export interface ScanErrorPayload {

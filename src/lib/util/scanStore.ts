@@ -2,6 +2,8 @@ import { writable } from 'svelte/store';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { TauriService } from '#lib/tauri.ts';
 import type {
+  CustomScanState,
+  CustomScanSummary,
   DiscoveryMode,
   Host,
   NetworkInterface,
@@ -38,6 +40,8 @@ export interface ScanStoreState {
   lastScanAt: string | null;
   /** Whether the scan that set lastScanAt was stopped before it finished. */
   lastScanCancelled: boolean;
+  /** Custom addresses/ports set in the dialog; absent means defaults. */
+  customScan?: CustomScanState | null;
 }
 
 type FavoriteHostSnapshots = Record<string, Host>;
@@ -47,6 +51,7 @@ const FAVORITE_HOSTS_STORAGE_KEY = 'lantenna.favoriteHosts';
 const HIDDEN_IPS_STORAGE_KEY = 'lantenna.hiddenIps';
 const CUSTOM_NAMES_STORAGE_KEY = 'lantenna.customNames';
 const SELECTED_INTERFACE_STORAGE_KEY = 'lantenna.selectedInterface';
+const CUSTOM_SCAN_STORAGE_KEY = 'lantenna.customScan';
 
 interface ScanApproachSettings {
   portProfile: PortProfile;
@@ -150,6 +155,34 @@ function loadCustomNames(): Record<string, string> {
 
 function saveCustomNames(customNames: Record<string, string>) {
   writeJson(CUSTOM_NAMES_STORAGE_KEY, customNames);
+}
+
+function isCustomScanSummary(value: unknown): value is CustomScanSummary {
+  if (typeof value !== 'object' || value === null) return false;
+  const record = value as Record<string, unknown>;
+  const count = (v: unknown) => v === null || (typeof v === 'number' && Number.isInteger(v) && v >= 0);
+  return count(record.addresses) && count(record.ports);
+}
+
+function isCustomScanState(value: unknown): value is CustomScanState {
+  if (typeof value !== 'object' || value === null) return false;
+  const record = value as Record<string, unknown>;
+  return (
+    typeof record.addresses === 'string' &&
+    typeof record.ports === 'string' &&
+    isCustomScanSummary(record.summary)
+  );
+}
+
+function loadCustomScan(): CustomScanState | null {
+  const stored = readJson(CUSTOM_SCAN_STORAGE_KEY, isCustomScanState);
+  if (!stored || (!stored.addresses.trim() && !stored.ports.trim())) return null;
+  return { ...stored, addresses: stored.addresses.trim(), ports: stored.ports.trim() };
+}
+
+function saveCustomScan(customScan: CustomScanState | null) {
+  if (customScan === null) writeString(CUSTOM_SCAN_STORAGE_KEY, null);
+  else writeJson(CUSTOM_SCAN_STORAGE_KEY, customScan);
 }
 
 function loadSelectedInterfaceKey(): string | null {
@@ -336,6 +369,7 @@ const initialFavoriteHostSnapshots = loadFavoriteHostSnapshots();
 const initialStaleFavoriteIps = [...initialFavoriteIps];
 const initialCustomNames = loadCustomNames();
 const initialSelectedInterface = loadSelectedInterfaceKey();
+const initialCustomScan = loadCustomScan();
 
 const initialState: ScanStoreState = {
   interfaces: [],
@@ -358,7 +392,8 @@ const initialState: ScanStoreState = {
   query: '',
   selectedHostIp: null,
   lastScanAt: null,
-  lastScanCancelled: false
+  lastScanCancelled: false,
+  customScan: initialCustomScan
 };
 
 function ipToNumber(ip: string): number {
@@ -382,21 +417,36 @@ function uniqueSortedIps(ips: string[]): string[] {
   return sortIps(Array.from(new Set(ips)));
 }
 
-function scanTargetKey(interfaceName: string, subnet?: string | null): string {
-  return `${interfaceName}|${subnet || ''}`;
+function scanTargetKey(
+  interfaceName: string,
+  subnet?: string | null,
+  customAddresses?: string | null,
+  customPorts?: string | null
+): string {
+  return `${interfaceName}|${subnet || ''}|${(customAddresses ?? '').trim()}|${(customPorts ?? '').trim()}`;
 }
 
-function scanTargetMatches(previousTarget: string | null, interfaceName: string, subnet?: string | null): boolean {
+function scanTargetMatches(
+  previousTarget: string | null,
+  interfaceName: string,
+  subnet?: string | null,
+  customAddresses?: string | null,
+  customPorts?: string | null
+): boolean {
   if (!previousTarget) {
     return false;
   }
 
-  const exactTarget = scanTargetKey(interfaceName, subnet);
+  const exactTarget = scanTargetKey(interfaceName, subnet, customAddresses, customPorts);
   if (previousTarget === exactTarget) {
     return true;
   }
 
-  return previousTarget === `${interfaceName}|` || previousTarget === interfaceName;
+  // A legacy key without the custom fields means a default scan.
+  if (!(customAddresses ?? '').trim() && !(customPorts ?? '').trim()) {
+    return previousTarget === `${interfaceName}|${subnet || ''}` || previousTarget === `${interfaceName}|` || previousTarget === interfaceName;
+  }
+  return false;
 }
 
 /** Replaces or appends `host`; callers sort (via mergeStaleFavoritesIntoHosts). */
@@ -514,12 +564,18 @@ function createScanStore() {
 
     unlisteners.push(
       await listen<ScanResult>('scan-complete', (event) => {
-        const completedTarget = scanTargetKey(event.payload.options.interface_name, event.payload.options.subnet);
+        const completedTarget = scanTargetKey(
+          event.payload.options.interface_name,
+          event.payload.options.subnet,
+          event.payload.options.custom_addresses,
+          event.payload.options.custom_ports
+        );
         const wasCancelled = event.payload.cancelled;
 
         update((state) => {
           const scannedHosts = sortHosts(event.payload.hosts);
           const completedHostIps = uniqueSortedIps(scannedHosts.map((host) => host.ip));
+          const scannedIps = new Set(completedHostIps);
 
           const newHostIps = activeComparisonEnabled
             ? completedHostIps.filter((ip) => !activeBaselineIps.has(ip))
@@ -529,11 +585,37 @@ function createScanStore() {
             rememberFavoriteHost(host, state.favoriteIps);
           }
 
-          const staleFavoriteIps = calculateStaleFavoriteIps(state.favoriteIps, scannedHosts);
+          const customAddresses = (event.payload.options.custom_addresses ?? '').trim();
+          const targetIps = new Set(event.payload.target_ips ?? []);
+          let preservedHosts: Host[] = [];
+          let staleFavoriteIps: string[];
+
+          if (customAddresses !== '') {
+            // Addresses outside the custom range were not looked for:
+            // keep their known hosts and do not call their favorites gone.
+            if (targetIps.size > 0) {
+              preservedHosts = state.hosts.filter((host) => !targetIps.has(host.ip) && !scannedIps.has(host.ip));
+              const keptIps = new Set([...completedHostIps, ...preservedHosts.map((host) => host.ip)]);
+              const previouslyStale = new Set(state.staleFavoriteIps);
+              staleFavoriteIps = state.favoriteIps.filter(
+                (ip) => !keptIps.has(ip) && (targetIps.has(ip) || previouslyStale.has(ip))
+              );
+            } else {
+              preservedHosts = state.hosts.filter((host) => !scannedIps.has(host.ip));
+              const previouslyStale = new Set(state.staleFavoriteIps);
+              staleFavoriteIps = state.favoriteIps.filter(
+                (ip) => !scannedIps.has(ip) && previouslyStale.has(ip)
+              );
+            }
+          } else {
+            staleFavoriteIps = calculateStaleFavoriteIps(state.favoriteIps, scannedHosts);
+          }
+
+          const combinedHosts = sortHosts([...scannedHosts, ...preservedHosts]);
 
           return {
             ...state,
-            hosts: mergeStaleFavoritesIntoHosts(scannedHosts, staleFavoriteIps, favoriteHostSnapshots),
+            hosts: mergeStaleFavoritesIntoHosts(combinedHosts, staleFavoriteIps, favoriteHostSnapshots),
             staleFavoriteIps,
             newHostIps,
             pendingIps: [],
@@ -610,13 +692,52 @@ function createScanStore() {
           TauriService.getScanResults()
         ]);
 
-        latestScanTarget = previous ? scanTargetKey(previous.options.interface_name, previous.options.subnet) : null;
+        latestScanTarget = previous
+          ? scanTargetKey(
+              previous.options.interface_name,
+              previous.options.subnet,
+              previous.options.custom_addresses,
+              previous.options.custom_ports
+            )
+          : null;
         latestScanHostIps = previous ? uniqueSortedIps(previous.hosts.map((host) => host.ip)) : [];
 
+        let restoredCustomScan = currentState.customScan ?? null;
+        const previousAddresses = (previous?.options.custom_addresses ?? '').trim();
+        const previousPorts = (previous?.options.custom_ports ?? '').trim();
+        if (
+          previous &&
+          (previousAddresses || previousPorts) &&
+          (restoredCustomScan?.addresses !== previousAddresses || restoredCustomScan?.ports !== previousPorts)
+        ) {
+          try {
+            const summary = await TauriService.describeCustomScan({
+              addresses: previousAddresses || null,
+              ports: previousPorts || null
+            });
+            restoredCustomScan = { addresses: previousAddresses, ports: previousPorts, summary };
+            saveCustomScan(restoredCustomScan);
+          } catch {
+            // A stored custom range from an unreadable file is not used.
+          }
+        }
+
         update((state) => {
-          const knownHosts = previous ? sortHosts(previous.hosts) : [];
+          let knownHosts = previous ? sortHosts(previous.hosts) : [];
           for (const host of knownHosts) {
             rememberFavoriteHost(host, state.favoriteIps);
+          }
+
+          const previousCustom = (previous?.options.custom_addresses ?? '').trim() !== '';
+          const previousTargets = new Set(previous?.target_ips ?? []);
+          if (previous && previousCustom && previousTargets.size > 0) {
+            const knownIps = new Set(knownHosts.map((host) => host.ip));
+            const outsideFavoriteIps = state.favoriteIps.filter(
+              (ip) => !knownIps.has(ip) && !previousTargets.has(ip)
+            );
+            if (outsideFavoriteIps.length > 0) {
+              knownHosts = mergeStaleFavoritesIntoHosts(knownHosts, outsideFavoriteIps, favoriteHostSnapshots);
+            }
           }
 
           const staleFavoriteIps = calculateStaleFavoriteIps(state.favoriteIps, knownHosts);
@@ -635,6 +756,7 @@ function createScanStore() {
             newHostIps: [],
             lastScanAt: previous?.completed_at || state.lastScanAt,
             lastScanCancelled: previous?.completed_at ? previous.cancelled : state.lastScanCancelled,
+            customScan: restoredCustomScan,
             loading: false,
             error: null
           };
@@ -657,6 +779,18 @@ function createScanStore() {
     setInterface: (selectedInterface: string) => {
       saveSelectedInterfaceKey(selectedInterface);
       update((state) => ({ ...state, selectedInterface }));
+    },
+    setCustomScan: (customScan: CustomScanState | null) => {
+      const normalized =
+        customScan === null || (!customScan.addresses.trim() && !customScan.ports.trim())
+          ? null
+          : {
+              ...customScan,
+              addresses: customScan.addresses.trim(),
+              ports: customScan.ports.trim()
+            };
+      saveCustomScan(normalized);
+      update((state) => ({ ...state, customScan: normalized }));
     },
     setScanApproach: (scanApproach: ScanApproach) => {
       update((state) => ({ ...state, scanApproach }));
@@ -788,8 +922,17 @@ function createScanStore() {
       const previousProgress = currentProgress.progress;
       const previousHostScanProgress = currentProgress.hostScanProgress;
       const maxHosts = selectedInterface.host_count > 0 ? Math.min(selectedInterface.host_count, MAX_SCAN_HOSTS) : null;
+      const custom = currentState.customScan ?? null;
+      const customAddresses = custom?.addresses ?? '';
+      const customPorts = custom?.ports ?? '';
 
-      activeComparisonEnabled = scanTargetMatches(latestScanTarget, selectedInterface.name, selectedInterface.subnet);
+      activeComparisonEnabled = scanTargetMatches(
+        latestScanTarget,
+        selectedInterface.name,
+        selectedInterface.subnet,
+        customAddresses,
+        customPorts
+      );
       activeBaselineIps = new Set(activeComparisonEnabled ? latestScanHostIps : []);
 
       // Keep the current rows and dim them until the scan confirms each one,
@@ -827,7 +970,9 @@ function createScanStore() {
           port_profile: scanSettings.portProfile,
           discovery_mode: scanSettings.discoveryMode,
           timeout_ms: scanSettings.timeoutMs,
-          max_hosts: maxHosts
+          max_hosts: maxHosts,
+          custom_addresses: customAddresses || null,
+          custom_ports: customPorts || null
         });
       } catch (error) {
         activeComparisonEnabled = false;

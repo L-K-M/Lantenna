@@ -343,3 +343,52 @@ it('keeps a bar value within its range', () => {
   expect(h.progress).toMatchObject({ value: 11, max: 11 });
   expect(headerState(scanning(progress('ping', 0, 0, 5)), NOW).progress).toBeNull();
 });
+
+describe('custom scan', () => {
+  it('says what a custom scan will search while custom options are set', () => {
+    const custom = {
+      addresses: '192.168.1.10-50',
+      ports: '22, 80, 443',
+      summary: { addresses: 41, ports: 3 }
+    };
+    const h = headerState(
+      input({ store: { customScan: custom, lastScanAt: null, hosts: [] } }),
+      NOW
+    );
+    expect(h.text).toBe('Click Scan to search 41 addresses, 192.168.1.10-50, on 3 ports.');
+
+    const portsOnly = headerState(
+      input({
+        store: { customScan: { addresses: '', ports: '22, 80, 443', summary: { addresses: null, ports: 3 } }, lastScanAt: null, hosts: [] }
+      }),
+      NOW
+    );
+    expect(portsOnly.text).toBe(
+      'Click Scan to search 253 addresses on en0 (192.168.1.0/24), on 3 ports. This computer is 192.168.1.23.'
+    );
+
+    const addressesOnly = headerState(
+      input({
+        store: { customScan: { addresses: '192.168.1.10-50', ports: '', summary: { addresses: 41, ports: null } }, lastScanAt: null, hosts: [] }
+      }),
+      NOW
+    );
+    expect(addressesOnly.text).toBe('Click Scan to search 41 addresses, 192.168.1.10-50.');
+  });
+
+  it('keeps saying a custom scan is set after a previous scan', () => {
+    const h = headerState(
+      input({
+        store: {
+          customScan: {
+            addresses: '192.168.1.10-50',
+            ports: '',
+            summary: { addresses: 41, ports: null }
+          }
+        }
+      }),
+      NOW
+    );
+    expect(h.text).toBe('Click Scan to search 41 addresses, 192.168.1.10-50.');
+  });
+});
