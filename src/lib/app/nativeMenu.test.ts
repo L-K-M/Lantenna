@@ -277,7 +277,9 @@ it('builds the Mac OS 8 menu bar of 4.2 and sets it as the app menu', async () =
       '-',
       'Fast',
       'Balanced ✓',
-      'Thorough'
+      'Thorough',
+      '-',
+      'Sound Effects'
     ],
     Host: [
       'Open CmdOrCtrl+O',
@@ -310,6 +312,7 @@ it('builds the Mac OS 8 menu bar of 4.2 and sets it as the app menu', async () =
   });
   // Check marks are CheckMenuItems; everything else plain.
   expect(item('Scan', 'Fast')).toBeInstanceOf(tauri.CheckMenuItem);
+  expect(item('Scan', 'Sound Effects')).toBeInstanceOf(tauri.CheckMenuItem);
   expect(item('View', 'Show Hidden Hosts')).toBeInstanceOf(tauri.CheckMenuItem);
   expect(item('Scan', 'Scan Network')).not.toBeInstanceOf(tauri.CheckMenuItem);
 });

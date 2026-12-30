@@ -271,6 +271,14 @@ it('focuses Find and selects its text', () => {
   expect([field.selectionStart, field.selectionEnd]).toEqual([0, 7]);
 });
 
+it('toggles sound effects', () => {
+  ui.setSound(false);
+  go('scan.sound');
+  expect(get(ui).sound).toBe(true);
+  go('scan.sound');
+  expect(get(ui).sound).toBe(false);
+});
+
 /** A text field with the keyboard and all its text selected. */
 function focusedField(value = 'office printer') {
   const field = document.createElement('input');

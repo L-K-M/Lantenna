@@ -121,6 +121,7 @@ export const IDLE_UI: UiState = {
   listSort: { column: 'favorite', order: 'normal' },
   columnWidths: null,
   balloons: 'hidden',
+  sound: false,
   active: true,
   shaded: false
 };

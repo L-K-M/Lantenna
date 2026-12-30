@@ -79,6 +79,7 @@ export type CommandId =
   | 'scan.toggle'
   | 'scan.interface'
   | 'scan.depth'
+  | 'scan.sound'
   | 'host.open'
   | 'host.openUrl'
   | 'host.getInfo'
@@ -268,6 +269,8 @@ function describeIgnoringModal(ref: CommandRef, ctx: CommandContext, place: Comm
       if (title === null) return dimmed(ref.arg ?? '', { checked: false });
       return { title, enabled: !store.scanning, checked: store.scanApproach === ref.arg };
     }
+    case 'scan.sound':
+      return { title: 'Sound Effects', enabled: true, checked: ctx.ui.sound };
 
     case 'host.open':
       return { title: 'Open', enabled: row?.primaryTarget != null, key: 'O' };
@@ -404,6 +407,9 @@ export function run(ref: CommandRef): void {
       return;
     case 'scan.depth':
       scanStore.setScanApproach(ref.arg as ScanApproach);
+      return;
+    case 'scan.sound':
+      ui.setSound(!ctx.ui.sound);
       return;
 
     case 'host.open':
@@ -652,7 +658,9 @@ function scanMenu(ctx: CommandContext): MenuSpec {
       cmd('scan.toggle'),
       SEP,
       ...(interfaces.length > 0 ? [...interfaces, SEP] : []),
-      ...DEPTHS.map(([depth]) => cmd('scan.depth', depth))
+      ...DEPTHS.map(([depth]) => cmd('scan.depth', depth)),
+      SEP,
+      cmd('scan.sound')
     ]
   };
 }

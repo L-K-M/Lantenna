@@ -28,6 +28,7 @@ export interface UiState {
   /** Column widths after a divider drag, by column id; null before. */
   columnWidths: Readonly<Record<string, number>> | null;
   balloons: BalloonHelpState;
+  sound: boolean;
   active: boolean;
   shaded: boolean;
 }
@@ -38,6 +39,7 @@ const INFO_TAB_KEY = 'lantenna.infoTab';
 const LIST_SORT_KEY = 'lantenna.listSort';
 const LIST_COLUMNS_KEY = 'lantenna.listColumns';
 const BALLOON_HELP_KEY = 'lantenna.balloonHelp';
+const SOUND_KEY = 'lantenna.sound';
 
 const INFO_TABS: readonly InfoTab[] = ['general', 'ports', 'fingerprint'];
 const COLUMNS: readonly string[] = COLUMN_IDS;
@@ -78,6 +80,7 @@ function loadState(): UiState {
     listSort: readJson(LIST_SORT_KEY, isListSort) ?? DEFAULT_SORT,
     columnWidths: readJson(LIST_COLUMNS_KEY, isColumnWidths),
     balloons: readString(BALLOON_HELP_KEY) === 'shown' ? 'shown' : 'hidden',
+    sound: readString(SOUND_KEY) === 'on',
     active: true,
     shaded: false
   };
@@ -141,6 +144,9 @@ function createUi() {
     setBalloons(s: BalloonHelpState) {
       if (patch({ balloons: s })) writeString(BALLOON_HELP_KEY, s);
     },
+    setSound(on: boolean) {
+      if (patch({ sound: on })) writeString(SOUND_KEY, on ? 'on' : 'off');
+    },
     setActive(a: boolean) {
       patch({ active: a });
     },
@@ -158,6 +164,7 @@ export const ui: Readable<UiState> & {
   setListSort(s: ListViewSort): void;
   setColumnWidths(widths: Readonly<Record<string, number>>): void;
   setBalloons(s: BalloonHelpState): void;
+  setSound(on: boolean): void;
   setActive(a: boolean): void;
   setShaded(s: boolean): void;
 } = createUi();

@@ -34,6 +34,7 @@
   import { MIN_H, MIN_W } from '#lib/app/layout.ts';
   import { installNativeMenu } from '#lib/app/nativeMenu.ts';
   import { isMac } from '#lib/app/platform.ts';
+  import { installSoundEffects } from '#lib/app/sound.ts';
   import { ui } from '#lib/app/ui.ts';
   import { scheduleUpdateCheck } from '#lib/app/updates.ts';
   import { hostedWindow } from '#lib/app/views.ts';
@@ -95,6 +96,7 @@
 
     // Feedback subscribes before init, so no store event is missed.
     disposers.push(installFeedback());
+    disposers.push(installSoundEffects());
     void scanStore.init();
     void applySystemColors();
     if (isMac) disposers.push(installNativeMenu());
