@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # Assert that the license notices are inside the built packages. ci.yml and
 # release.yml run the same checks so they cannot drift: a green CI bundles job
-# must mean the release check would pass too. A failure names the file: the
-# bundles job runs after half an hour of building, and "exit code 1" alone
-# does not say which notice is missing from which package.
+# must mean the release check would pass too. A failure names the file:
+# "exit code 1" alone does not say which notice is missing from which package.
 #
 #   scripts/check-bundle-notices.sh macos <dir containing Lantenna.app>
 #   scripts/check-bundle-notices.sh linux <path/to.deb> <path/to.AppImage>
@@ -14,7 +13,7 @@ require() {
   [[ -s "$1" ]] || { echo "check-bundle-notices: missing or empty: $1" >&2; exit 1; }
 }
 
-# The file must have a line that starts with the text.
+# A line of the file must match the pattern.
 contains() {
   grep -q -- "$2" "$1" || { echo "check-bundle-notices: $1 has no line '$2'" >&2; exit 1; }
 }
