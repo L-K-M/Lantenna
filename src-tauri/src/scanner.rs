@@ -102,8 +102,9 @@ fn select_interface<'a>(
 /// Spots to scan in a subnet: every usable address but this computer's own,
 /// capped at `max_hosts`. `preferred_local_ip` is the address of the chosen
 /// interface; when the subnet is wider than a /24 and has to be sampled, its
-/// /24 is scanned in full first, because that is where the devices of the
-/// local network usually are.
+/// /24 comes first in the target list, in address order, followed by the
+/// remaining slots sampled from the rest of the subnet in address order. A
+/// /24 or narrower keeps plain address order.
 fn build_scan_targets_for(
     network: Ipv4Net,
     excluded: &HashSet<Ipv4Addr>,
@@ -164,6 +165,7 @@ fn build_scan_targets_for(
         let before_excluded = excluded_in_range(before.0, before.1, &excluded_raw);
         let after_excluded = excluded_in_range(after.0, after.1, &excluded_raw);
         let before_count = usable_count_in_range(before.0, before.1, &before_excluded);
+        let mut rest = Vec::with_capacity(remaining);
 
         for index in 0..remaining {
             let rank = (index as u128 * rest_available as u128 / remaining as u128) as usize;
@@ -173,11 +175,12 @@ fn build_scan_targets_for(
                 nth_usable_in_range(after.0, after.1, &after_excluded, rank - before_count)
             };
             if let Some(raw_ip) = raw {
-                targets.push(Ipv4Addr::from(raw_ip));
+                rest.push(Ipv4Addr::from(raw_ip));
             }
         }
 
-        targets.sort_by_key(|ip| ipv4_to_u32(*ip));
+        rest.sort_by_key(|ip| ipv4_to_u32(*ip));
+        targets.extend(rest);
         return targets;
     }
 
@@ -2917,6 +2920,68 @@ mod tests {
                 "local /24 address 10.77.0.{host} should be scanned"
             );
         }
+    }
+
+    #[test]
+    fn build_scan_targets_puts_a_middle_local_slash_24_first() {
+        let network = Ipv4Net::from_str("10.77.0.0/16").expect("valid CIDR");
+        let local_ip = Ipv4Addr::new(10, 77, 5, 100);
+        let excluded = [
+            local_ip,
+            Ipv4Addr::new(10, 77, 5, 23),
+            Ipv4Addr::new(10, 77, 2, 50),
+        ]
+        .into_iter()
+        .collect::<HashSet<_>>();
+
+        let targets = build_scan_targets_for(network, &excluded, Some(local_ip), 4096);
+
+        assert_eq!(targets.len(), 4096);
+        assert!(!targets.contains(&local_ip));
+        assert!(!targets.contains(&Ipv4Addr::new(10, 77, 5, 23)));
+        assert!(!targets.contains(&Ipv4Addr::new(10, 77, 2, 50)));
+
+        let expected_local = (0..=255u16)
+            .filter(|host| *host != 23 && *host != 100)
+            .map(|host| Ipv4Addr::new(10, 77, 5, host as u8))
+            .collect::<Vec<_>>();
+        assert_eq!(&targets[..expected_local.len()], &expected_local[..]);
+        assert_eq!(
+            expected_local.len(),
+            254,
+            "the middle /24 has ordinary .0 and .255 addresses"
+        );
+
+        let rest = &targets[expected_local.len()..];
+        assert!(!rest.is_empty());
+        assert!(rest.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(rest.iter().all(|ip| !excluded.contains(ip)));
+        assert!(rest.iter().all(|ip| ip.octets()[2] != 5));
+        assert_eq!(
+            targets.iter().copied().collect::<HashSet<_>>().len(),
+            targets.len()
+        );
+    }
+
+    #[test]
+    fn build_scan_targets_leaves_a_slash_24_unchanged() {
+        let network = Ipv4Net::from_str("10.77.0.0/24").expect("valid CIDR");
+        let local_ip = Ipv4Addr::new(10, 77, 0, 100);
+        let excluded = [local_ip].into_iter().collect::<HashSet<_>>();
+
+        let anchored = build_scan_targets_for(network, &excluded, Some(local_ip), 10);
+        let plain = build_scan_targets_for(network, &excluded, None, 10);
+
+        assert_eq!(anchored, plain);
+        assert_eq!(anchored.len(), 10);
+        assert!(anchored.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(!anchored.contains(&local_ip));
+
+        let full = build_scan_targets_for(network, &excluded, Some(local_ip), 4096);
+        assert_eq!(full.len(), 253);
+        assert_eq!(full.first().copied(), Some(Ipv4Addr::new(10, 77, 0, 1)));
+        assert_eq!(full.last().copied(), Some(Ipv4Addr::new(10, 77, 0, 254)));
+        assert!(full.windows(2).all(|pair| pair[0] < pair[1]));
     }
 
     #[test]
