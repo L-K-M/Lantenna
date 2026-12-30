@@ -12,6 +12,10 @@ const FINGERBANK_CACHE_TTL_DAYS: i64 = 90;
 const FINGERBANK_NO_MATCH_TTL_DAYS: i64 = 7;
 const MAX_FINGERBANK_CACHE_ENTRIES: usize = 5000;
 const MAX_OUI_VENDOR_CACHE_ENTRIES: usize = 4096;
+/// Maclookup answers "unknown OUI" for most randomised and private blocks.
+/// Remember that for a week so those addresses are not looked up every scan.
+const OUI_VENDOR_MISS_TTL_DAYS: i64 = 7;
+const MAX_OUI_VENDOR_MISS_ENTRIES: usize = 4096;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -22,6 +26,10 @@ struct StoredData {
     // whole fingerprints froze heuristics that should follow the latest scan.
     fingerbank_cache: HashMap<String, FingerbankResult>,
     oui_vendor_cache: HashMap<String, String>,
+    // Timestamps live in separate maps so `oui_vendor_cache` keeps its plain
+    // string values: an older Lantenna opening this file still reads it.
+    oui_vendor_cache_seen: HashMap<String, String>,
+    oui_vendor_misses: HashMap<String, String>,
 }
 
 pub struct Storage {
@@ -112,20 +120,56 @@ impl Storage {
     }
 
     pub fn get_cached_vendor(&self, oui: &str) -> Result<Option<String>> {
-        let data = self.lock_data();
-        Ok(data.oui_vendor_cache.get(oui).cloned())
+        let mut data = self.lock_data();
+        let vendor = data.oui_vendor_cache.get(oui).cloned();
+        if vendor.is_some() {
+            // Record the use in memory; the next save writes it with the rest.
+            data.oui_vendor_cache_seen
+                .insert(oui.to_string(), Utc::now().to_rfc3339());
+        }
+        Ok(vendor)
     }
 
-    pub fn cache_vendors(&self, entries: Vec<(String, String)>) -> Result<()> {
-        if entries.is_empty() {
+    /// True when maclookup recently answered that it does not know `oui`, so
+    /// the network lookup can be skipped until the entry expires.
+    pub fn is_known_unknown_vendor(&self, oui: &str) -> Result<bool> {
+        let mut data = self.lock_data();
+        let Some(fetched_at) = data.oui_vendor_misses.get(oui) else {
+            return Ok(false);
+        };
+        let fresh = parse_timestamp(fetched_at).is_some_and(|timestamp| {
+            timestamp >= Utc::now() - ChronoDuration::days(OUI_VENDOR_MISS_TTL_DAYS)
+        });
+        if !fresh {
+            data.oui_vendor_misses.remove(oui);
+        }
+        Ok(fresh)
+    }
+
+    /// Stores positive maclookup answers and definitive "not found" answers in
+    /// one save. A found vendor removes any remembered miss for that OUI.
+    pub fn record_vendor_lookups(
+        &self,
+        found: Vec<(String, String)>,
+        misses: Vec<String>,
+    ) -> Result<()> {
+        if found.is_empty() && misses.is_empty() {
             return Ok(());
         }
 
+        let now = Utc::now().to_rfc3339();
         let mut data = self.lock_data();
-        for (oui, vendor) in entries {
-            data.oui_vendor_cache.insert(oui, vendor);
+        for (oui, vendor) in found {
+            data.oui_vendor_cache.insert(oui.clone(), vendor);
+            data.oui_vendor_cache_seen.insert(oui.clone(), now.clone());
+            data.oui_vendor_misses.remove(&oui);
         }
-        prune_oui_vendor_cache(&mut data.oui_vendor_cache);
+        for oui in misses {
+            if !data.oui_vendor_cache.contains_key(&oui) {
+                data.oui_vendor_misses.insert(oui, now.clone());
+            }
+        }
+        prune_stored_data(&mut data);
         drop(data);
         self.save()
     }
@@ -181,9 +225,16 @@ fn quarantine_corrupt_scan_file(file_path: &PathBuf) -> Result<()> {
     }
 }
 
+fn parse_timestamp(value: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(value)
+        .ok()
+        .map(|timestamp| timestamp.with_timezone(&Utc))
+}
+
 fn prune_stored_data(data: &mut StoredData) {
     prune_fingerbank_cache(&mut data.fingerbank_cache);
-    prune_oui_vendor_cache(&mut data.oui_vendor_cache);
+    prune_oui_vendor_cache(&mut data.oui_vendor_cache, &mut data.oui_vendor_cache_seen);
+    prune_oui_vendor_misses(&mut data.oui_vendor_misses);
 }
 
 fn prune_fingerbank_cache(cache: &mut HashMap<String, FingerbankResult>) {
@@ -228,22 +279,66 @@ fn prune_fingerbank_cache(cache: &mut HashMap<String, FingerbankResult>) {
 }
 
 fn parse_fetched_at(result: &FingerbankResult) -> Option<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(&result.fetched_at)
-        .ok()
-        .map(|timestamp| timestamp.with_timezone(&Utc))
+    parse_timestamp(&result.fetched_at)
 }
 
-fn prune_oui_vendor_cache(cache: &mut HashMap<String, String>) {
+/// Drops the least recently inserted or used OUI vendors first. Entries from
+/// an older file without a timestamp count as oldest.
+fn prune_oui_vendor_cache(cache: &mut HashMap<String, String>, seen: &mut HashMap<String, String>) {
+    seen.retain(|key, _| cache.contains_key(key));
+
     if cache.len() <= MAX_OUI_VENDOR_CACHE_ENTRIES {
         return;
     }
 
     let overflow = cache.len().saturating_sub(MAX_OUI_VENDOR_CACHE_ENTRIES);
-    let mut keys = cache.keys().cloned().collect::<Vec<String>>();
-    keys.sort();
+    let mut ranked_keys = cache
+        .keys()
+        .map(|key| {
+            let rank = seen
+                .get(key)
+                .and_then(|value| parse_timestamp(value))
+                .map(|timestamp| timestamp.timestamp())
+                .unwrap_or(i64::MIN);
+            (key.clone(), rank)
+        })
+        .collect::<Vec<(String, i64)>>();
+    ranked_keys.sort_by(|(key_a, rank_a), (key_b, rank_b)| {
+        rank_a.cmp(rank_b).then_with(|| key_a.cmp(key_b))
+    });
 
-    for key in keys.into_iter().take(overflow) {
+    for (key, _) in ranked_keys.into_iter().take(overflow) {
         cache.remove(&key);
+        seen.remove(&key);
+    }
+}
+
+fn prune_oui_vendor_misses(misses: &mut HashMap<String, String>) {
+    let cutoff = Utc::now() - ChronoDuration::days(OUI_VENDOR_MISS_TTL_DAYS);
+    misses.retain(|_, fetched_at| {
+        parse_timestamp(fetched_at).is_some_and(|timestamp| timestamp >= cutoff)
+    });
+
+    if misses.len() <= MAX_OUI_VENDOR_MISS_ENTRIES {
+        return;
+    }
+
+    let overflow = misses.len().saturating_sub(MAX_OUI_VENDOR_MISS_ENTRIES);
+    let mut ranked_keys = misses
+        .iter()
+        .map(|(key, fetched_at)| {
+            let rank = parse_timestamp(fetched_at)
+                .map(|timestamp| timestamp.timestamp())
+                .unwrap_or(0);
+            (key.clone(), rank)
+        })
+        .collect::<Vec<(String, i64)>>();
+    ranked_keys.sort_by(|(key_a, rank_a), (key_b, rank_b)| {
+        rank_a.cmp(rank_b).then_with(|| key_a.cmp(key_b))
+    });
+
+    for (key, _) in ranked_keys.into_iter().take(overflow) {
+        misses.remove(&key);
     }
 }
 
@@ -308,17 +403,146 @@ mod tests {
             data.oui_vendor_cache.get("AA:BB:CC").map(String::as_str),
             Some("Acme")
         );
+        assert!(data.oui_vendor_cache_seen.is_empty());
+        assert!(data.oui_vendor_misses.is_empty());
+    }
+
+    #[test]
+    fn older_versions_can_still_read_saved_vendor_cache() {
+        #[derive(Deserialize)]
+        struct LegacyStored {
+            oui_vendor_cache: HashMap<String, String>,
+        }
+
+        let mut data = StoredData::default();
+        data.oui_vendor_cache
+            .insert("AA:BB:CC".to_string(), "Acme".to_string());
+        data.oui_vendor_cache_seen
+            .insert("AA:BB:CC".to_string(), Utc::now().to_rfc3339());
+        data.oui_vendor_misses
+            .insert("11:22:33".to_string(), Utc::now().to_rfc3339());
+
+        let json = serde_json::to_string(&data).expect("serializes");
+        let legacy: LegacyStored = serde_json::from_str(&json).expect("legacy shape parses");
+
+        assert_eq!(
+            legacy.oui_vendor_cache.get("AA:BB:CC").map(String::as_str),
+            Some("Acme")
+        );
     }
 
     #[test]
     fn oui_cache_prune_enforces_max_entries() {
         let mut cache = HashMap::new();
+        let mut seen = HashMap::new();
         for index in 0..(MAX_OUI_VENDOR_CACHE_ENTRIES + 10) {
-            cache.insert(format!("{:06X}", index), format!("vendor-{}", index));
+            let oui = format!("{:06X}", index);
+            cache.insert(oui.clone(), format!("vendor-{}", index));
+            seen.insert(
+                oui,
+                (Utc::now() - ChronoDuration::seconds(index as i64)).to_rfc3339(),
+            );
         }
 
-        prune_oui_vendor_cache(&mut cache);
+        prune_oui_vendor_cache(&mut cache, &mut seen);
 
         assert_eq!(cache.len(), MAX_OUI_VENDOR_CACHE_ENTRIES);
+    }
+
+    #[test]
+    fn oui_cache_evicts_the_oldest_entry_not_the_first_alphabetically() {
+        let now = Utc::now();
+        let mut cache = HashMap::new();
+        let mut seen = HashMap::new();
+        // Fill to the limit, then add one more whose OUI sorts first
+        // alphabetically but is newest. The oldest key (ZZ...ZZ) must go.
+        for index in 0..MAX_OUI_VENDOR_CACHE_ENTRIES {
+            let oui = format!("M{:05}", index);
+            cache.insert(oui.clone(), "vendor".to_string());
+            seen.insert(
+                oui,
+                (now - ChronoDuration::minutes(10 + index as i64)).to_rfc3339(),
+            );
+        }
+        let oldest = cache
+            .keys()
+            .min_by_key(|key| seen.get(*key).cloned())
+            .unwrap()
+            .clone();
+        assert_eq!(oldest, format!("M{:05}", MAX_OUI_VENDOR_CACHE_ENTRIES - 1));
+        cache.insert("AAAAAA".to_string(), "newest".to_string());
+        seen.insert("AAAAAA".to_string(), now.to_rfc3339());
+
+        prune_oui_vendor_cache(&mut cache, &mut seen);
+
+        assert_eq!(cache.len(), MAX_OUI_VENDOR_CACHE_ENTRIES);
+        assert!(cache.contains_key("AAAAAA"));
+        assert!(!cache.contains_key(&oldest));
+    }
+
+    #[test]
+    fn oui_cache_keeps_entries_without_timestamps_when_under_limit() {
+        let legacy = r#"{"oui_vendor_cache":{"AA:BB:CC":"Acme"}}"#;
+        let mut data: StoredData = serde_json::from_str(legacy).expect("legacy file parses");
+
+        prune_stored_data(&mut data);
+
+        assert_eq!(
+            data.oui_vendor_cache.get("AA:BB:CC").map(String::as_str),
+            Some("Acme")
+        );
+    }
+
+    #[test]
+    fn vendor_misses_expire_and_found_vendors_replace_them() {
+        let storage = Storage::in_memory();
+        storage
+            .record_vendor_lookups(Vec::new(), vec!["11:22:33".to_string()])
+            .expect("records miss");
+        assert!(storage
+            .is_known_unknown_vendor("11:22:33")
+            .expect("looks up miss"));
+
+        storage
+            .record_vendor_lookups(
+                vec![("11:22:33".to_string(), "Acme".to_string())],
+                Vec::new(),
+            )
+            .expect("records vendor");
+        assert!(!storage
+            .is_known_unknown_vendor("11:22:33")
+            .expect("miss cleared"));
+        assert_eq!(
+            storage
+                .get_cached_vendor("11:22:33")
+                .expect("reads vendor")
+                .as_deref(),
+            Some("Acme")
+        );
+
+        let mut misses = HashMap::new();
+        misses.insert(
+            "AA:BB:CC".to_string(),
+            (Utc::now() - ChronoDuration::days(OUI_VENDOR_MISS_TTL_DAYS + 1)).to_rfc3339(),
+        );
+        misses.insert("AA:BB:CD".to_string(), Utc::now().to_rfc3339());
+        prune_oui_vendor_misses(&mut misses);
+        assert!(!misses.contains_key("AA:BB:CC"));
+        assert!(misses.contains_key("AA:BB:CD"));
+    }
+
+    #[test]
+    fn vendor_miss_cache_enforces_max_entries() {
+        let mut misses = HashMap::new();
+        for index in 0..(MAX_OUI_VENDOR_MISS_ENTRIES + 10) {
+            misses.insert(
+                format!("{:06X}", index),
+                (Utc::now() - ChronoDuration::seconds(index as i64)).to_rfc3339(),
+            );
+        }
+
+        prune_oui_vendor_misses(&mut misses);
+
+        assert_eq!(misses.len(), MAX_OUI_VENDOR_MISS_ENTRIES);
     }
 }
