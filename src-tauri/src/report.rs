@@ -8,18 +8,33 @@ use std::path::{Path, PathBuf};
 const MAX_REPORT_BYTES: usize = 5 * 1024 * 1024;
 
 /// Writes `html` as a printable network survey in the user's Downloads
-/// folder (or home folder if there is no Downloads folder) and returns
-/// the path written. Existing files are never overwritten: a second
-/// report in the same minute gets a `-2`, `-3`, ... suffix.
+/// folder and returns the path written. Outside a Flatpak it falls back to
+/// the home folder when Downloads is unknown; inside one it does not,
+/// because a sandbox without Downloads access has a private, discarded home
+/// folder. Existing files are never overwritten: a second report in the same
+/// minute gets a `-2`, `-3`, ... suffix.
 pub fn save_report(html: &str) -> Result<String> {
     validate_size(html)?;
 
-    let dir = dirs::download_dir()
-        .or_else(dirs::home_dir)
-        .context("Failed to find a Downloads or home folder")?;
+    let in_flatpak = Path::new("/.flatpak-info").exists();
+    let dir = report_directory(dirs::download_dir(), dirs::home_dir(), in_flatpak)?;
     let stamp = Local::now().format("%Y-%m-%d-%H%M").to_string();
     let path = write_report(&dir, html, &stamp)?;
     Ok(path.to_string_lossy().into_owned())
+}
+
+fn report_directory(
+    downloads: Option<PathBuf>,
+    home: Option<PathBuf>,
+    in_flatpak: bool,
+) -> Result<PathBuf> {
+    if let Some(downloads) = downloads {
+        return Ok(downloads);
+    }
+    if in_flatpak {
+        bail!("Lantenna is not allowed to write to the Downloads folder.");
+    }
+    home.context("Failed to find a Downloads or home folder")
 }
 
 fn validate_size(html: &str) -> Result<()> {
@@ -91,6 +106,31 @@ mod tests {
             std::process::id(),
             stamp
         ))
+    }
+
+    #[test]
+    fn chooses_downloads_or_home_and_refuses_home_in_a_flatpak() {
+        let downloads = PathBuf::from("/home/person/Downloads");
+        let home = PathBuf::from("/home/person");
+
+        assert_eq!(
+            report_directory(Some(downloads.clone()), Some(home.clone()), true).unwrap(),
+            downloads
+        );
+        assert_eq!(
+            report_directory(None, Some(home.clone()), false).unwrap(),
+            home
+        );
+        assert_eq!(
+            report_directory(None, Some(home.clone()), true)
+                .unwrap_err()
+                .to_string(),
+            "Lantenna is not allowed to write to the Downloads folder."
+        );
+        assert_eq!(
+            report_directory(None, None, false).unwrap_err().to_string(),
+            "Failed to find a Downloads or home folder"
+        );
     }
 
     #[test]
