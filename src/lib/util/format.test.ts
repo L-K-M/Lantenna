@@ -1,5 +1,5 @@
 // Owner: unit D (spec 8.4). The scaffold's cases for the shared wording
-// helpers; the locale-dependent parts are checked for shape only.
+// helpers; the long-date option is checked against en-US and de-CH.
 import { expect, it } from 'vitest';
 import {
   formatClock,
@@ -58,4 +58,32 @@ it('marks unknown dates with --', () => {
   const long = formatLongDate(new Date(2026, 8, 27, 15, 42).toISOString());
   expect(long).toContain('2026');
   expect(long).not.toMatch(ODD_SPACES);
+  expect(formatLongDate('garbage', { omitCurrentYear: true, now: new Date(2026, 0, 1), locale: 'en-US' })).toBe('--');
+});
+
+it('drops the current year for the narrow Last Seen, in the locale order', () => {
+  const iso = new Date(2026, 11, 30, 9, 37).toISOString();
+  const sameYear = new Date(2026, 5, 1, 12);
+
+  expect(formatLongDate(iso, { omitCurrentYear: true, now: sameYear, locale: 'en-US' })).toBe('Dec 30, 9:37 AM');
+  expect(formatLongDate(iso, { omitCurrentYear: true, now: sameYear, locale: 'de-CH' })).toBe('30.12., 09:37');
+  expect(formatLongDate(iso, { omitCurrentYear: false, now: sameYear, locale: 'en-US' })).toBe(
+    'Dec 30, 2026, 9:37 AM'
+  );
+  expect(formatLongDate(iso, { now: sameYear, locale: 'de-CH' })).toBe('30.12.2026, 09:37');
+});
+
+it('keeps the full date in another year even when omitting the current year', () => {
+  const iso = new Date(2026, 11, 30, 9, 37).toISOString();
+  const otherYear = new Date(2025, 11, 30, 9, 37);
+
+  expect(formatLongDate(iso, { omitCurrentYear: true, now: otherYear, locale: 'en-US' })).toBe(
+    'Dec 30, 2026, 9:37 AM'
+  );
+  expect(formatLongDate(iso, { omitCurrentYear: true, now: otherYear, locale: 'de-CH' })).toBe(
+    '30.12.2026, 09:37'
+  );
+  expect(formatLongDate(iso, { omitCurrentYear: true, now: new Date(2026, 0, 1), locale: 'en-US' })).toBe(
+    'Dec 30, 9:37 AM'
+  );
 });

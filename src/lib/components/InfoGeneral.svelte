@@ -11,10 +11,11 @@
 <svelte:options runes={true} />
 
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { centerText } from 'osmium-ui';
   import { CAUTION_BALLOON, FAVORITE_BALLOON, HIDDEN_BALLOON, NAME_BALLOON } from '#lib/app/balloonTexts.ts';
   import type { HostRow } from '#lib/app/hostModel.ts';
+  import { NARROW_WINDOW_QUERY } from '#lib/app/layout.ts';
   import { commitName, nameFieldValue } from '#lib/app/nameCommit.ts';
   import { balloon, checkboxBalloon, highlight } from '#lib/osm/actions.ts';
   import { formatLongDate } from '#lib/util/format.ts';
@@ -26,6 +27,7 @@
   let field: HTMLInputElement | undefined = $state();
   let cautionsScroll: HTMLDivElement | undefined = $state();
   let cautionsOverflow = $state(false);
+  let narrow = $state(false);
 
   // The draft belongs to `draftRow`. `shown` is the value the field last
   // took from the model: the draft differs from it only while the reader
@@ -128,6 +130,17 @@
     field.select();
   }
 
+  onMount(() => {
+    const media = typeof window.matchMedia === 'function' ? window.matchMedia(NARROW_WINDOW_QUERY) : null;
+    narrow = media?.matches ?? false;
+
+    const onBreakpoint = (e: MediaQueryListEvent) => {
+      narrow = e.matches;
+    };
+    media?.addEventListener('change', onBreakpoint);
+    return () => media?.removeEventListener('change', onBreakpoint);
+  });
+
   /** Centered on a whole pixel, as Osmium centers a list's placeholder. */
   function centered(node: HTMLElement): void {
     centerText(node);
@@ -168,7 +181,7 @@
       <span class="osm-label">Detected Name:</span><span class="lan-value">{row.host.name || 'None'}</span>
       <span class="osm-label">DNS Name:</span><span class="lan-value">{row.host.dns_name || 'None'}</span>
       <span class="osm-label">Reachable:</span><span class="lan-value">{reachableOf(row)}</span>
-      <span class="osm-label">Last Seen:</span><span class="lan-value">{formatLongDate(row.host.last_seen)}</span>
+      <span class="osm-label">Last Seen:</span><span class="lan-value">{formatLongDate(row.host.last_seen, { omitCurrentYear: narrow })}</span>
     </div>
 
     <label class="osm-checkbox lan-check lan-favorite" use:highlight use:checkboxBalloon={FAVORITE_BALLOON}>
