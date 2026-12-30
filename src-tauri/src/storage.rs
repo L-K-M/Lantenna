@@ -75,13 +75,26 @@ impl Storage {
             return Ok(());
         };
 
-        let mut data = self.lock_data();
-        prune_stored_data(&mut data);
-        let json = serde_json::to_string_pretty(&*data).context("Failed to serialize scan data")?;
+        // One save at a time across instances, so two concurrent writers can
+        // never rename an older snapshot over a newer one.
+        static SAVE_LOCK: Mutex<()> = Mutex::new(());
+        let _write_guard = SAVE_LOCK.lock().unwrap_or_else(|poisoned| {
+            log::warn!("Storage save lock poisoned; continuing with inner value");
+            poisoned.into_inner()
+        });
+
+        let json = {
+            let mut data = self.lock_data();
+            prune_stored_data(&mut data);
+            serde_json::to_vec(&*data).context("Failed to serialize scan data")?
+        };
 
         let temp_path = file_path.with_extension("json.tmp");
-        fs::write(&temp_path, json).context("Failed to write temp scan file")?;
-        fs::rename(&temp_path, file_path).context("Failed to rename temp scan file")?;
+        if let Err(error) = write_atomic(file_path, &temp_path, &json) {
+            // A partial temp file must not linger next to the real one.
+            let _ = fs::remove_file(&temp_path);
+            return Err(error);
+        }
 
         Ok(())
     }
@@ -173,6 +186,31 @@ impl Storage {
         drop(data);
         self.save()
     }
+}
+
+fn write_atomic(file_path: &PathBuf, temp_path: &PathBuf, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+
+    let mut file = fs::File::create(temp_path).context("Failed to create temp scan file")?;
+    file.write_all(bytes)
+        .context("Failed to write temp scan file")?;
+    file.sync_all().context("Failed to sync temp scan file")?;
+    drop(file);
+
+    fs::rename(temp_path, file_path).context("Failed to rename temp scan file")?;
+
+    if let Some(parent) = file_path.parent() {
+        match fs::File::open(parent) {
+            Ok(directory) => {
+                if let Err(error) = directory.sync_all() {
+                    log::warn!("Failed to sync scan data directory: {}", error);
+                }
+            }
+            Err(error) => log::warn!("Failed to open scan data directory for sync: {}", error),
+        }
+    }
+
+    Ok(())
 }
 
 fn load_stored_data(file_path: &PathBuf) -> StoredData {
@@ -355,6 +393,83 @@ mod tests {
             confidence: None,
             fetched_at: timestamp.to_rfc3339(),
         }
+    }
+
+    fn scan_result(interface_name: &str) -> ScanResult {
+        serde_json::from_str(&format!(
+            r#"{{"started_at":"2026-09-27T13:00:00Z","completed_at":null,"cancelled":false,"hosts":[],"options":{{"interface_name":"{}","subnet":null,"port_profile":"quick","discovery_mode":"tcp","timeout_ms":null,"max_hosts":null}}}}"#,
+            interface_name
+        ))
+        .expect("fixture scan result")
+    }
+
+    fn temp_path(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "lantenna-test-{}-{}-{}.json",
+            name,
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ))
+    }
+
+    #[test]
+    fn save_writes_compact_json_and_round_trips() {
+        let path = temp_path("roundtrip");
+        let storage = Storage {
+            file_path: Some(path.clone()),
+            data: Mutex::new(StoredData::default()),
+        };
+
+        storage
+            .save_scan_result(scan_result("en0"))
+            .expect("saves scan");
+
+        let text = fs::read_to_string(&path).expect("reads saved file");
+        assert!(!text.contains('\n'), "saved data is compact JSON");
+        assert!(!path.with_extension("json.tmp").exists());
+
+        let loaded = Storage {
+            file_path: Some(path.clone()),
+            data: Mutex::new(load_stored_data(&path)),
+        };
+        let scan = loaded
+            .get_latest_scan()
+            .expect("reads storage")
+            .expect("has latest scan");
+        assert_eq!(scan.options.interface_name, "en0");
+
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_failed_save_keeps_the_previous_file_and_cleans_the_temp_file() {
+        let path = temp_path("atomic");
+        let storage = Storage {
+            file_path: Some(path.clone()),
+            data: Mutex::new(StoredData::default()),
+        };
+        storage
+            .save_scan_result(scan_result("en0"))
+            .expect("initial save");
+
+        // A directory where the temp file belongs makes creating it fail.
+        let temp = path.with_extension("json.tmp");
+        fs::create_dir(&temp).expect("blocks the temp file");
+        let error = storage.save_scan_result(scan_result("eth0"));
+        assert!(error.is_err());
+
+        let loaded = load_stored_data(&path);
+        assert_eq!(
+            loaded
+                .latest_scan
+                .expect("old scan survives")
+                .options
+                .interface_name,
+            "en0"
+        );
+
+        let _ = fs::remove_dir(&temp);
+        let _ = fs::remove_file(path);
     }
 
     #[test]
