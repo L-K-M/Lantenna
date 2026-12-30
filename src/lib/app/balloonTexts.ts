@@ -120,6 +120,26 @@ export const NOTES_BALLOON =
 
 export const STATUS_BALLOON = 'Status\n\nThe result of the last Wake or Deep Scan for this host.';
 
+/** The window's own chrome: title bar, close, zoom, collapse and size
+ * boxes. Attached by +page.svelte to the elements Osmium's hostWindow
+ * draws. */
+export const WINDOW_BALLOONS: readonly (readonly [selector: string, content: string])[] = [
+  ['.osm-titlebar', 'Title bar\n\nDrag to move the window.'],
+  [
+    '.osm-close',
+    `Close box\n\nCloses the Lantenna window. Keyboard: ${cmdName}-W.`
+  ],
+  [
+    '.osm-zoom',
+    'Zoom box\n\nSizes the window to show every host and the whole list, or restores its size and place. Also in the View menu as Zoom Window.'
+  ],
+  [
+    '.osm-collapse',
+    'Collapse box\n\nFolds the window to its title bar, or unfolds it again. Also in the View menu as Collapse Window.'
+  ],
+  ['.osm-grow', 'Size box\n\nDrag to resize the window.']
+];
+
 export function wakeBalloon(dimmedFor: 'noMac' | null): string {
   return withNote(
     'Wake button\n\nSends a Wake-on-LAN packet to this host’s MAC address. The device wakes up only if Wake-on-LAN is turned on in its settings.',

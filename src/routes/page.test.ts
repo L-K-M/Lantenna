@@ -7,6 +7,7 @@ import { getAppearance, setAppearance } from 'osmium-ui';
 import { flushSync } from 'svelte';
 import { get } from 'svelte/store';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { WINDOW_BALLOONS } from '#lib/app/balloonTexts.ts';
 import { ui } from '#lib/app/ui.ts';
 import { activeView, type HostViewApi } from '#lib/app/views.ts';
 import type { SystemColors } from '#lib/types.ts';
@@ -132,6 +133,23 @@ it('hosts an Osmium window around the regions', async () => {
     expect(content.querySelector(region), region).not.toBeNull();
   }
   expect(content.querySelector('.lan-view .lan-list')).not.toBeNull();
+});
+
+it('gives the window boxes and title bar Balloon Help descriptions', async () => {
+  const { container } = render(Page);
+  const win = mountedWindow(container);
+  await waitFor(() => expect(native.listeners.has('window-activity-changed')).toBe(true));
+
+  for (const [selector, text] of WINDOW_BALLOONS) {
+    const target = win.querySelector<HTMLElement>(selector);
+    expect(target, selector).not.toBeNull();
+    const id = target!.getAttribute('aria-describedby');
+    expect(id, selector).toBeTruthy();
+    const balloon = document.getElementById(id!);
+    expect(balloon, selector).not.toBeNull();
+    expect(balloon!.getAttribute('role')).toBe('tooltip');
+    expect(balloon!.textContent).toContain(text.split('\n\n')[0]);
+  }
 });
 
 it('keeps the window active during a native Linux drag', async () => {

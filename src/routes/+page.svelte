@@ -11,11 +11,13 @@
   import { onMount } from 'svelte';
   import { get } from 'svelte/store';
   import {
+    attachBalloon,
     hostWindow,
     isModal,
     onBalloonHelpChange,
     onModalChange,
     setBalloonHelp,
+    type OsmiumBalloon,
     type WindowOp
   } from 'osmium-ui';
 
@@ -27,6 +29,7 @@
   import WindowHeader from '#lib/components/WindowHeader.svelte';
 
   import { applySystemColors } from '#lib/app/colors.ts';
+  import { WINDOW_BALLOONS } from '#lib/app/balloonTexts.ts';
   import { installContextMenuGuard } from '#lib/app/contextMenus.ts';
   import { bindWindow, installFeedback } from '#lib/app/feedback.ts';
   import { installKeyboardHome } from '#lib/app/focus.ts';
@@ -71,6 +74,18 @@
     });
     hostedWindow.set(hosted);
     bindWindow(hosted);
+
+    // Balloon Help (and the screen-reader description) for the window's
+    // own boxes and title bar, which Osmium draws without balloons.
+    const windowBalloons: OsmiumBalloon[] = [];
+    for (const [selector, content] of WINDOW_BALLOONS) {
+      const target = frame.querySelector<HTMLElement>(selector);
+      if (target) windowBalloons.push(attachBalloon(target, { content, trigger: 'balloon-help' }));
+    }
+    disposers.push(() => {
+      for (const balloon of windowBalloons) balloon.detach();
+      windowBalloons.length = 0;
+    });
 
     // hostWindow unfolds the page itself when the window grows tall
     // again while shaded (an OS resize), without posting an op.
