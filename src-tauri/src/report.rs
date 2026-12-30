@@ -1,0 +1,107 @@
+use anyhow::{bail, Context, Result};
+use chrono::Local;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// A survey of a large network is still well under this; refuse anything
+/// larger so a bad caller cannot fill the disk.
+const MAX_REPORT_BYTES: usize = 5 * 1024 * 1024;
+
+/// Writes `html` as a printable network survey in the user's Downloads
+/// folder (or home folder if there is no Downloads folder) and returns
+/// the path written. Existing files are never overwritten: a second
+/// report in the same minute gets a `-2`, `-3`, ... suffix.
+pub fn save_report(html: &str) -> Result<String> {
+    validate_size(html)?;
+
+    let dir = dirs::download_dir()
+        .or_else(dirs::home_dir)
+        .context("Failed to find a Downloads or home folder")?;
+    let stamp = Local::now().format("%Y-%m-%d-%H%M").to_string();
+    let path = write_report(&dir, html, &stamp)?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+fn validate_size(html: &str) -> Result<()> {
+    if html.len() > MAX_REPORT_BYTES {
+        bail!("The network survey is too large to save");
+    }
+    Ok(())
+}
+
+fn write_report(dir: &Path, html: &str, stamp: &str) -> Result<PathBuf> {
+    fs::create_dir_all(dir).with_context(|| format!("Failed to create {}", dir.display()))?;
+
+    for suffix in 1.. {
+        let name = if suffix == 1 {
+            format!("Lantenna Network Survey {stamp}.html")
+        } else {
+            format!("Lantenna Network Survey {stamp}-{suffix}.html")
+        };
+        let path = dir.join(name);
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut file) => {
+                use std::io::Write;
+                file.write_all(html.as_bytes())
+                    .with_context(|| format!("Failed to write {}", path.display()))?;
+                return Ok(path);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(error).with_context(|| format!("Failed to create {}", path.display()))
+            }
+        }
+    }
+
+    unreachable!("the suffix loop always returns or fails")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir() -> PathBuf {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "lantenna-report-test-{}-{}",
+            std::process::id(),
+            stamp
+        ))
+    }
+
+    #[test]
+    fn writes_the_report_without_overwriting_earlier_ones() {
+        let dir = temp_dir();
+        let html = "<!doctype html><title>Lantenna</title>";
+        let first = write_report(&dir, html, "2026-12-30-0653").expect("first report writes");
+        let second = write_report(&dir, html, "2026-12-30-0653").expect("second report writes");
+
+        assert_eq!(
+            first.file_name().unwrap(),
+            "Lantenna Network Survey 2026-12-30-0653.html"
+        );
+        assert_eq!(
+            second.file_name().unwrap(),
+            "Lantenna Network Survey 2026-12-30-0653-2.html"
+        );
+        assert_eq!(fs::read_to_string(&first).unwrap(), html);
+        assert_eq!(fs::read_to_string(&second).unwrap(), html);
+
+        fs::remove_dir_all(&dir).expect("temp dir removed");
+    }
+
+    #[test]
+    fn refuses_a_report_over_the_size_limit() {
+        let html = "x".repeat(MAX_REPORT_BYTES + 1);
+        assert!(validate_size(&html).is_err());
+        assert!(validate_size(&"x".repeat(MAX_REPORT_BYTES)).is_ok());
+    }
+}

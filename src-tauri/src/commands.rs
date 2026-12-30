@@ -279,6 +279,14 @@ pub async fn scan_host_ports(
 }
 
 #[tauri::command]
+pub async fn save_network_report(html: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::report::save_report(&html))
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 pub async fn open_external_url(url: String) -> Result<(), String> {
     let normalized = url.to_lowercase();
     let allowed = normalized.starts_with("http://")

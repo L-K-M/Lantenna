@@ -60,7 +60,7 @@ it('opens a menu from the keyboard with Control keys drawn as ⌘', () => {
   keydown(file, { key: 'Enter' });
 
   const menu = openMenu()!;
-  expect(items(menu)).toEqual(['Close Window ⌘W', '-', 'Quit ⌘Q']);
+  expect(items(menu)).toEqual(['Close Window ⌘W', '-', '[Save Network Survey…] ⌘S', '-', 'Quit ⌘Q']);
   expect(menu.querySelector('.osm-menu-item')!.getAttribute('aria-keyshortcuts')).toBe('Control+W');
 
   keydown(document, { key: 'ArrowRight' });

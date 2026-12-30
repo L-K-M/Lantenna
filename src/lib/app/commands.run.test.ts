@@ -54,6 +54,9 @@ vi.mock('./actions', () => {
     deepScan: vi.fn(async () => {}),
     copyValue: vi.fn(async () => {}),
     copyHostList: vi.fn(async () => {}),
+    copyHostListCsv: vi.fn(async () => {}),
+    copyHostListJson: vi.fn(async () => {}),
+    saveNetworkSurvey: vi.fn(async () => {}),
     showInfo: vi.fn(),
     beginRename: vi.fn(),
     revealHost: vi.fn()
@@ -164,6 +167,12 @@ it('runs the host commands on the selected host', () => {
   }
   go('edit.copyHostList');
   expect(actions.copyHostList).toHaveBeenCalledOnce();
+  go('edit.copyHostListCsv');
+  expect(actions.copyHostListCsv).toHaveBeenCalledOnce();
+  go('edit.copyHostListJson');
+  expect(actions.copyHostListJson).toHaveBeenCalledOnce();
+  go('file.saveReport');
+  expect(actions.saveNetworkSurvey).toHaveBeenCalledOnce();
 });
 
 it('shows the pane, renames and reveals in an expanded window', () => {

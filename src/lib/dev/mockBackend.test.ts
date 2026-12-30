@@ -226,6 +226,20 @@ describe('app commands (inventory 4)', () => {
     );
   });
 
+  it('saves a network report and can fail', async () => {
+    const { backend } = setup('?speed=0');
+    await expect(backend.handle('save_network_report', { html: '<!doctype html><title>Survey</title>' })).resolves.toBe(
+      '/Users/example/Downloads/Lantenna Network Survey.html'
+    );
+    expect(backend.reports).toEqual(['<!doctype html><title>Survey</title>']);
+    await expect(setup('?speed=0').backend.handle('save_network_report', { html: 'plain' })).rejects.toBe(
+      'The report was not HTML'
+    );
+    await expect(
+      setup('?speed=0&fail=save').backend.handle('save_network_report', { html: '<!doctype html>' })
+    ).rejects.toBe('Permission denied');
+  });
+
   it('reports no update, an update, or a failed check', async () => {
     await expect(setup('?speed=0').backend.handle('check_self_update')).resolves.toBeNull();
     await expect(setup('?speed=0&update=1').backend.handle('check_self_update')).resolves.toMatchObject({ version: '1.1.0' });
