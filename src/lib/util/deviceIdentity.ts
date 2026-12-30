@@ -233,9 +233,24 @@ export function migrateLegacyRecords(legacy: LegacyUserData): DeviceRecords {
     }
   }
 
+  // A MAC seen in several stored snapshots is shared (a repeater answering
+  // for several addresses, or one NAS on two addresses). Two old entries
+  // must never become one record, so those addresses keep IP identities.
+  const snapshotMacCounts = new Map<string, number>();
+  for (const snapshot of snapshotsByIp.values()) {
+    const mac = normalizeMac(snapshot.fingerprint?.mac_address);
+    if (mac) snapshotMacCounts.set(mac, (snapshotMacCounts.get(mac) ?? 0) + 1);
+  }
+  const sharedSnapshotMacs = new Set(
+    [...snapshotMacCounts.entries()].filter(([, count]) => count > 1).map(([mac]) => mac)
+  );
+
   const idForIp = (ip: string): string | null => {
     if (!isIpv4(ip)) return null;
-    return macIdentityForHost(snapshotsByIp.get(ip)) ?? ipIdentity(ip);
+    const snapshot = snapshotsByIp.get(ip);
+    const mac = normalizeMac(snapshot?.fingerprint?.mac_address);
+    if (mac && !sharedSnapshotMacs.has(mac)) return `mac:${mac}`;
+    return ipIdentity(ip);
   };
 
   for (const ip of legacy.favoriteIps) {
@@ -363,12 +378,54 @@ export function reconcileRecords(input: DeviceRecords, presentHosts: readonly Ho
     if (isIpv4(host.ip) && !presentByIp.has(host.ip)) presentByIp.set(host.ip, host);
   }
 
+  // A MAC identity is only usable while exactly one present host has it.
+  // When several share a MAC (a repeater in its usual mode, a NAS on two
+  // addresses), only an existing mac record keeps its identity at its last
+  // known address; the others stay IP keyed and are never promoted to the
+  // shared MAC.
+  const hostsByMac = new Map<string, Host[]>();
   for (const host of presentByIp.values()) {
     const macId = macIdentityForHost(host);
     if (!macId) continue;
-    const oldId = ipIdentity(host.ip);
-    if (oldId !== macId && identityInRecords(records, oldId)) {
-      renameIdentity(records, oldId, macId);
+    const group = hostsByMac.get(macId) ?? [];
+    group.push(host);
+    hostsByMac.set(macId, group);
+  }
+
+  const resolvedIdByIp = new Map<string, string>();
+  for (const host of presentByIp.values()) resolvedIdByIp.set(host.ip, ipIdentity(host.ip));
+
+  for (const [macId, hosts] of hostsByMac) {
+    if (hosts.length === 1) {
+      const host = hosts[0]!;
+      const oldId = ipIdentity(host.ip);
+      if (oldId !== macId && identityInRecords(records, oldId)) {
+        renameIdentity(records, oldId, macId);
+      }
+      resolvedIdByIp.set(host.ip, macId);
+      continue;
+    }
+
+    let keeper: Host | undefined;
+    if (identityInRecords(records, macId)) {
+      const lastIp =
+        records.lastKnownIps[macId] ?? records.favoriteSnapshots[macId]?.ip ?? null;
+      if (lastIp) {
+        const candidate = presentByIp.get(lastIp);
+        if (candidate && macIdentityForHost(candidate) === macId) keeper = candidate;
+      }
+    }
+
+    for (const host of hosts) {
+      if (host === keeper) {
+        const oldId = ipIdentity(host.ip);
+        if (oldId !== macId && identityInRecords(records, oldId)) {
+          renameIdentity(records, oldId, macId);
+        }
+        resolvedIdByIp.set(host.ip, macId);
+      } else {
+        resolvedIdByIp.set(host.ip, ipIdentity(host.ip));
+      }
     }
   }
 
@@ -381,7 +438,7 @@ export function reconcileRecords(input: DeviceRecords, presentHosts: readonly Ho
   const presentIdentityByIp = new Map<string, string>();
   const presentIdentities = new Set<string>();
   for (const host of presentByIp.values()) {
-    const id = identityForHost(host);
+    const id = resolvedIdByIp.get(host.ip) ?? ipIdentity(host.ip);
     presentIdentityByIp.set(host.ip, id);
     presentIdentities.add(id);
     if (favoriteSet.has(id)) snapshots[id] = host;

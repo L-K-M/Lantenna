@@ -452,7 +452,8 @@ function createScanStore() {
     const favorites = new Set(records.favoriteIds);
     const snapshots: Record<string, Host> = {};
     for (const host of state.hosts) {
-      if (favorites.has(identityForHost(host))) snapshots[host.ip] = host;
+      const id = identitiesByIp.get(host.ip) ?? identityForHost(host);
+      if (favorites.has(id)) snapshots[host.ip] = host;
     }
     return snapshots;
   }

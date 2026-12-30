@@ -132,6 +132,32 @@ describe('legacy migration', () => {
     expect(records.hiddenIds).toEqual(['ip:192.168.1.6']);
     expect(records.customNames['ip:192.168.1.7']).toBe('Laptop');
   });
+
+  it('does not merge two old entries whose snapshots share one MAC', () => {
+    const shared = '02:11:22:33:44:55';
+    const a = host('192.168.1.31', shared);
+    const c = host('192.168.1.33', shared);
+    const records = migrateLegacyRecords({
+      favoriteIps: ['192.168.1.31', '192.168.1.33'],
+      favoriteHosts: { '192.168.1.31': a, '192.168.1.33': c },
+      hiddenIps: ['192.168.1.33'],
+      customNames: { '192.168.1.31': 'Printer', '192.168.1.32': 'Living Room TV' }
+    });
+
+    expect(records.favoriteIds).toEqual(['ip:192.168.1.31', 'ip:192.168.1.33']);
+    expect(records.customNames).toEqual({
+      'ip:192.168.1.31': 'Printer',
+      'ip:192.168.1.32': 'Living Room TV'
+    });
+
+    const result = reconcileRecords(records, [a, host('192.168.1.32', shared), c]);
+    expect(result.favoriteIps).toEqual(['192.168.1.31', '192.168.1.33']);
+    expect(result.hiddenIps).toEqual(['192.168.1.33']);
+    expect(result.customNames).toEqual({
+      '192.168.1.31': 'Printer',
+      '192.168.1.32': 'Living Room TV'
+    });
+  });
 });
 
 describe('reconcileRecords', () => {
@@ -204,6 +230,87 @@ describe('reconcileRecords', () => {
     const free = reconcileRecords(result.records, []);
     expect(free.staleFavoriteIps).toEqual(['192.168.1.10']);
     expect(free.customNames).toEqual({ '192.168.1.10': 'NAS' });
+  });
+
+  it('keeps one shared-MAC device identifiable at its last known address', () => {
+    const shared = '02:11:22:33:44:55';
+    const h31 = host('192.168.1.31', shared);
+    const h32 = host('192.168.1.32', shared);
+    const h33 = host('192.168.1.33', shared);
+    const records = migrateLegacyRecords({
+      favoriteIps: ['192.168.1.31'],
+      favoriteHosts: { '192.168.1.31': h31 },
+      hiddenIps: ['192.168.1.33'],
+      customNames: { '192.168.1.31': 'Printer', '192.168.1.32': 'Living Room TV' }
+    });
+
+    const result = reconcileRecords(records, [h31, h32, h33]);
+    expect(result.favoriteIps).toEqual(['192.168.1.31']);
+    expect(result.hiddenIps).toEqual(['192.168.1.33']);
+    expect(result.customNames).toEqual({
+      '192.168.1.31': 'Printer',
+      '192.168.1.32': 'Living Room TV'
+    });
+    expect(result.identitiesByIp['192.168.1.31']).toBe('mac:02:11:22:33:44:55');
+    expect(result.identitiesByIp['192.168.1.32']).toBe('ip:192.168.1.32');
+    expect(result.identitiesByIp['192.168.1.33']).toBe('ip:192.168.1.33');
+  });
+
+  it('does not give a later repeater the labels of other devices sharing its MAC', () => {
+    const shared = '02:11:22:33:44:55';
+    const repeater = host('192.168.1.2', shared, 'ap');
+    const h31 = host('192.168.1.31', shared);
+    const h32 = host('192.168.1.32', shared);
+    const id = identityForHost(repeater);
+    const records = {
+      favoriteIds: [id],
+      hiddenIds: [],
+      customNames: { [id]: 'Repeater' },
+      favoriteSnapshots: { [id]: repeater },
+      lastKnownIps: { [id]: '192.168.1.2' }
+    };
+
+    const joined = reconcileRecords(records, [repeater, h31, h32]);
+    expect(joined.favoriteIps).toEqual(['192.168.1.2']);
+    expect(joined.customNames).toEqual({ '192.168.1.2': 'Repeater' });
+    expect(joined.identitiesByIp['192.168.1.31']).toBe('ip:192.168.1.31');
+    expect(joined.identitiesByIp['192.168.1.32']).toBe('ip:192.168.1.32');
+
+    const labeled = reconcileRecords(
+      {
+        ...joined.records,
+        favoriteIds: [...joined.records.favoriteIds, 'ip:192.168.1.31'],
+        hiddenIds: ['ip:192.168.1.32'],
+        customNames: { ...joined.records.customNames, 'ip:192.168.1.31': 'Plug' },
+        lastKnownIps: {
+          ...joined.records.lastKnownIps,
+          'ip:192.168.1.31': '192.168.1.31',
+          'ip:192.168.1.32': '192.168.1.32'
+        }
+      },
+      [repeater, h31, h32]
+    );
+    expect(labeled.favoriteIps).toEqual(['192.168.1.2', '192.168.1.31']);
+    expect(labeled.customNames).toEqual({
+      '192.168.1.2': 'Repeater',
+      '192.168.1.31': 'Plug'
+    });
+    expect(labeled.hiddenIps).toEqual(['192.168.1.32']);
+
+    // The plug stops sharing the repeater's MAC and shows its own.
+    const own = {
+      ...h31,
+      fingerprint: { ...h31.fingerprint!, mac_address: 'AA:BB:CC:DD:EE:31', oui: 'AA:BB:CC' }
+    };
+    const left = reconcileRecords(labeled.records, [repeater, h32, own]);
+    expect(left.identitiesByIp['192.168.1.31']).toBe('mac:AA:BB:CC:DD:EE:31');
+    expect(left.favoriteIps).toEqual(['192.168.1.2', '192.168.1.31']);
+    expect(left.customNames).toEqual({
+      '192.168.1.2': 'Repeater',
+      '192.168.1.31': 'Plug'
+    });
+    expect(left.records.favoriteIds).toContain('mac:AA:BB:CC:DD:EE:31');
+    expect(left.records.favoriteIds).not.toContain('ip:192.168.1.31');
   });
 
   it('moves a locally administered MAC identity across addresses too', () => {
