@@ -216,7 +216,7 @@ For Windows host identification:
 |-----------|------|-------------|
 | Port profiles | `scanner.rs` | `ports_for_profile()` function |
 | Heuristic inference | `scanner.rs` | `infer_device_profile()` function |
-| Banner grabbing | `scanner.rs` | `grab_banner_for_port()`, `grab_ssh_banner()`, etc. |
+| Banner grabbing | `scanner.rs` | `read_banner()`, `read_until()`, `parse_ssh_banner()`, `parse_http_server_banner()` |
 | mDNS parsing and name precedence | `announce.rs` | `parse_mdns_response()`, `mdns_display_name()`, `mdns_model()`, `sanitize_device_name()` |
 | NetBIOS, UPnP and HTTP title | `announce.rs` | `query_netbios_name()`, `fetch_upnp_description()`, `fetch_http_title()` |
 | mDNS sweep | `scanner.rs` | `sweep_mdns_services()`, `build_mdns_query()` |
