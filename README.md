@@ -128,9 +128,8 @@ Bundles for the host architecture are written below
 Every command is in the menu bar (on Linux, inside the window), and a host's
 commands are also in its contextual menu.
 
-- **Application menu** (the Apple menu on macOS, the antenna on Linux): About
-  Lantenna…, and Check for Updates…, which asks GitHub for the latest release
-  now.
+- **Lantenna** (on Linux the antenna at the left): About Lantenna…, and Check
+  for Updates…, which asks GitHub for the latest release now.
 - **File**: Close Window (⌘W).
 - **Edit**: Undo, Cut, Copy, Paste and Select All in text fields. With the list
   focused, Copy (⌘C) copies the selected host's IP address. Copy IP Address,
@@ -139,9 +138,9 @@ commands are also in its contextual menu.
   text, the cells as the list shows them. Find (⌘F) moves to the Find field.
 - **Scan**: Scan Network (⌘R) or Stop Scan (⌘.). Hosts found before you stop
   are kept. Below that, the interface to scan and the depth. Fast checks
-  common ports and finds hosts over TCP only. Balanced checks more ports and
-  also pings quiet addresses. Thorough also checks every port from 1 to 2048
-  and takes longest. Subnets with more than 4,096 addresses are sampled
+  common ports and does not ping. Balanced checks more ports and also pings
+  quiet addresses. Thorough also checks every port from 1 to 2048 and takes
+  longest. Subnets with more than 4,096 addresses are sampled
   evenly.
 - **Host**: Open (⌘O) opens the host's web page, file server, remote login or
   screen sharing, whichever it offers first; the entries below Open choose
