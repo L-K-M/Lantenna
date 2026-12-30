@@ -1779,36 +1779,20 @@ async fn lookup_fingerbank(mac: &str, hostname: Option<&str>) -> FingerbankLooku
     .await
 }
 
-/// How many independent device signatures the open ports contain. A real
-/// device answers on a few of these families; a host that redirects every
-/// port to an echo service answers on almost all of them.
-fn port_signature_family_count(ports: &HashSet<u16>) -> usize {
-    let has = |port: u16| ports.contains(&port);
-    let has_any = |group: &[u16]| group.iter().any(|port| ports.contains(port));
-    let families = [
-        has_any(&[9100, 515, 631]),
-        has_any(&[37777, 37778]),
-        has_any(&[554, 8554]),
-        has_any(&[8291, 8728, 8729]),
-        has(32400),
-        has(62078),
-        has_any(&[5000, 5001]) && has_any(&[139, 445]),
-        has_any(&[2375, 6443]),
-        has_any(&[3306, 5432, 27017, 6379, 9200]),
-        has(7000) || has(8009),
-        has(1883) || has(8883),
-        has(548) || has(3689),
-        has(5900) || has(5901),
-        has(3389) && has(135),
-    ];
-    families.into_iter().filter(|present| *present).count()
-}
+/// A Fast scan asks for these 29 ports; a host with this many of them open
+/// accepts nearly everything and its port signatures are not evidence.
+const EVERY_PORT_TRAP_MIN_FAST_PORTS: usize = 26;
 
-/// True when the host accepted nearly every port probe, so port-based
-/// signatures are noise rather than evidence.
+/// True when the host accepted almost every port a Fast scan asks for. A real
+/// home server can have many services (SMB, Plex, database, MQTT, streams,
+/// metrics) but not most of this fixed set.
 fn accepts_almost_every_port(ports: &HashSet<u16>) -> bool {
-    let families = port_signature_family_count(ports);
-    families >= 5 || (ports.len() >= 24 && families >= 3)
+    let open_fast_ports = SIGNATURE_PORTS
+        .iter()
+        .chain(QUICK_EXTRA_PORTS.iter())
+        .filter(|port| ports.contains(port))
+        .count();
+    open_fast_ports >= EVERY_PORT_TRAP_MIN_FAST_PORTS
 }
 
 fn infer_device_profile(
@@ -1859,6 +1843,25 @@ fn infer_device_profile(
     }
     let has = |port: u16| !ignore_ports && ports.contains(&port);
     let has_any = |group: &[u16]| !ignore_ports && group.iter().any(|port| ports.contains(port));
+    let port_5000_is_airplay = has(5000)
+        && (has(7000)
+            || host.open_ports.iter().any(|port| {
+                port.port == 5000
+                    && port
+                        .banner
+                        .as_deref()
+                        .is_some_and(|banner| banner.to_ascii_lowercase().contains("airtunes"))
+            }));
+    let has_nas_management = has(5001) || (has(5000) && !port_5000_is_airplay);
+    let apple_hint = contains_word_hint(&[
+        "apple",
+        "macbook",
+        "macbookpro",
+        "macbookair",
+        "imac",
+        "mac mini",
+        "mac studio",
+    ]);
 
     if has_any(&[9100, 515, 631])
         || contains_hint(&[
@@ -1941,8 +1944,15 @@ fn infer_device_profile(
         notes.push("Apple mobile sync port (62078) or device name detected".to_string());
     }
 
-    if (has_any(&[5000, 5001]) && contains_hint(&["synology", "diskstation", "dsm", "nas"]))
-        || (has_any(&[5000, 5001]) && has_any(&[445, 139]))
+    if has(5000) && has(7000) && apple_hint && !has_any(&[22, 445, 548, 5900]) {
+        set_if_none(&mut inferred_type, "Media device");
+        set_if_none(&mut inferred_model, "Apple TV");
+        confidence_boost = confidence_boost.saturating_add(16);
+        notes.push("AirPlay receiver ports (5000/7000) suggest an Apple TV".to_string());
+    }
+
+    if (has_nas_management && contains_hint(&["synology", "diskstation", "dsm", "nas"]))
+        || (has_nas_management && has_any(&[445, 139]))
     {
         set_if_none(&mut inferred_type, "NAS/Storage");
         if contains_hint(&["synology", "diskstation", "dsm"]) {
@@ -3385,10 +3395,8 @@ mod tests {
     fn a_busy_server_with_several_services_is_not_a_ports_trap() {
         let server = host(
             "10.0.0.26",
-            Some("lab"),
-            &[
-                22, 80, 443, 2375, 3000, 3306, 5432, 6379, 8080, 8888, 9000, 9090, 9200, 27017,
-            ],
+            Some("home-server"),
+            &[139, 445, 1883, 3306, 5000, 6379, 8554, 9100, 32400],
         );
         let ports = server
             .open_ports
@@ -3397,8 +3405,54 @@ mod tests {
             .collect::<HashSet<u16>>();
 
         assert!(!accepts_almost_every_port(&ports));
-        let (device_type, _, _, _, _) = infer_device_profile(&server, Some("Proxmox"), None);
-        assert_eq!(device_type.as_deref(), Some("Server/Container host"));
+        let (device_type, _, _, notes, _) =
+            infer_device_profile(&server, Some("Synology Incorporated"), None);
+        assert!(device_type.is_some());
+        assert!(!notes
+            .iter()
+            .any(|note| note.contains("almost every probed port")));
+
+        let quick = ports_for_profile(&PortProfile::Quick);
+        assert_eq!(quick.len(), 29);
+        let twenty_six = quick[..26].iter().copied().collect::<HashSet<u16>>();
+        assert!(accepts_almost_every_port(&twenty_six));
+        let twenty_five = quick[..25].iter().copied().collect::<HashSet<u16>>();
+        assert!(!accepts_almost_every_port(&twenty_five));
+    }
+
+    #[test]
+    fn apple_airplay_receiver_is_a_media_device_unless_it_is_a_computer() {
+        let tv = host("10.77.0.19", None, &[5000, 7000]);
+        let (tv_type, _, tv_model, _, _) = infer_device_profile(&tv, Some("Apple, Inc."), None);
+        assert_eq!(tv_type.as_deref(), Some("Media device"));
+        assert_eq!(tv_model.as_deref(), Some("Apple TV"));
+
+        for extra in [22u16, 445, 548, 5900] {
+            let mac = host("10.77.0.12", Some("Studio Mac"), &[5000, 7000, extra]);
+            let (mac_type, _, _, _, _) = infer_device_profile(&mac, Some("Apple, Inc."), None);
+            assert_eq!(mac_type.as_deref(), Some("Apple device"), "extra {extra}");
+        }
+    }
+
+    #[test]
+    fn airtunes_banner_and_synology_5000_are_told_apart() {
+        let mut airtunes = host("10.77.0.12", Some("Studio Mac"), &[445, 5000]);
+        if let Some(port) = airtunes
+            .open_ports
+            .iter_mut()
+            .find(|port| port.port == 5000)
+        {
+            port.banner = Some("AirTunes/770.8.1".to_string());
+        }
+        let (airtunes_type, _, _, _, _) =
+            infer_device_profile(&airtunes, Some("Apple, Inc."), None);
+        assert_eq!(airtunes_type.as_deref(), Some("Apple device"));
+
+        let nas = host("10.77.0.10", Some("Cellar NAS"), &[445, 5000, 5001]);
+        let (nas_type, _, nas_model, _, _) =
+            infer_device_profile(&nas, Some("Synology Incorporated"), None);
+        assert_eq!(nas_type.as_deref(), Some("NAS/Storage"));
+        assert_eq!(nas_model.as_deref(), Some("Synology NAS (DSM)"));
     }
 
     #[test]

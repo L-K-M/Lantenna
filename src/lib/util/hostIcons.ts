@@ -23,13 +23,6 @@ function includesAny(haystack: string, needles: string[]): boolean {
   return needles.some((needle) => haystack.includes(needle));
 }
 
-/** Whole-word or whole-phrase match on text already normalized to lowercase
- * words separated by single spaces. */
-function includesAnyPhrase(haystack: string, needles: string[]): boolean {
-  const padded = ` ${haystack} `;
-  return needles.some((needle) => padded.includes(` ${needle} `));
-}
-
 function normalizeHintText(value: string): string {
   return value
     .toLowerCase()
@@ -42,40 +35,11 @@ function isWindowsLike(os: string): boolean {
 }
 
 function isMacLike(os: string): boolean {
-  return includesAny(os, ['mac', 'darwin', 'os x', 'apple os']);
-}
-
-function isMobileOs(os: string): boolean {
-  return includesAnyPhrase(os, ['ios', 'ipados', 'android']);
+  return includesAny(os, ['mac', 'darwin', 'os x', 'ios']);
 }
 
 function isLinuxLike(os: string): boolean {
   return includesAny(os, ['linux', 'ubuntu', 'debian', 'fedora', 'centos', 'arch', 'red hat', 'unix', 'bsd']);
-}
-
-/** True when a host accepted nearly every port probe (the trap device), so
- * one open port says nothing about what the device is. Mirrors
- * `accepts_almost_every_port` in scanner.rs. */
-function acceptsAlmostEveryPort(host: Host): boolean {
-  const ports = new Set(host.open_ports.map((port) => port.port));
-  const hasAny = (group: number[]) => group.some((port) => ports.has(port));
-  const families = [
-    hasAny([9100, 515, 631]),
-    hasAny([37777, 37778]),
-    hasAny([554, 8554]),
-    hasAny([8291, 8728, 8729]),
-    ports.has(32400),
-    ports.has(62078),
-    hasAny([5000, 5001]) && hasAny([139, 445]),
-    hasAny([2375, 6443]),
-    hasAny([3306, 5432, 27017, 6379, 9200]),
-    ports.has(7000) || ports.has(8009),
-    hasAny([1883, 8883]),
-    hasAny([548, 3689]),
-    hasAny([5900, 5901]),
-    ports.has(3389) && ports.has(135)
-  ].filter(Boolean).length;
-  return families >= 5 || (host.open_ports.length >= 24 && families >= 3);
 }
 
 /**
@@ -89,60 +53,40 @@ export function getHostIcon(host: Host, customName: string): IconInfo {
   const modelHints = normalizeHintText(`${fp?.model_guess || ''} ${fp?.vendor || ''} ${fp?.manufacturer || ''}`);
   const os = normalizeHintText(fp?.os_guess || '');
   const allHints = `${nameHints} ${deviceType} ${modelHints} ${os}`;
-  const ignorePorts = acceptsAlmostEveryPort(host);
 
-  const hasRtspLikePort =
-    !ignorePorts &&
-    host.open_ports.some(
-      (port) =>
-        port.port === 554 ||
-        port.port === 8554 ||
-        (port.service || '').toLowerCase().includes('rtsp') ||
-        (port.service || '').toLowerCase().includes('onvif')
-    );
+  const hasRtspLikePort = host.open_ports.some(
+    (port) =>
+      port.port === 554 ||
+      port.port === 8554 ||
+      (port.service || '').toLowerCase().includes('rtsp') ||
+      (port.service || '').toLowerCase().includes('onvif')
+  );
 
-  // VNC alone is remote screen sharing, not a KVM appliance. Only IPMI and
-  // the device names below are evidence of a KVM.
-  const hasKvmLikePort =
-    !ignorePorts &&
-    host.open_ports.some(
-      (port) =>
-        port.port === 623 ||
-        (port.service || '').toLowerCase().includes('ipmi')
-    );
+  const hasKvmLikePort = host.open_ports.some(
+    (port) =>
+      [5900, 5901, 5902, 623].includes(port.port) ||
+      (port.service || '').toLowerCase().includes('vnc') ||
+      (port.service || '').toLowerCase().includes('ipmi')
+  );
 
   if (
     /\bcam\b/.test(nameHints) ||
-    includesAnyPhrase(allHints, [
-      'camera',
-      'webcam',
-      'ipcam',
-      'cctv',
-      'hikvision',
-      'reolink',
-      'dahua',
-      'axis',
-      'onvif'
-    ]) ||
+    includesAny(allHints, ['camera', 'webcam', 'ipcam', 'cctv', 'hikvision', 'reolink', 'dahua', 'axis', 'onvif']) ||
     hasRtspLikePort
   ) {
     return { src: cameraIcon, label: 'Camera', kind: 'camera' };
   }
 
-  if (
-    includesAnyPhrase(allHints, ['kvm', 'pikvm', 'ipkvm', 'ipmi', 'idrac', 'ilo', 'bmc']) ||
-    hasKvmLikePort
-  ) {
+  if (includesAny(allHints, ['kvm', 'pikvm', 'ipkvm', 'ipmi', 'idrac', 'ilo', 'bmc']) || hasKvmLikePort) {
     return { src: kvmIcon, label: 'KVM device', kind: 'kvm' };
   }
 
   if (
-    includesAnyPhrase(allHints, [
+    includesAny(allHints, [
       'rt ax',
       'rt ac',
       'rt be',
       'router',
-      'routeros',
       'gateway',
       'access point',
       'wifi',
@@ -161,80 +105,19 @@ export function getHostIcon(host: Host, customName: string): IconInfo {
     return { src: routerIcon, label: 'Network device', kind: 'router' };
   }
 
-  if (
-    includesAnyPhrase(allHints, [
-      'phone',
-      'mobile',
-      'tablet',
-      'iphone',
-      'ipad',
-      'pixel',
-      'galaxy',
-      'android'
-    ]) ||
-    isMobileOs(os)
-  ) {
+  if (includesAny(allHints, ['phone', 'mobile', 'tablet', 'iphone', 'ipad', 'pixel', 'galaxy'])) {
     return { src: mobileIcon, label: 'Mobile device', kind: 'mobile' };
   }
 
-  if (
-    includesAnyPhrase(allHints, [
-      'printer',
-      'laserjet',
-      'deskjet',
-      'officejet',
-      'epson',
-      'brother'
-    ])
-  ) {
+  if (includesAny(allHints, ['printer', 'laserjet', 'deskjet', 'officejet', 'epson', 'brother'])) {
     return { src: printerIcon, label: 'Printer', kind: 'printer' };
   }
 
-  if (
-    includesAnyPhrase(allHints, [
-      'tv',
-      'appletv',
-      'apple tv',
-      'chromecast',
-      'roku',
-      'fire tv',
-      'media',
-      'speaker',
-      'airplay'
-    ])
-  ) {
+  if (includesAny(allHints, ['tv', 'appletv', 'apple tv', 'chromecast', 'roku', 'fire tv', 'media'])) {
     return { src: mediaIcon, label: 'TV / media device', kind: 'media' };
   }
 
-  if (
-    includesAnyPhrase(allHints, ['nas', 'synology', 'qnap', 'truenas', 'freenas', 'storage']) ||
-    includesAny(allHints, ['diskstation'])
-  ) {
-    return { src: serverIcon, label: 'Server / storage', kind: 'server' };
-  }
-
-  if (
-    includesAnyPhrase(allHints, [
-      'iot',
-      'smart',
-      'esphome',
-      'tasmota',
-      'shelly',
-      'zigbee',
-      'zwave',
-      'homekit'
-    ])
-  ) {
-    return { src: iotIcon, label: 'IoT device', kind: 'iot' };
-  }
-
-  const appleHints = `${nameHints} ${modelHints}`;
-  if (
-    includesAny(appleHints, ['macbook', 'imac', 'mac mini', 'mac studio', 'mac pro']) ||
-    includesAnyPhrase(appleHints, ['mac', 'macbookpro', 'macbookair', 'macmini', 'macstudio']) ||
-    includesAnyPhrase(deviceType, ['apple']) ||
-    includesAnyPhrase(modelHints, ['apple'])
-  ) {
+  if (includesAny(nameHints, ['macbook', 'imac', 'mac mini', 'mac studio']) || /\bmac\b/.test(nameHints)) {
     return { src: pcMacIcon, label: 'Apple host', kind: 'pc-mac' };
   }
 
@@ -243,6 +126,14 @@ export function getHostIcon(host: Host, customName: string): IconInfo {
     isWindowsLike(os)
   ) {
     return { src: pcWindowsIcon, label: 'Windows workstation/server', kind: 'pc-windows' };
+  }
+
+  if (includesAny(allHints, ['nas', 'synology', 'qnap', 'truenas', 'freenas', 'storage'])) {
+    return { src: serverIcon, label: 'Server / storage', kind: 'server' };
+  }
+
+  if (includesAny(allHints, ['iot', 'smart', 'esphome', 'tasmota', 'shelly', 'zigbee', 'zwave'])) {
+    return { src: iotIcon, label: 'IoT device', kind: 'iot' };
   }
 
   if (isWindowsLike(os)) {
@@ -255,6 +146,10 @@ export function getHostIcon(host: Host, customName: string): IconInfo {
 
   if (isLinuxLike(os)) {
     return { src: pcLinuxIcon, label: 'Linux host', kind: 'pc-linux' };
+  }
+
+  if (includesAny(os, ['android'])) {
+    return { src: mobileIcon, label: 'Android host', kind: 'mobile' };
   }
 
   return { src: pcGenericIcon, label: 'Unknown host', kind: 'pc-generic' };
