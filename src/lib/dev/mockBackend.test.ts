@@ -219,9 +219,12 @@ describe('app commands (inventory 4)', () => {
   });
 
   it('wakes a valid MAC address, and can fail', async () => {
-    await expect(setup('?speed=0').backend.handle('wake_host', { mac: '58:FD:B1:3C:77:0E' })).resolves.toBeNull();
-    await expect(setup('?speed=0').backend.handle('wake_host', { mac: 'nope' })).rejects.toBe("Invalid MAC address 'nope'");
-    await expect(setup('?speed=0&fail=wake').backend.handle('wake_host', { mac: '58-FD-B1-3C-77-0E' })).rejects.toBe(
+    const ip = '192.168.1.31';
+    await expect(setup('?speed=0').backend.handle('wake_host', { mac: '58:FD:B1:3C:77:0E', ip })).resolves.toBeNull();
+    await expect(setup('?speed=0').backend.handle('wake_host', { mac: 'nope', ip })).rejects.toBe(
+      "Invalid MAC address 'nope'"
+    );
+    await expect(setup('?speed=0&fail=wake').backend.handle('wake_host', { mac: '58-FD-B1-3C-77:0E', ip })).rejects.toBe(
       'Failed to enable UDP broadcast'
     );
   });
@@ -230,7 +233,7 @@ describe('app commands (inventory 4)', () => {
     const mac = '58:FD:B1:3C:77:0E';
     const refused = ' is not on a network this computer is connected to';
 
-    // The home /24, the wired /16, and a window that sends no address.
+    // The home /24 and the wired /16.
     await expect(setup('?speed=0').backend.handle('wake_host', { mac, ip: '192.168.1.31' })).resolves.toBeNull();
     await expect(setup('?speed=0').backend.handle('wake_host', { mac, ip: '10.20.9.9' })).resolves.toBeNull();
 

@@ -611,11 +611,9 @@ export class MockBackend {
         if (!/^[0-9a-f]{2}([:-][0-9a-f]{2}){5}$/i.test(mac)) throw `Invalid MAC address '${mac}'`;
         // As wol.rs: the packet goes onto the network holding the address, and
         // an address on no connected network is refused rather than sent into the void.
-        if (args.ip !== undefined) {
-          const ip = String(args.ip);
-          if (!isIpv4(ip)) throw `Invalid IPv4 address '${ip}'`;
-          if (!onConnectedNetwork(ip, this.interfaces())) throw `${ip} is not on a network this computer is connected to`;
-        }
+        const ip = String(args.ip ?? '');
+        if (!isIpv4(ip)) throw `Invalid IPv4 address '${ip}'`;
+        if (!onConnectedNetwork(ip, this.interfaces())) throw `${ip} is not on a network this computer is connected to`;
         await this.sleep(250);
         if (fail.has('wake')) throw 'Failed to enable UDP broadcast';
         return null;

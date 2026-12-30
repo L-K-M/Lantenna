@@ -8,22 +8,17 @@ use tokio::net::UdpSocket;
 
 const WOL_PORT: u16 = 9;
 
-/// Sends a Wake-on-LAN magic packet for the given MAC address onto every
-/// private network this computer is on: for a caller that does not know the
-/// device's address, as the window of an older version of the app does.
-pub async fn send_magic_packet(mac: &str) -> Result<()> {
-    send_magic_packet_to(mac, None).await
-}
+/// One datagram tried: `Ok` when it left this computer.
+type Attempt = Result<(), anyhow::Error>;
 
 /// Sends a Wake-on-LAN magic packet for the given MAC address onto the
 /// network that holds `ip`, from this computer's address on that network.
 /// A broadcast reaches only the devices on a directly connected network.
 /// Sent to `255.255.255.255` from an unbound socket, it leaves by the default
 /// route, which with a VPN or a second network is another network than the
-/// device's. Without an address the packet goes onto every private network
-/// that has a broadcast. The device must have WoL enabled in its firmware/OS
-/// for this to have any effect.
-pub async fn send_magic_packet_to(mac: &str, ip: Option<Ipv4Addr>) -> Result<()> {
+/// device's. An error only when no datagram left at all. The device must
+/// have WoL enabled in its firmware/OS for this to have any effect.
+pub async fn send_magic_packet(mac: &str, ip: Ipv4Addr) -> Result<()> {
     // The address is checked first, so a wrong one is reported whatever the
     // networks are.
     let octets = parse_mac_octets(mac).with_context(|| format!("Invalid MAC address '{}'", mac))?;
@@ -31,39 +26,54 @@ pub async fn send_magic_packet_to(mac: &str, ip: Option<Ipv4Addr>) -> Result<()>
     let networks = wake_networks(&interfaces, ip)?;
 
     let packet = build_magic_packet(octets);
+    let mut attempts = Vec::new();
     for interface in networks {
-        send_on(interface, &packet).await?;
+        attempts.extend(send_on(interface, &packet).await);
+    }
+
+    for failure in outcome(attempts)? {
+        log::debug!("wake-up packet not sent: {failure:#}");
     }
 
     Ok(())
 }
 
 /// The interfaces a wake-up packet for `ip` leaves by: those whose network
-/// holds the address. Without an address, every private network. An error
-/// names an address that is on none of them, so nobody is told a packet was
-/// sent that cannot reach the device.
-fn wake_networks(
-    interfaces: &[NetworkInterface],
-    ip: Option<Ipv4Addr>,
-) -> Result<Vec<&NetworkInterface>> {
+/// holds the address. An error names an address that is on none of them, so
+/// nobody is told a packet was sent that cannot reach the device.
+fn wake_networks(interfaces: &[NetworkInterface], ip: Ipv4Addr) -> Result<Vec<&NetworkInterface>> {
     let networks = interfaces
         .iter()
-        .filter(|interface| {
-            network_of(interface).is_some_and(|network| match ip {
-                Some(ip) => network.contains(&ip),
-                None => network.network().is_private(),
-            })
-        })
+        .filter(|interface| network_of(interface).is_some_and(|network| network.contains(&ip)))
         .collect::<Vec<_>>();
 
     if networks.is_empty() {
-        match ip {
-            Some(ip) => bail!("{ip} is not on a network this computer is connected to"),
-            None => bail!("This computer is on no network a wake-up packet can be sent on"),
-        }
+        bail!("{ip} is not on a network this computer is connected to");
     }
 
     Ok(networks)
+}
+
+/// What the tries amount to. With a datagram gone, the failures that did not
+/// matter; with none gone, the first error. A failure after a success must
+/// not be an error: the device is already starting, and the limited
+/// broadcast can be the one the system refuses.
+fn outcome(attempts: Vec<Attempt>) -> Result<Vec<anyhow::Error>> {
+    let mut sent = false;
+    let mut failures = Vec::new();
+    for attempt in attempts {
+        match attempt {
+            Ok(()) => sent = true,
+            Err(error) => failures.push(error),
+        }
+    }
+
+    if !sent {
+        // A network was chosen, so there was a try.
+        return Err(failures.into_iter().next().expect("at least one try"));
+    }
+
+    Ok(failures)
 }
 
 /// The interface's IPv4 network, when a broadcast can reach the other hosts
@@ -75,37 +85,53 @@ fn network_of(interface: &NetworkInterface) -> Option<Ipv4Net> {
 }
 
 /// Sends the packet from this computer's address on `interface` to the
-/// network's broadcast address, then to the limited broadcast address.
-/// The socket is bound to that address, so both leave by `interface`. The
-/// network's own address cannot leave the network; the limited one follows
-/// for a device whose netmask is set wrong, which drops a packet to the
-/// network's last address but takes the limited broadcast.
-async fn send_on(interface: &NetworkInterface, packet: &[u8]) -> Result<()> {
-    let address = Ipv4Addr::from_str(&interface.ip)
-        .with_context(|| format!("Invalid IPv4 address '{}'", interface.ip))?;
-    let network = network_of(interface)
-        .with_context(|| format!("{} has no broadcast address", interface.name))?;
+/// network's broadcast address and then to the limited broadcast address,
+/// from the same socket: bound to that address, both stay on `interface`.
+async fn send_on(interface: &NetworkInterface, packet: &[u8]) -> Vec<Attempt> {
+    let setup = async {
+        let address = Ipv4Addr::from_str(&interface.ip)
+            .with_context(|| format!("Invalid IPv4 address '{}'", interface.ip))?;
+        let network = network_of(interface)
+            .with_context(|| format!("{} has no broadcast address", interface.name))?;
 
-    let socket = UdpSocket::bind(SocketAddr::from((address, 0)))
-        .await
-        .with_context(|| {
-            format!(
-                "Failed to bind UDP socket for Wake-on-LAN on {}",
-                interface.name
-            )
-        })?;
-    socket
-        .set_broadcast(true)
-        .context("Failed to enable UDP broadcast")?;
-
-    for destination in [network.broadcast(), Ipv4Addr::BROADCAST] {
-        socket
-            .send_to(packet, SocketAddr::from((destination, WOL_PORT)))
+        let socket = UdpSocket::bind(SocketAddr::from((address, 0)))
             .await
-            .context("Failed to send Wake-on-LAN magic packet")?;
+            .with_context(|| {
+                format!(
+                    "Failed to bind UDP socket for Wake-on-LAN on {}",
+                    interface.name
+                )
+            })?;
+        socket
+            .set_broadcast(true)
+            .context("Failed to enable UDP broadcast")?;
+
+        Ok((socket, network))
+    };
+
+    // Nothing could be tried on this network: one failure stands for both datagrams.
+    let (socket, network) = match setup.await {
+        Ok(ready) => ready,
+        Err(error) => return vec![Err(error)],
+    };
+
+    let mut attempts = Vec::with_capacity(2);
+    for destination in [network.broadcast(), Ipv4Addr::BROADCAST] {
+        attempts.push(
+            socket
+                .send_to(packet, SocketAddr::from((destination, WOL_PORT)))
+                .await
+                .map(|_| ())
+                .with_context(|| {
+                    format!(
+                        "Failed to send the wake-up packet to {destination} from {}",
+                        interface.name
+                    )
+                }),
+        );
     }
 
-    Ok(())
+    attempts
 }
 
 fn parse_mac_octets(mac: &str) -> Option<[u8; 6]> {
@@ -198,7 +224,7 @@ mod tests {
 
     /** (name, broadcast address) of the networks a packet for `ip` leaves by. */
     fn routes(interfaces: &[NetworkInterface], ip: [u8; 4]) -> Vec<(String, Ipv4Addr)> {
-        wake_networks(interfaces, Some(address(ip)))
+        wake_networks(interfaces, address(ip))
             .expect("a connected network")
             .iter()
             .map(|interface| {
@@ -210,10 +236,14 @@ mod tests {
             .collect()
     }
 
-    fn refusal(interfaces: &[NetworkInterface], ip: Option<Ipv4Addr>) -> String {
-        wake_networks(interfaces, ip)
+    fn refusal(interfaces: &[NetworkInterface], ip: [u8; 4]) -> String {
+        wake_networks(interfaces, address(ip))
             .expect_err("no network")
             .to_string()
+    }
+
+    fn failure(text: &str) -> Attempt {
+        Err(anyhow::anyhow!("{text}"))
     }
 
     #[test]
@@ -225,7 +255,7 @@ mod tests {
             vec![("en0".to_string(), address([192, 168, 1, 255]))]
         );
         assert_eq!(
-            refusal(&interfaces, Some(address([192, 168, 2, 31]))),
+            refusal(&interfaces, [192, 168, 2, 31]),
             "192.168.2.31 is not on a network this computer is connected to"
         );
     }
@@ -240,7 +270,7 @@ mod tests {
             vec![("en0".to_string(), address([10, 1, 15, 255]))]
         );
         assert_eq!(
-            refusal(&interfaces, Some(address([10, 1, 16, 1]))),
+            refusal(&interfaces, [10, 1, 16, 1]),
             "10.1.16.1 is not on a network this computer is connected to"
         );
     }
@@ -253,12 +283,8 @@ mod tests {
         ];
 
         assert_eq!(
-            refusal(&interfaces, Some(address([10, 9, 9, 3]))),
+            refusal(&interfaces, [10, 9, 9, 3]),
             "10.9.9.3 is not on a network this computer is connected to"
-        );
-        assert_eq!(
-            refusal(&interfaces, None),
-            "This computer is on no network a wake-up packet can be sent on"
         );
     }
 
@@ -299,21 +325,27 @@ mod tests {
     }
 
     #[test]
-    fn without_an_address_every_private_network_with_a_broadcast_is_used() {
-        let interfaces = [
-            lan("docker0", [172, 17, 0, 1], 16, false),
-            lan("en0", [192, 168, 1, 23], 24, true),
-            lan("ppp0", [203, 0, 113, 7], 24, false),
-            lan("wg0", [10, 99, 0, 2], 32, true),
-        ];
+    fn a_failure_after_a_success_is_not_an_error() {
+        // The limited broadcast finds no route; the network's own went out.
+        let failures = outcome(vec![Ok(()), failure("no route")]).expect("a datagram left");
 
-        let names = wake_networks(&interfaces, None)
-            .expect("private networks")
-            .iter()
-            .map(|interface| interface.name.as_str())
-            .collect::<Vec<_>>();
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0].to_string(), "no route");
+    }
 
-        // Not the public network, not the VPN's /32.
-        assert_eq!(names, vec!["docker0", "en0"]);
+    #[test]
+    fn a_failure_before_a_success_is_not_an_error() {
+        // The first interface is down; the second takes both datagrams.
+        let failures = outcome(vec![failure("bind"), Ok(()), Ok(())]).expect("a datagram left");
+
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0].to_string(), "bind");
+    }
+
+    #[test]
+    fn with_no_datagram_gone_the_first_error_is_reported() {
+        let error = outcome(vec![failure("first"), failure("second")]).expect_err("nothing left");
+
+        assert_eq!(error.to_string(), "first");
     }
 }
