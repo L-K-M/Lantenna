@@ -3877,7 +3877,7 @@ mod tests {
             &[22, 445, 5000, 5900, 7000],
         );
         let storage = Arc::new(Storage::in_memory());
-        let pending = Arc::new(Mutex::new(HashMap::new()));
+        let pending = Arc::new(Mutex::new(PendingVendorLookups::default()));
 
         let (fingerprint, _) =
             build_fingerprint(&studio_mac, None, &services, None, &storage, pending).await;
