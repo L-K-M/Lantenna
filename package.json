@@ -24,7 +24,7 @@
   "license": "MIT",
   "dependencies": {
     "@tauri-apps/api": "^2",
-    "osmium-ui": "github:L-K-M/osmium-ui#38da138e37efab8377b6b30ad0b4a47854de0748"
+    "osmium-ui": "github:L-K-M/osmium-ui#d1028769be6c4ade2edfb996861d9cbd538213f0"
   },
   "devDependencies": {
     "@sveltejs/adapter-static": "^4.0.2",
