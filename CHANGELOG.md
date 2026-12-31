@@ -4,7 +4,8 @@
 
 - The app is drawn with Osmium UI 0.4.0 (was 0.3.1), which carries that
   library's December fixes to menus, list views, tabs, pop-ups and alerts.
-- The app is built with SvelteKit 3 and TypeScript 6.
+- The app is built with SvelteKit 3 and TypeScript 6. This is internal
+  build tooling; the app's commands and windows are unchanged.
 
 ## 1.1.0 - 2026-12-28
 
