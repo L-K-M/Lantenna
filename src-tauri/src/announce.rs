@@ -243,7 +243,7 @@ fn is_name_service(service_type: &str) -> bool {
 /// such as `Living Room._airplay._tcp.local` or `_airplay._tcp.local`.
 pub(crate) fn extract_service_type(name: &str) -> Option<String> {
     let labels = name.split('.').collect::<Vec<_>>();
-    for index in 1..labels.len() {
+    for index in (1..labels.len()).rev() {
         let label = labels[index];
         if !label.eq_ignore_ascii_case("_tcp") && !label.eq_ignore_ascii_case("_udp") {
             continue;
@@ -1651,6 +1651,23 @@ mod tests {
             extract_service_type("_services._dns-sd._udp.local").as_deref(),
             Some("_dns-sd._udp")
         );
+    }
+
+    #[test]
+    fn service_type_uses_the_rightmost_pair_even_in_mixed_case() {
+        for (name, expected) in [
+            ("Dr._x._tcp._SSH._TcP.local", Some("_ssh._tcp")),
+            ("_universal._sub._ipp._tcp.local", Some("_ipp._tcp")),
+            (
+                "70-35-60-63.1 Kitchen._sleep-proxy._udp.local",
+                Some("_sleep-proxy._udp"),
+            ),
+            ("laser_tcp.local", None),
+            ("_tcp.local", None),
+            ("_._tcp.local", None),
+        ] {
+            assert_eq!(extract_service_type(name).as_deref(), expected, "{name}");
+        }
     }
 
     #[test]
