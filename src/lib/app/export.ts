@@ -15,7 +15,7 @@ function oneLine(text: string): string {
 function spreadsheetText(text: string): string {
   const value = oneLine(text);
   if (value === '--') return value;
-  return /^[=+\-@]/.test(value) ? `'${value}` : value;
+  return /^[=+\-@]/.test(value.trimStart()) ? `'${value}` : value;
 }
 
 /** Every open port number, ascending and unique: unlike the list's

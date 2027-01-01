@@ -378,7 +378,11 @@ pub(crate) fn parse_mdns_response(data: &[u8]) -> Option<Vec<DiscoveredService>>
             12 => {
                 // PTR: owner is the service type, RDATA the instance name.
                 if let Some(service_type) = extract_service_type(&owner) {
-                    if let Some((instance, _)) = parse_dns_name(data, offset) {
+                    // Compression pointers can refer back into the packet, but
+                    // the encoded name must fit exactly in this record.
+                    if let Some((instance, _)) = parse_dns_name(&data[..rdata_end], offset)
+                        .filter(|(_, next)| *next == rdata_end)
+                    {
                         let Some(display) = instance_label(&instance, &service_type) else {
                             offset = rdata_end;
                             continue;
@@ -1541,6 +1545,14 @@ mod tests {
         encode_name(&mut ptr, "Office._ipp._tcp.local");
         packet.extend_from_slice(&record("_ipp._tcp.local", 12, &ptr));
         assert!(parse_mdns_response(&packet).is_none());
+    }
+
+    #[test]
+    fn ptr_does_not_read_an_instance_from_the_next_record() {
+        let mut packet = header(0, 2, 0);
+        packet.extend_from_slice(&record("_ipp._tcp.local", 12, &[]));
+        packet.extend_from_slice(&record("Printer._ipp._tcp.local", 1, &[192, 0, 2, 1]));
+        assert!(parse_mdns_response(&packet).unwrap().is_empty());
     }
 
     #[test]

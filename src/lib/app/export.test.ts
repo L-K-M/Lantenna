@@ -48,6 +48,12 @@ describe('hostListTsv', () => {
     expect(hostListTsv([messy], NOW).split('\n')[1]).toContain('line break name');
   });
 
+  it('protects formulas after flattening leading whitespace in a device name', () => {
+    const row = hostRow(host({ ip: '192.168.1.5' }), { listName: '\t =1+1' });
+    expect(hostListTsv([row], NOW).split('\n')[1].split('\t')[0]).toBe("'  =1+1");
+    expect(hostListCsv([row]).split('\r\n')[1].split(',')[0]).toBe("'  =1+1");
+  });
+
   it('prefixes a cell that starts like a spreadsheet formula', () => {
     for (const name of ['=SUM(A1)', '+1+1', '-1+1', '@SUM(A1)']) {
       const row = hostRow(host({ ip: '192.168.1.5', name }), { listName: name });
