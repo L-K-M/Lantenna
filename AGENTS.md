@@ -24,17 +24,21 @@ there is no Windows target.
 | Frontend tests | `npm test` (vitest under happy-dom) |
 | Frontend build | `npm run build` (vite + scripts/check-built-html.mjs + npm license notices) |
 | Rust checks (CI parity) | `cargo fmt --all --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked`; all run from `src-tauri/` |
-| Verify + build the app | `scripts/build.sh [--clean] [--install] [--run]` |
+| Verify + build the app | `scripts/build.sh [--clean] [--install] [--run] [--flatpak]` |
 | Release | `scripts/release.sh X.Y.Z [--push]` → tag triggers release.yml (macOS .dmg ×2, Linux .deb + .rpm + .AppImage + .flatpak) |
+| Release notes | `CHANGELOG.md`: one section per version, written before the version is bumped (CICD.md, "Releases") |
 
 `src-tauri/` is a single crate with no root `Cargo.toml`: run cargo commands
 from `src-tauri/` or pass `--manifest-path src-tauri/Cargo.toml`.
 
 ## Gotchas
 
-- **`build/` must exist before any cargo command.** `tauri::generate_context!`
-  embeds the built frontend at compile time, so `npm run build` comes first;
-  `scripts/build.sh` orders it that way; CI does the same.
+- **`build/` must exist before any cargo command, and only the Tauri CLI embeds
+  it.** `npm run build` writes the frontend there, so it comes first;
+  `scripts/build.sh` orders it that way; CI does the same. The binary gets the
+  page only with the `tauri/custom-protocol` feature, which `npm run tauri
+  build` turns on: a plain `cargo build --release` produces an app with no
+  page in it.
 - **osmium-ui is a git-pinned dependency** (`package.json` →
   `github:L-K-M/osmium-ui#<sha>`). Bump it with
   `npm install 'osmium-ui@github:L-K-M/osmium-ui#<ref>'` and commit both
@@ -44,7 +48,8 @@ from `src-tauri/` or pass `--manifest-path src-tauri/Cargo.toml`.
   the `iputils-ping` package the scanner shells out to; the Tauri
   CLI merges it automatically on Linux.
 - **The version lives in three files** (`package.json`,
-  `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`) plus the README marker.
+  `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`) plus the README marker and
+  the two lock files.
   `scripts/release.sh` (kind `tauri`) keeps them in step; the committed version
   and the tag must match because tauri-action builds the committed version but
   only *names* the release from the tag.
@@ -80,11 +85,10 @@ secrets; `FINGERPRINTING.md` documents the host-fingerprint data;
 
 ## Mac checks on GitHub
 
-GitHub has few Mac machines, so its Mac jobs run only for releases and when
-started by hand: `gh workflow run ci.yml --ref <branch>`. On pull requests
-they are skipped. After changing code that only a Mac can build, run the build
-and the tests on a Mac before merging, or start the job by hand and wait for
-it.
+CI runs Mac checks automatically for app, dependency, build and workflow
+changes. For documentation or Linux packaging alone, start them with
+`gh workflow run ci.yml --ref <branch>` if needed. Release builds always
+include macOS.
 
 <!-- shared-rules:start -->
 

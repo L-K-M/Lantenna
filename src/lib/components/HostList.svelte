@@ -39,7 +39,7 @@
   import { ui } from '#lib/app/ui.ts';
   import { activeView, type HostViewApi } from '#lib/app/views.ts';
   import { AREA_TIP, pressOnceOnReturn } from '#lib/osm/actions.ts';
-  import { STAR } from '#lib/osm/sprites.ts';
+  import { CAUTION, STAR } from '#lib/osm/sprites.ts';
   import { formatRelativeTime, normalizeSpaces } from '#lib/util/format.ts';
   import { scanStore } from '#lib/util/scanStore.ts';
 
@@ -47,6 +47,8 @@
     readonly id: ColumnId;
     /** Header title; the star column's is its accessible name. */
     readonly title: string;
+    /** Accessible name when the title is a short mark. */
+    readonly label?: string;
     readonly width: number;
     readonly minWidth: number;
     readonly grow: number;
@@ -60,6 +62,7 @@
     { id: 'name', title: 'Name', width: 200, minWidth: 120, grow: 1, sort: 'ascending' },
     { id: 'ip', title: 'IP Address', width: 100, minWidth: 100, grow: 0, sort: 'ascending' },
     { id: 'status', title: 'Status', width: 64, minWidth: 64, grow: 0, sort: 'ascending' },
+    { id: 'caution', title: '!', label: 'Caution', width: 24, minWidth: 24, grow: 0, sort: 'descending' },
     { id: 'kind', title: 'Kind', width: 124, minWidth: 60, grow: 0, sort: 'ascending' },
     { id: 'vendor', title: 'Vendor', width: 112, minWidth: 60, grow: 0, sort: 'ascending' },
     { id: 'ports', title: 'Ports', width: 96, minWidth: 60, grow: 0, sort: 'descending' },
@@ -85,8 +88,8 @@
       const saved = stored?.[c.id];
       return {
         id: c.id,
-        title: c.id === 'favorite' ? starHeader() : c.title,
-        label: c.title,
+        title: c.id === 'favorite' ? starHeader() : c.id === 'caution' ? cautionHeader() : c.title,
+        label: c.label ?? c.title,
         width: saved === undefined ? c.width : Math.max(c.minWidth, Math.round(saved)),
         minWidth: c.minWidth,
         grow: stored ? 0 : c.grow,
@@ -100,6 +103,15 @@
     star.className = 'lan-star-head';
     star.setAttribute('aria-hidden', 'true');
     return star;
+  }
+
+  /** The Caution column's header: a short mark with the accessible name
+   * "Caution". */
+  function cautionHeader(): HTMLElement {
+    const mark = document.createElement('span');
+    mark.className = 'lan-caution-head';
+    mark.textContent = '!';
+    return mark;
   }
 
   /** The star column's control (2.6): Osmium leaves presses on a button
@@ -154,7 +166,24 @@
         return row.portsText;
       case 'lastSeen':
         return normalizeSpaces(formatRelativeTime(row.host.last_seen, Date.now()));
+      case 'caution':
+        return cautionGlyph(row, current);
     }
+  }
+
+  /** The Caution column's mark: a small yellow triangle whose accessible
+   * name gives the reasons, or nothing when the host has no hints. */
+  function cautionGlyph(row: HostRow, current: Node | null): string | HTMLElement {
+    if (row.cautions.length === 0) return '';
+
+    const glyph =
+      current instanceof HTMLSpanElement && current.classList.contains('lan-caution')
+        ? current
+        : document.createElement('span');
+    glyph.className = 'lan-caution';
+    glyph.setAttribute('role', 'img');
+    glyph.setAttribute('aria-label', `Worth a look: ${row.cautions.map((c) => c.detail).join(' ')}`);
+    return glyph;
   }
 
   function rowClass(row: HostRow): readonly string[] {
@@ -423,6 +452,7 @@
   style:--lan-star-off={STAR.off}
   style:--lan-star-on={STAR.on}
   style:--lan-star-header={STAR.header}
+  style:--lan-caution={CAUTION}
 ></div>
 
 <style>
@@ -486,6 +516,21 @@
     height: 13px;
     margin-left: 1px;
     background: var(--lan-star-header) 0 1px no-repeat;
+  }
+
+  /* The caution triangle in its 24 px column, level with the row's text. */
+  .lan-list :global(.lan-caution-head) {
+    display: block;
+    margin-left: 4px;
+    font-weight: 700;
+  }
+
+  .lan-list :global(.lan-caution) {
+    display: block;
+    width: 11px;
+    height: 11px;
+    margin: 2px 0 0 4px;
+    background: var(--lan-caution) 0 0 no-repeat;
   }
 
   /* 2.6: new hosts' names bold; pending, stale and shown-hidden rows in

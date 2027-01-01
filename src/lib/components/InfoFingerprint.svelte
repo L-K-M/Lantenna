@@ -13,15 +13,16 @@
   import type { DeviceFingerprint } from '#lib/types.ts';
 
   /** The notes view's text: "Sources: a, b, c", a blank line, one note
-   * per line; "Not identified yet." without a fingerprint (or with
-   * nothing in it). */
-  export function notesText(fp: DeviceFingerprint | null): string {
+   * per line, then optional history notes; "Not identified yet." without
+   * a fingerprint or history. */
+  export function notesText(fp: DeviceFingerprint | null, history: string | null = null): string {
     const sources = fp?.sources ?? [];
     const notes = fp?.notes ?? [];
     const parts: string[] = [];
 
     if (sources.length > 0) parts.push(`Sources: ${sources.join(', ')}`);
     if (notes.length > 0) parts.push(notes.join('\n'));
+    if (history) parts.push(history);
 
     return parts.length > 0 ? parts.join('\n\n') : 'Not identified yet.';
   }
@@ -29,6 +30,15 @@
   /** Whole percent for the meter, 0 to 100 (the backend clamps to 5..99). */
   export function confidencePercent(fp: DeviceFingerprint): number {
     return Number.isFinite(fp.confidence) ? Math.min(100, Math.max(0, Math.round(fp.confidence))) : 0;
+  }
+
+  /** Qualitative confidence: the backend score is a sum of clue boosts,
+   * not a calibrated probability, so the panel shows a coarse label
+   * rather than a percent. */
+  export function confidenceLabel(percent: number): 'Low' | 'Medium' | 'High' {
+    if (percent >= 80) return 'High';
+    if (percent >= 50) return 'Medium';
+    return 'Low';
   }
 </script>
 
@@ -38,6 +48,7 @@
   import { NOTES_BALLOON } from '#lib/app/balloonTexts.ts';
   import type { HostRow } from '#lib/app/hostModel.ts';
   import { areaBalloon } from '#lib/osm/actions.ts';
+  import { historyNotesFor, hostHistory } from '#lib/util/hostHistory.ts';
 
   let { row }: { row: HostRow | null } = $props();
 
@@ -45,8 +56,10 @@
   let view: OsmiumTextView | null = null;
 
   const fp = $derived(row?.host.fingerprint ?? null);
-  const notes = $derived(notesText(fp));
+  const history = $derived(row ? historyNotesFor($hostHistory, row.host) : null);
+  const notes = $derived(notesText(fp, history));
   const percent = $derived(fp ? confidencePercent(fp) : null);
+  const label = $derived(percent === null ? 'n/a' : confidenceLabel(percent));
 
   onMount(() => {
     view = mountTextView(notesHost, {
@@ -97,10 +110,11 @@
             aria-valuemin="0"
             aria-valuemax="100"
             aria-valuenow={percent}
+            aria-valuetext={label}
             style:--osm-value={percent / 100}
           >
             <div class="osm-progress-track"><div class="osm-progress-fill"></div></div>
-          </div><span class="lan-percent" aria-hidden="true">{percent}%</span>
+          </div><span class="lan-percent" aria-hidden="true">{label}</span>
         </div>
       {/if}
     </div>
@@ -153,17 +167,23 @@
   .lan-confidence {
     display: flex;
     align-items: flex-start;
+    width: 100%;
     white-space: nowrap;
   }
 
-  /* The 14px bar on the 17px row, level with the text's box. */
+  /* The 14px bar on the 17px row, level with the text's box. It takes
+     what is left beside the percent, up to 100px, so it narrows with a
+     narrow inspector without pushing the percent out. */
   .lan-meter {
-    flex: none;
-    width: 100px;
+    flex: 1 1 100px;
+    min-width: 36px;
+    max-width: 100px;
+    width: auto;
     margin-top: 2px;
   }
 
   .lan-percent {
+    flex: none;
     margin-left: 6px;
   }
 

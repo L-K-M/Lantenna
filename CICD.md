@@ -1,42 +1,47 @@
 # CI/CD
 
-Lantenna ships GitHub Actions workflows for continuous integration and for cutting
-desktop releases. CI runs on every pull request and on pushes to `main`; releases
-are produced by pushing a version tag. Everything works with **no secrets
-configured** — code signing and notarization are optional and only kick in when
-the relevant secrets are present.
-
-**Mac jobs.** GitHub has few Mac machines, so the Mac jobs run only for releases and
-when started by hand (`gh workflow run ci.yml --ref <branch>`). On pull requests and
-pushes to `main` they are skipped.
+Lantenna ships GitHub Actions workflows for continuous integration, for a first
+review of each pull request, and for cutting desktop releases. CI runs on every
+pull request and on pushes to `main`; releases are produced by pushing a version
+tag. Everything works with **no secrets configured**: code signing and
+notarization are optional and only kick in when the relevant secrets are present,
+and the review workflow stops with a warning when its key is missing.
 
 Lantenna started as a **Mac OS X** application and now also ships for Linux, so
 the release matrix covers macOS (`.dmg`) and Linux (`.deb` + `.rpm` + `.AppImage` + `.flatpak`).
 Each platform has backend code the other never compiles — the AppKit accent and
 highlight colors on macOS (`objc2-app-kit`), and on Linux the GTK decoration-state
 tracking, the `/proc/net/arp` neighbour reader and the iputils `ping` flag dialect — so
-CI lints and tests on both runners to exercise both real targets, on macOS only when
-started by hand.
+CI lints and tests on both runners to exercise both real targets.
 
 ## Workflows
 | Workflow | Trigger | Purpose |
 | --- | --- | --- |
-| `.github/workflows/ci.yml` | PRs + pushes to `main` (without the Mac jobs), manual dispatch | Type-check, test and build the SvelteKit frontend, then run `cargo fmt`/`clippy`/`test` on macOS and Ubuntu; build the macOS app, the Linux `.deb`/`.AppImage`/`.rpm` and the Flatpak, and check that the license notices are inside them. |
+| `.github/workflows/ci.yml` | PRs, pushes to `main` and manual runs | Type-check, test and build the SvelteKit frontend, then run `cargo fmt`/`clippy`/`test` on macOS and Ubuntu; build the macOS app, the Linux `.deb`/`.AppImage`/`.rpm` and the Flatpak, and check that the license notices are inside them. |
 | `.github/workflows/release.yml` | Pushing a `v*.*.*` tag | Build the macOS Tauri `.dmg` bundles (Apple Silicon + Intel) and the Linux `.deb`/`.AppImage` bundles (x86_64), repack the `.deb` as an `.rpm` (`scripts/build-rpm.sh`) and a `.flatpak` bundle (`scripts/build-flatpak.sh`), and attach them to a GitHub Release. |
+| `.github/workflows/zai-code-review.yml` | Pull requests from branches of this repository, once they are not drafts | Ask the review service for a first review of the change and post its findings as comments on the pull request; say so on the pull request when the review did not finish. |
 
 ## Continuous integration (`ci.yml`)
 
-The CI workflow has four parallel jobs:
+The platform selection job compares the PR merge tree with its base or
+the pushed tree with the previous tip. It skips the Mac jobs only when
+every change is a root Markdown file, a file under `flatpak/` or `rpm/`,
+or a build or test script for those packages. Ubuntu always runs. Missing
+history and manual runs include both platforms. To request both, run
+`gh workflow run ci.yml --ref <branch>`.
+
+Four jobs build and check the app.
 
 - **Frontend (check & build)** — runs on Ubuntu. Installs npm dependencies with
   `npm ci`, runs `npm run check` (`svelte-kit sync` + `svelte-check`), then
-  `npm test` (vitest under jsdom: the window-activity subscription lifecycle and
-  the title-bar drag regression), then `npm run build` (`vite build`, which
+  `npm test` (vitest under happy-dom: the window, the menus and commands, the
+  scan store, the host model and the mock backend, among others), then
+  `npm run build` (`vite build`, which
   also writes `build/Third-Party-Notices.txt` for the bundled npm packages),
   and checks that file and the banner that points every chunk at it. The
   frontend is platform-independent, so it builds on the cheaper Linux runner.
-- **Rust (fmt, clippy, test)** — builds the frontend into `build/` first (because
-  `tauri::generate_context!` embeds it at compile time), then runs
+- **Rust (fmt, clippy, test)** — builds the frontend into `build/` first (a cargo
+  command expects the directory; see the gotchas in AGENTS.md), then runs
   `cargo fmt --all --check`, `cargo clippy --locked --all-targets -- -D warnings`,
   and `cargo test --locked`. `Swatinem/rust-cache` caches the cargo build between
   runs. The job is a matrix over `macos-latest` and `ubuntu-22.04`: each platform's
@@ -72,8 +77,8 @@ without them (linuxdeploy ships its own `patchelf`).
 
 ### Running CI checks locally
 
-`scripts/build.sh` runs everything below and then builds the host bundles;
-`--install` also installs the result. To run the checks by hand:
+`scripts/build.sh` runs the frontend and Rust commands below and then builds the
+host bundles; `--install` also installs the result. To run the checks by hand:
 
 ```bash
 # Frontend
@@ -87,6 +92,12 @@ cd src-tauri
 cargo fmt --all --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
+
+# Rust license notices (run from the repository root, as the Linux leg of the Rust job does)
+for target in aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-gnu; do
+  python3 scripts/rust-notices.py --manifest-path src-tauri/Cargo.toml --target "$target" \
+    --overrides licenses/rust-overrides.json --check
+done
 ```
 
 On Linux you also need the Tauri system dependencies (`libwebkit2gtk-4.1-dev`,
@@ -95,14 +106,15 @@ On Linux you also need the Tauri system dependencies (`libwebkit2gtk-4.1-dev`,
 
 ## Releases (`release.yml`)
 
-To cut a release:
+Write the new version's entry in `CHANGELOG.md` first and merge it. Then, from a
+`main` that holds that entry, cut the release:
 
 ```
 git tag v1.2.3
 git push origin v1.2.3
 ```
 
-Or use the helper, which bumps the version everywhere it's declared (`package.json`, `src-tauri/tauri.conf.json`, `Cargo.toml`) and the README, then creates and pushes the matching tag:
+Or use the helper, which bumps the version everywhere it's declared (`package.json` and its lock file, `src-tauri/tauri.conf.json`, `Cargo.toml` and `Cargo.lock`) and the README, commits, then creates and pushes the matching tag:
 
 ```
 scripts/release.sh 1.2.3 --push
@@ -113,12 +125,17 @@ The workflow:
 1. **Creates a draft GitHub Release** named `Lantenna v1.2.3` with auto-generated
    release notes. Tags containing `-` (e.g. `v1.2.3-rc.1`) are marked as
    pre-releases.
-2. **Builds the desktop bundles** with `tauri-apps/tauri-action@v0` across a
+2. **Builds the desktop bundles** with `tauri-apps/tauri-action@v1` across a
    three-way matrix and uploads each artifact to the draft release:
    - macOS Apple Silicon (`aarch64-apple-darwin`) — `.dmg` / `.app`
    - macOS Intel (`x86_64-apple-darwin`) — `.dmg` / `.app`
    - Linux x86_64 (`x86_64-unknown-linux-gnu`, built on `ubuntu-22.04`) —
-     `.deb` / `.AppImage` / `.rpm`
+     `.deb` / `.AppImage`; the same job then makes the `.rpm` from the `.deb`
+
+   Each macOS leg also attaches `Lantenna_<version>_<arch>.app.tar.gz`, an
+   archive of the app in the form Tauri's updater uses. Lantenna has no updater
+   (Check for Updates… only opens the release page), so the `.dmg` is the file
+   to download.
 
    The `bundle.targets` in `src-tauri/tauri.conf.json` is `"all"`; on a macOS
    runner that resolves to the `.app` and `.dmg` formats. On Linux the
@@ -150,17 +167,28 @@ The workflow:
 > wanted later, add a `windows-latest` entry to the matrix the same way the other
 > Tauri repos do, then verify those paths.
 
-Builds are **unsigned** unless the optional signing secrets below are configured.
-An unsigned macOS app still runs, but users will see Gatekeeper warnings;
-add the Apple secrets later to enable notarization without editing the workflow.
-The Apple signing step is skipped on the Linux leg; the Linux packages are not
-signed.
+Without the Apple secrets the macOS app is only ad-hoc signed (the linker's
+signature) and not notarized. It still runs, but Gatekeeper asks on the first
+launch (the README says how to remove the quarantine flag); add the Apple
+secrets later to enable notarization without editing the workflow. The Apple
+signing step is skipped on the Linux leg; the Linux packages are not signed.
+
+## Pull request review (`zai-code-review.yml`)
+
+When a pull request from a branch of this repository is opened, marked ready
+for review or pushed to, the workflow asks the configured review service for a
+review of its diff and posts the findings as comments. Drafts and pull
+requests from forks are skipped. One review runs per pull request at a time; a
+new push cancels the review of the old diff. A review that fails or runs out of
+its time budget is announced on the pull request, so a missing review is never
+mistaken for a clean one. Without `GOODPROMPT_API_KEY` the workflow only warns.
+It runs with a token that can write to pull requests, which is why it never
+runs for forks.
 
 ## Secrets
 
 All secrets are **optional** — the workflows build and release successfully
-without any of them. They only enable code signing / notarization and Tauri
-updater signing.
+without any of them. They enable code signing and notarization, and the review.
 
 | Secret | Used for |
 | --- | --- |
@@ -170,8 +198,9 @@ updater signing.
 | `APPLE_ID` | Apple ID used for notarization. |
 | `APPLE_PASSWORD` | App-specific password for that Apple ID. |
 | `APPLE_TEAM_ID` | Apple Developer Team ID. |
-| `TAURI_SIGNING_PRIVATE_KEY` | Tauri updater private signing key. |
-| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Password for the Tauri updater signing key. |
+| `TAURI_SIGNING_PRIVATE_KEY` | Tauri updater signing key. Lantenna has no updater and builds no updater artifacts, so nothing reads it today. |
+| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Password for the Tauri updater signing key. Not read either, for the same reason. |
+| `GOODPROMPT_API_KEY` | Key for the pull request review. Without it that workflow warns and stops. |
 
 `GITHUB_TOKEN` is provided automatically by GitHub Actions; you do not need to
 create it.

@@ -8,8 +8,9 @@
   infoPaneApi (views.ts).
   It hides itself with the `hidden` attribute when the pane is hidden, so
   drafts and scroll positions survive. The page's CSS owns the region
-  box (.lan-pane, 300px, position: relative); this file places what is
-  inside it, in the pane-local coordinates of 2.3.
+  box (.lan-pane, 300px, or 252px at narrow window widths; position:
+  relative); this file places what is inside it, in the pane-local
+  coordinates of 2.3.
   The panels' root elements are Osmium-owned once mountTabs runs (it
   sets their hidden, id, role and aria-labelledby), and so are the tabs
   and the push buttons (pushButton sets their width and padding).
@@ -204,15 +205,15 @@
   .lan-tabs {
     position: absolute;
     left: 12px;
+    right: 12px;
     top: 8px;
-    width: 276px;
     bottom: 89px;
   }
 
   .lan-host-status {
     position: absolute;
     left: 12px;
-    width: 276px;
+    right: 12px;
     bottom: 52px;
     height: 26px;
     line-height: 13px;
@@ -237,6 +238,23 @@
     position: absolute;
     left: 223px;
     bottom: 16px;
+  }
+
+  /* In the 252px inspector the three buttons fit with 12px side
+     margins: 12 + 59 + 7 + 89 + 8 + 65 + 12 = 252. */
+  @media (max-width: 1000px) {
+    .lan-wake {
+      left: 12px;
+    }
+
+    .lan-deep-scan {
+      left: 78px;
+    }
+
+    .lan-open {
+      left: auto;
+      right: 12px;
+    }
   }
 
   /* The tabs' selectable values (3.3) select in the Highlight Color,

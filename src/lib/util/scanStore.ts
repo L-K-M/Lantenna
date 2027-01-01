@@ -1,7 +1,9 @@
-import { writable } from 'svelte/store';
+import { get, writable } from 'svelte/store';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { TauriService } from '#lib/tauri.ts';
 import type {
+  CustomScanState,
+  CustomScanSummary,
   DiscoveryMode,
   Host,
   NetworkInterface,
@@ -11,9 +13,24 @@ import type {
   ScanProgress,
   ScanResult
 } from '#lib/types.ts';
+import {
+  DEVICE_STORAGE_KEY,
+  identityForHost,
+  identityIp,
+  isIdentityKey,
+  isIpv4,
+  migrateLegacyRecords,
+  normalizeMac,
+  reconcileRecords,
+  sanitizeHostSnapshot,
+  type DeviceRecords,
+  type TouchedIpField
+} from './deviceIdentity';
 import { errorMessage } from './errors';
+import { lookUpMakersOnline } from './privacySettings';
 import { MAX_SCAN_HOSTS } from './scanLimits';
 import { scanEvents } from './scanEvents';
+import { keepCustomScanHosts } from './customScanHosts';
 import { readJson, readString, writeJson, writeString } from './storage';
 
 export interface ScanStoreState {
@@ -38,15 +55,26 @@ export interface ScanStoreState {
   lastScanAt: string | null;
   /** Whether the scan that set lastScanAt was stopped before it finished. */
   lastScanCancelled: boolean;
+  /** Port depth of the scan that set lastScanAt (for per-profile history). */
+  lastScanProfile?: PortProfile | null;
+  /** Custom addresses/ports set in the dialog; absent means defaults. */
+  customScan?: CustomScanState | null;
+  /** Scope of the rows, independent of the controls for the next scan. */
+  lastScanNetwork?: { interfaceName: string; subnet: string | null; addresses: string } | null;
+  /** Target key of the last completed scan, for the custom-scan header. */
+  lastScanTarget?: string | null;
+  /** Addresses that last scan found (not the rows kept from outside its range). */
+  lastScanHostIps?: string[] | null;
+  /** Extra ports it asked, as typed; '' means only those of its depth. */
+  lastScanExtraPorts?: string | null;
 }
-
-type FavoriteHostSnapshots = Record<string, Host>;
 
 const FAVORITE_IPS_STORAGE_KEY = 'lantenna.favoriteIps';
 const FAVORITE_HOSTS_STORAGE_KEY = 'lantenna.favoriteHosts';
 const HIDDEN_IPS_STORAGE_KEY = 'lantenna.hiddenIps';
 const CUSTOM_NAMES_STORAGE_KEY = 'lantenna.customNames';
 const SELECTED_INTERFACE_STORAGE_KEY = 'lantenna.selectedInterface';
+const CUSTOM_SCAN_STORAGE_KEY = 'lantenna.customScan';
 
 interface ScanApproachSettings {
   portProfile: PortProfile;
@@ -117,26 +145,8 @@ function loadHiddenIps(): string[] {
   return loadStringList(HIDDEN_IPS_STORAGE_KEY);
 }
 
-function saveFavoriteIps(favoriteIps: string[]) {
-  writeJson(FAVORITE_IPS_STORAGE_KEY, favoriteIps);
-}
-
-function saveHiddenIps(hiddenIps: string[]) {
-  writeJson(HIDDEN_IPS_STORAGE_KEY, hiddenIps);
-}
-
-/** Snapshots are not validated beyond being an object (as before). */
-function loadFavoriteHostSnapshots(): FavoriteHostSnapshots {
-  return (readJson(FAVORITE_HOSTS_STORAGE_KEY, isObject) ?? {}) as FavoriteHostSnapshots;
-}
-
-function saveFavoriteHostSnapshots(snapshots: FavoriteHostSnapshots) {
-  writeJson(FAVORITE_HOSTS_STORAGE_KEY, snapshots);
-}
-
-function normalizeIpList(ips: string[]): string[] {
-  const unique = Array.from(new Set(ips));
-  return unique.sort((a, b) => ipToNumber(a) - ipToNumber(b));
+function loadFavoriteHostSnapshots(): Record<string, unknown> {
+  return readJson(FAVORITE_HOSTS_STORAGE_KEY, isObject) ?? {};
 }
 
 function loadCustomNames(): Record<string, string> {
@@ -148,8 +158,54 @@ function loadCustomNames(): Record<string, string> {
   return Object.fromEntries(entries);
 }
 
-function saveCustomNames(customNames: Record<string, string>) {
-  writeJson(CUSTOM_NAMES_STORAGE_KEY, customNames);
+function isCustomScanRanges(value: unknown): value is [string, string][] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (entry) =>
+        Array.isArray(entry) &&
+        entry.length === 2 &&
+        typeof entry[0] === 'string' &&
+        typeof entry[1] === 'string'
+    )
+  );
+}
+
+function isCustomScanSummary(value: unknown): value is CustomScanSummary {
+  if (typeof value !== 'object' || value === null) return false;
+  const record = value as Record<string, unknown>;
+  const count = (v: unknown) => v === null || (typeof v === 'number' && Number.isInteger(v) && v >= 0);
+  return (
+    count(record.addresses) &&
+    count(record.ports) &&
+    (record.ranges === undefined || record.ranges === null || isCustomScanRanges(record.ranges))
+  );
+}
+
+function isCustomScanState(value: unknown): value is CustomScanState {
+  if (typeof value !== 'object' || value === null) return false;
+  const record = value as Record<string, unknown>;
+  return (
+    typeof record.addresses === 'string' &&
+    typeof record.ports === 'string' &&
+    isCustomScanSummary(record.summary)
+  );
+}
+
+function loadCustomScan(): CustomScanState | null {
+  const stored = readJson(CUSTOM_SCAN_STORAGE_KEY, isCustomScanState);
+  if (!stored || (!stored.addresses.trim() && !stored.ports.trim())) return null;
+  return {
+    ...stored,
+    addresses: stored.addresses.trim(),
+    ports: stored.ports.trim(),
+    summary: { ...stored.summary, ranges: stored.summary.ranges ?? null }
+  };
+}
+
+function saveCustomScan(customScan: CustomScanState | null) {
+  if (customScan === null) writeString(CUSTOM_SCAN_STORAGE_KEY, null);
+  else writeJson(CUSTOM_SCAN_STORAGE_KEY, customScan);
 }
 
 function loadSelectedInterfaceKey(): string | null {
@@ -294,60 +350,68 @@ function resolveSelectedInterfaceKey(
   return fallback ? interfaceKey(fallback) : null;
 }
 
-function makeFallbackHost(ip: string): Host {
-  return {
-    ip,
-    name: null,
-    reachable: false,
-    open_ports: [],
-    last_seen: '',
-    fingerprint: null
-  };
-}
-
-function mergeStaleFavoritesIntoHosts(
-  hosts: Host[],
-  staleFavoriteIps: string[],
-  snapshots: FavoriteHostSnapshots
-): Host[] {
-  const nextHosts = [...hosts];
-  const existingIps = new Set(hosts.map((host) => host.ip));
-
-  for (const ip of staleFavoriteIps) {
-    if (existingIps.has(ip)) {
-      continue;
-    }
-
-    const snapshot = snapshots[ip];
-    nextHosts.push(snapshot ? { ...snapshot, ip } : makeFallbackHost(ip));
+function loadDeviceRecords(): DeviceRecords {
+  const stored = readJson(DEVICE_STORAGE_KEY, isObject);
+  if (!stored) {
+    return migrateLegacyRecords({
+      favoriteIps: loadFavoriteIps(),
+      favoriteHosts: loadFavoriteHostSnapshots(),
+      hiddenIps: loadHiddenIps(),
+      customNames: loadCustomNames()
+    });
   }
 
-  return sortHosts(nextHosts);
+  const favoriteIds = Array.isArray(stored.favoriteIds)
+    ? stored.favoriteIds.filter(isIdentityKey)
+    : [];
+  const hiddenIds = Array.isArray(stored.hiddenIds) ? stored.hiddenIds.filter(isIdentityKey) : [];
+
+  const customNames: Record<string, string> = {};
+  if (isObject(stored.customNames)) {
+    for (const [id, name] of Object.entries(stored.customNames)) {
+      if (isIdentityKey(id) && typeof name === 'string') customNames[id] = name;
+    }
+  }
+
+  const favoriteSnapshots: Record<string, Host> = {};
+  if (isObject(stored.favoriteSnapshots)) {
+    for (const [id, raw] of Object.entries(stored.favoriteSnapshots)) {
+      if (!isIdentityKey(id)) continue;
+      const snapshot = sanitizeHostSnapshot(raw, identityIp(id) ?? '');
+      if (snapshot) favoriteSnapshots[id] = snapshot;
+    }
+  }
+
+  const lastKnownIps: Record<string, string> = {};
+  if (isObject(stored.lastKnownIps)) {
+    for (const [id, ip] of Object.entries(stored.lastKnownIps)) {
+      if (isIdentityKey(id) && isIpv4(ip)) lastKnownIps[id] = ip;
+    }
+  }
+
+  const sharedMacs = Array.isArray(stored.sharedMacs)
+    ? stored.sharedMacs.filter((id): id is string => isIdentityKey(id) && id.startsWith('mac:'))
+    : [];
+
+  return { favoriteIds, hiddenIds, customNames, favoriteSnapshots, lastKnownIps, sharedMacs };
 }
 
-function calculateStaleFavoriteIps(favoriteIps: string[], hosts: Host[]): string[] {
-  const visibleIps = new Set(hosts.map((host) => host.ip));
-  return favoriteIps.filter((ip) => !visibleIps.has(ip));
-}
-
-const initialFavoriteIps = normalizeIpList(loadFavoriteIps());
-const initialHiddenIps = normalizeIpList(loadHiddenIps());
-const initialFavoriteHostSnapshots = loadFavoriteHostSnapshots();
-const initialStaleFavoriteIps = [...initialFavoriteIps];
-const initialCustomNames = loadCustomNames();
+const initialRecords = loadDeviceRecords();
+const initialReconciliation = reconcileRecords(initialRecords, []);
 const initialSelectedInterface = loadSelectedInterfaceKey();
+const initialCustomScan = loadCustomScan();
 
 const initialState: ScanStoreState = {
   interfaces: [],
   selectedInterface: initialSelectedInterface,
   scanApproach: DEFAULT_SCAN_APPROACH,
-  hosts: mergeStaleFavoritesIntoHosts([], initialStaleFavoriteIps, initialFavoriteHostSnapshots),
+  hosts: initialReconciliation.hosts,
   newHostIps: [],
-  customNames: initialCustomNames,
-  favoriteIps: initialFavoriteIps,
-  hiddenIps: initialHiddenIps,
+  customNames: initialReconciliation.customNames,
+  favoriteIps: initialReconciliation.favoriteIps,
+  hiddenIps: initialReconciliation.hiddenIps,
   showHiddenEntries: false,
-  staleFavoriteIps: initialStaleFavoriteIps,
+  staleFavoriteIps: initialReconciliation.staleFavoriteIps,
   scanning: false,
   stopping: false,
   pendingIps: [],
@@ -358,7 +422,12 @@ const initialState: ScanStoreState = {
   query: '',
   selectedHostIp: null,
   lastScanAt: null,
-  lastScanCancelled: false
+  lastScanCancelled: false,
+  lastScanProfile: null,
+  customScan: initialCustomScan,
+  lastScanTarget: null,
+  lastScanHostIps: null,
+  lastScanExtraPorts: null
 };
 
 function ipToNumber(ip: string): number {
@@ -368,6 +437,11 @@ function ipToNumber(ip: string): number {
   }
 
   return parts[0] * 256 ** 3 + parts[1] * 256 ** 2 + parts[2] * 256 + parts[3];
+}
+
+function ipInRanges(ip: string, ranges: readonly (readonly [string, string])[]): boolean {
+  const value = ipToNumber(ip);
+  return ranges.some(([first, last]) => value >= ipToNumber(first) && value <= ipToNumber(last));
 }
 
 function sortHosts(hosts: Host[]): Host[] {
@@ -382,24 +456,47 @@ function uniqueSortedIps(ips: string[]): string[] {
   return sortIps(Array.from(new Set(ips)));
 }
 
-function scanTargetKey(interfaceName: string, subnet?: string | null): string {
-  return `${interfaceName}|${subnet || ''}`;
+function scanNetwork({ options }: ScanResult) {
+  return {
+    interfaceName: options.interface_name,
+    subnet: options.subnet ?? null,
+    addresses: options.custom_addresses?.trim() ?? ''
+  };
 }
 
-function scanTargetMatches(previousTarget: string | null, interfaceName: string, subnet?: string | null): boolean {
+export function scanTargetKey(
+  interfaceName: string,
+  subnet?: string | null,
+  customAddresses?: string | null,
+  customPorts?: string | null
+): string {
+  return `${interfaceName}|${subnet || ''}|${(customAddresses ?? '').trim()}|${(customPorts ?? '').trim()}`;
+}
+
+function scanTargetMatches(
+  previousTarget: string | null,
+  interfaceName: string,
+  subnet?: string | null,
+  customAddresses?: string | null,
+  customPorts?: string | null
+): boolean {
   if (!previousTarget) {
     return false;
   }
 
-  const exactTarget = scanTargetKey(interfaceName, subnet);
+  const exactTarget = scanTargetKey(interfaceName, subnet, customAddresses, customPorts);
   if (previousTarget === exactTarget) {
     return true;
   }
 
-  return previousTarget === `${interfaceName}|` || previousTarget === interfaceName;
+  // A legacy key without the custom fields means a default scan.
+  if (!(customAddresses ?? '').trim() && !(customPorts ?? '').trim()) {
+    return previousTarget === `${interfaceName}|${subnet || ''}` || previousTarget === `${interfaceName}|` || previousTarget === interfaceName;
+  }
+  return false;
 }
 
-/** Replaces or appends `host`; callers sort (via mergeStaleFavoritesIntoHosts). */
+/** Replaces or appends `host`; callers reconcile and sort. */
 function upsertHost(hosts: Host[], host: Host): Host[] {
   const index = hosts.findIndex((item) => item.ip === host.ip);
   if (index >= 0) {
@@ -430,22 +527,107 @@ function createScanStore() {
     currentProgress = value;
   });
   let currentState = initialState;
-  let favoriteHostSnapshots: FavoriteHostSnapshots = { ...initialFavoriteHostSnapshots };
+  let records: DeviceRecords = initialReconciliation.records;
   let latestScanTarget: string | null = null;
   let latestScanHostIps: string[] = [];
   let activeComparisonEnabled = false;
   let activeBaselineIps = new Set<string>();
+  let written: Record<string, string> = {};
+  let identitiesByIp = new Map(Object.entries(initialReconciliation.identitiesByIp));
+  let deepScanCancelled = false;
+  let rowsProvisional = false;
+  const touchedIpIdentities = new Map<string, Set<TouchedIpField>>();
 
-  function rememberFavoriteHost(host: Host, favoriteIps: string[]) {
-    if (!favoriteIps.includes(host.ip)) {
+  function markTouchedIpIdentity(id: string, field: TouchedIpField): void {
+    if (!rowsProvisional) return;
+    if (!id.startsWith('ip:') || !isIdentityKey(id)) return;
+    let touched = touchedIpIdentities.get(id);
+    if (!touched) {
+      touched = new Set();
+      touchedIpIdentities.set(id, touched);
+    }
+    touched.add(field);
+  }
+
+  function writeJsonIfChanged(key: string, value: unknown): void {
+    let text: string;
+    try {
+      text = JSON.stringify(value);
+      if (text === undefined) throw new TypeError(`${typeof value} is not JSON`);
+    } catch (error) {
+      console.warn(`Lantenna couldn’t save ${key}:`, error);
       return;
     }
 
-    favoriteHostSnapshots = {
-      ...favoriteHostSnapshots,
-      [host.ip]: host
+    if (written[key] === text) return;
+    writeString(key, text);
+    written[key] = text;
+  }
+
+  function presentHostsOf(state: ScanStoreState): Host[] {
+    const stale = new Set(state.staleFavoriteIps);
+    return state.hosts.filter((host) => !stale.has(host.ip));
+  }
+
+  function legacyFavoriteHosts(state: ScanStoreState): Record<string, Host> {
+    const favorites = new Set(records.favoriteIds);
+    const snapshots: Record<string, Host> = {};
+    for (const host of state.hosts) {
+      const id = identitiesByIp.get(host.ip) ?? identityForHost(host);
+      if (favorites.has(id)) snapshots[host.ip] = host;
+    }
+    return snapshots;
+  }
+
+  function persistState(state: ScanStoreState): void {
+    writeJsonIfChanged(DEVICE_STORAGE_KEY, records);
+    writeJsonIfChanged(FAVORITE_IPS_STORAGE_KEY, state.favoriteIps);
+    writeJsonIfChanged(FAVORITE_HOSTS_STORAGE_KEY, legacyFavoriteHosts(state));
+    writeJsonIfChanged(HIDDEN_IPS_STORAGE_KEY, state.hiddenIps);
+    writeJsonIfChanged(CUSTOM_NAMES_STORAGE_KEY, state.customNames);
+  }
+
+  /** Reconciles identities with `presentHosts` and writes the projected
+   * legacy keys too, so older versions still read sensible values. */
+  function applyRecords(
+    state: ScanStoreState,
+    nextRecords: DeviceRecords,
+    presentHosts: Host[],
+    extra: Partial<ScanStoreState> = {},
+    authoritative = true
+  ): ScanStoreState {
+    const reconciled = reconcileRecords(nextRecords, presentHosts, {
+      authoritative,
+      touchedIpIdentities
+    });
+    if (authoritative) {
+      touchedIpIdentities.clear();
+      rowsProvisional = false;
+    }
+    records = reconciled.records;
+    identitiesByIp = new Map(Object.entries(reconciled.identitiesByIp));
+
+    const nextState: ScanStoreState = {
+      ...state,
+      ...extra,
+      hosts: reconciled.hosts,
+      favoriteIps: reconciled.favoriteIps,
+      hiddenIps: reconciled.hiddenIps,
+      staleFavoriteIps: reconciled.staleFavoriteIps,
+      customNames: reconciled.customNames
     };
-    saveFavoriteHostSnapshots(favoriteHostSnapshots);
+    persistState(nextState);
+    return nextState;
+  }
+
+  function identityAtIp(state: ScanStoreState, ip: string): string {
+    return (
+      identitiesByIp.get(ip) ??
+      identityForHost(
+        state.hosts.find((host) => host.ip === ip),
+        ip
+      )
+    );
   }
 
   subscribe((state) => {
@@ -453,18 +635,61 @@ function createScanStore() {
   });
 
   let listenersAttached = false;
+  let attaching: Promise<void> | null = null;
+  let sessionGeneration = 0;
   const unlisteners: UnlistenFn[] = [];
 
-  async function attachListeners() {
+  async function attachListeners(): Promise<void> {
     if (listenersAttached) {
       return;
     }
+    if (attaching) {
+      return attaching;
+    }
 
-    unlisteners.push(
-      await listen<Host>('host-found', (event) => {
+    const generation = sessionGeneration;
+    const task = attachForGeneration(generation);
+    attaching = task;
+    try {
+      await task;
+    } finally {
+      if (attaching === task) {
+        attaching = null;
+      }
+    }
+  }
+
+  async function attachForGeneration(generation: number): Promise<void> {
+    const registered: UnlistenFn[] = [];
+
+    /** Takes back only the listeners this attempt still owns. */
+    function cleanupRegistered(): void {
+      while (registered.length > 0) {
+        const unlisten = registered.pop()!;
+        const index = unlisteners.indexOf(unlisten);
+        if (index >= 0) {
+          unlisteners.splice(index, 1);
+          unlisten();
+        }
+      }
+    }
+
+    /** Registers one listener unless destroy() ran while we awaited it. */
+    async function register<T>(event: string, handler: (event: { payload: T }) => void): Promise<boolean> {
+      const unlisten = await listen<T>(event, handler);
+      if (generation !== sessionGeneration) {
+        unlisten();
+        return false;
+      }
+      unlisteners.push(unlisten);
+      registered.push(unlisten);
+      return true;
+    }
+
+    try {
+    if (
+      !(await register<Host>('host-found', (event) => {
         update((state) => {
-          rememberFavoriteHost(event.payload, state.favoriteIps);
-          const staleFavoriteIps = state.staleFavoriteIps.filter((ip) => ip !== event.payload.ip);
           const pendingIps = state.pendingIps.includes(event.payload.ip)
             ? state.pendingIps.filter((ip) => ip !== event.payload.ip)
             : state.pendingIps;
@@ -477,25 +702,22 @@ function createScanStore() {
           const found = previous?.fingerprint
             ? { ...event.payload, fingerprint: previous.fingerprint }
             : event.payload;
-          const hosts = upsertHost(state.hosts, found);
+          const presentHosts = upsertHost(presentHostsOf(state), found);
           const shouldMarkNew = activeComparisonEnabled && !activeBaselineIps.has(event.payload.ip);
           const newHostIps = shouldMarkNew
             ? uniqueSortedIps([...state.newHostIps, event.payload.ip])
             : state.newHostIps;
 
-          return {
-            ...state,
-            hosts: mergeStaleFavoritesIntoHosts(hosts, staleFavoriteIps, favoriteHostSnapshots),
-            staleFavoriteIps,
-            pendingIps,
-            newHostIps
-          };
+          return applyRecords(state, records, presentHosts, { pendingIps, newHostIps }, false);
         });
-      })
-    );
+      }))
+    ) {
+      cleanupRegistered();
+      return;
+    }
 
-    unlisteners.push(
-      await listen<ScanProgress>('scan-progress', (event) => {
+    if (
+      !(await register<ScanProgress>('scan-progress', (event) => {
         scanProgress.update((value) => ({ ...value, progress: event.payload }));
 
         // Only scan-complete and scan-error end a scan: the backend keeps
@@ -503,18 +725,29 @@ function createScanStore() {
         if (event.payload.running && !currentState.scanning) {
           update((state) => ({ ...state, scanning: true }));
         }
-      })
-    );
+      }))
+    ) {
+      cleanupRegistered();
+      return;
+    }
 
-    unlisteners.push(
-      await listen<ScanProgress>('host-scan-progress', (event) => {
+    if (
+      !(await register<ScanProgress>('host-scan-progress', (event) => {
         scanProgress.update((value) => ({ ...value, hostScanProgress: event.payload }));
-      })
-    );
+      }))
+    ) {
+      cleanupRegistered();
+      return;
+    }
 
-    unlisteners.push(
-      await listen<ScanResult>('scan-complete', (event) => {
-        const completedTarget = scanTargetKey(event.payload.options.interface_name, event.payload.options.subnet);
+    if (
+      !(await register<ScanResult>('scan-complete', (event) => {
+        const completedTarget = scanTargetKey(
+          event.payload.options.interface_name,
+          event.payload.options.subnet,
+          event.payload.options.custom_addresses,
+          event.payload.options.custom_ports
+        );
         const wasCancelled = event.payload.cancelled;
 
         update((state) => {
@@ -525,24 +758,38 @@ function createScanStore() {
             ? completedHostIps.filter((ip) => !activeBaselineIps.has(ip))
             : [];
 
-          for (const host of scannedHosts) {
-            rememberFavoriteHost(host, state.favoriteIps);
-          }
+          const network = scanNetwork(event.payload);
+          const sameNetwork = state.lastScanNetwork?.interfaceName === network.interfaceName
+            && state.lastScanNetwork.subnet === network.subnet;
+          const keptHosts = network.addresses && sameNetwork
+            ? keepCustomScanHosts(
+                state.hosts,
+                scannedHosts,
+                new Set(event.payload.target_ips ?? []),
+                new Set(state.staleFavoriteIps)
+              )
+            : [];
 
-          const staleFavoriteIps = calculateStaleFavoriteIps(state.favoriteIps, scannedHosts);
-
-          return {
-            ...state,
-            hosts: mergeStaleFavoritesIntoHosts(scannedHosts, staleFavoriteIps, favoriteHostSnapshots),
-            staleFavoriteIps,
-            newHostIps,
-            pendingIps: [],
-            scanning: false,
-            stopping: false,
-            lastScanAt: event.payload.completed_at,
-            lastScanCancelled: wasCancelled,
-            error: null
-          };
+          return applyRecords(
+            state,
+            records,
+            sortHosts([...scannedHosts, ...keptHosts]),
+            {
+              newHostIps,
+              pendingIps: [],
+              scanning: false,
+              stopping: false,
+              lastScanAt: event.payload.completed_at,
+              lastScanCancelled: wasCancelled,
+              lastScanProfile: event.payload.options.port_profile,
+              lastScanNetwork: network,
+              lastScanTarget: completedTarget,
+              lastScanHostIps: completedHostIps,
+              lastScanExtraPorts: (event.payload.options.custom_ports ?? '').trim(),
+              error: null
+            },
+            !wasCancelled
+          );
         });
 
         scanProgress.update((value) => ({
@@ -571,11 +818,14 @@ function createScanStore() {
           hostCount: event.payload.hosts.length,
           cancelled: wasCancelled
         });
-      })
-    );
+      }))
+    ) {
+      cleanupRegistered();
+      return;
+    }
 
-    unlisteners.push(
-      await listen<ScanErrorPayload>('scan-error', (event) => {
+    if (
+      !(await register<ScanErrorPayload>('scan-error', (event) => {
         activeComparisonEnabled = false;
         activeBaselineIps = new Set();
         update((state) => ({
@@ -591,15 +841,26 @@ function createScanStore() {
           progress: value.progress ? { ...value.progress, running: false, current_ip: null } : null
         }));
         scanEvents.emit({ type: 'scan-error', message: event.payload.message });
-      })
-    );
+      }))
+    ) {
+      cleanupRegistered();
+      return;
+    }
 
-    listenersAttached = true;
+    if (generation === sessionGeneration) {
+      listenersAttached = true;
+    }
+    } catch (error) {
+      cleanupRegistered();
+      listenersAttached = false;
+      throw error;
+    }
   }
 
   return {
     subscribe,
     init: async () => {
+      const generation = sessionGeneration;
       update((state) => ({ ...state, loading: true, error: null }));
 
       try {
@@ -610,42 +871,69 @@ function createScanStore() {
           TauriService.getScanResults()
         ]);
 
-        latestScanTarget = previous ? scanTargetKey(previous.options.interface_name, previous.options.subnet) : null;
-        latestScanHostIps = previous ? uniqueSortedIps(previous.hosts.map((host) => host.ip)) : [];
+        if (generation !== sessionGeneration) {
+          return;
+        }
+
+        latestScanTarget = previous
+          ? scanTargetKey(
+              previous.options.interface_name,
+              previous.options.subnet,
+              previous.options.custom_addresses,
+              previous.options.custom_ports
+            )
+          : null;
+        const previousTargetIps = new Set(previous?.target_ips ?? []);
+        const previousScanHostIps = previous
+          ? uniqueSortedIps(
+              previous.hosts
+                .filter((host) => previousTargetIps.size === 0 || previousTargetIps.has(host.ip))
+                .map((host) => host.ip)
+            )
+          : null;
+        latestScanHostIps = previousScanHostIps ?? [];
 
         update((state) => {
           const knownHosts = previous ? sortHosts(previous.hosts) : [];
-          for (const host of knownHosts) {
-            rememberFavoriteHost(host, state.favoriteIps);
-          }
-
-          const staleFavoriteIps = calculateStaleFavoriteIps(state.favoriteIps, knownHosts);
           const selectedInterface = resolveSelectedInterfaceKey(interfaces, state.selectedInterface);
           saveSelectedInterfaceKey(selectedInterface);
 
-          return {
-            ...state,
-            interfaces,
-            selectedInterface,
-            scanApproach: previous
-              ? settingsToApproach(previous.options.port_profile, previous.options.discovery_mode)
-              : state.scanApproach,
-            hosts: mergeStaleFavoritesIntoHosts(knownHosts, staleFavoriteIps, favoriteHostSnapshots),
-            staleFavoriteIps,
-            newHostIps: [],
-            lastScanAt: previous?.completed_at || state.lastScanAt,
-            lastScanCancelled: previous?.completed_at ? previous.cancelled : state.lastScanCancelled,
-            loading: false,
-            error: null
-          };
+          return applyRecords(
+            state,
+            records,
+            knownHosts,
+            {
+              interfaces,
+              selectedInterface,
+              scanApproach: previous
+                ? settingsToApproach(previous.options.port_profile, previous.options.discovery_mode)
+                : state.scanApproach,
+              newHostIps: [],
+              lastScanAt: previous?.completed_at || state.lastScanAt,
+              lastScanCancelled: previous?.completed_at ? previous.cancelled : state.lastScanCancelled,
+              lastScanProfile: previous?.options.port_profile ?? state.lastScanProfile ?? null,
+              lastScanNetwork: previous ? scanNetwork(previous) : null,
+              lastScanTarget: latestScanTarget,
+              lastScanHostIps: previousScanHostIps ?? state.lastScanHostIps ?? null,
+              lastScanExtraPorts: (previous?.options.custom_ports ?? '').trim(),
+              loading: false,
+              error: null
+            },
+            !previous?.cancelled
+          );
         });
       } catch (error) {
+        if (generation !== sessionGeneration) {
+          return;
+        }
         const message = errorMessage(error, 'Failed to initialize scanner');
         update((state) => ({ ...state, loading: false, error: message }));
         scanEvents.emit({ type: 'init-failed', message });
       }
     },
     destroy: () => {
+      sessionGeneration += 1;
+      attaching = null;
       while (unlisteners.length > 0) {
         const unlisten = unlisteners.pop();
         if (unlisten) {
@@ -658,6 +946,18 @@ function createScanStore() {
       saveSelectedInterfaceKey(selectedInterface);
       update((state) => ({ ...state, selectedInterface }));
     },
+    setCustomScan: (customScan: CustomScanState | null) => {
+      const normalized =
+        customScan === null || (!customScan.addresses.trim() && !customScan.ports.trim())
+          ? null
+          : {
+              ...customScan,
+              addresses: customScan.addresses.trim(),
+              ports: customScan.ports.trim()
+            };
+      saveCustomScan(normalized);
+      update((state) => ({ ...state, customScan: normalized }));
+    },
     setScanApproach: (scanApproach: ScanApproach) => {
       update((state) => ({ ...state, scanApproach }));
     },
@@ -666,98 +966,83 @@ function createScanStore() {
     },
     setCustomName: (ip: string, nextName: string) => {
       update((state) => {
+        const id = identityAtIp(state, ip);
+        markTouchedIpIdentity(id, 'name');
         const trimmed = nextName.trim();
-        const customNames = { ...state.customNames };
+        const customNames = { ...records.customNames };
+        const lastKnownIps = { ...records.lastKnownIps };
 
         if (trimmed.length === 0) {
-          delete customNames[ip];
+          delete customNames[id];
         } else {
-          customNames[ip] = trimmed;
+          customNames[id] = trimmed;
         }
+        if (isIpv4(ip)) lastKnownIps[id] = ip;
 
-        saveCustomNames(customNames);
-
-        return {
-          ...state,
-          customNames
-        };
+        return applyRecords(
+          state,
+          { ...records, customNames, lastKnownIps },
+          presentHostsOf(state),
+          {},
+          false
+        );
       });
     },
     toggleFavorite: (ip: string) => {
       update((state) => {
-        const currentlyFavorite = state.favoriteIps.includes(ip);
-
-        if (currentlyFavorite) {
-          const favoriteIps = normalizeIpList(state.favoriteIps.filter((item) => item !== ip));
-          const staleFavoriteIps = state.staleFavoriteIps.filter((item) => item !== ip);
-
-          const snapshots = { ...favoriteHostSnapshots };
-          delete snapshots[ip];
-          favoriteHostSnapshots = snapshots;
-
-          saveFavoriteIps(favoriteIps);
-          saveFavoriteHostSnapshots(favoriteHostSnapshots);
-
-          const hosts = state.staleFavoriteIps.includes(ip)
-            ? state.hosts.filter((host) => host.ip !== ip)
-            : state.hosts;
-
-          return {
-            ...state,
-            favoriteIps,
-            staleFavoriteIps,
-            hosts: sortHosts(hosts)
-          };
-        }
-
-        const favoriteIps = normalizeIpList([...state.favoriteIps, ip]);
-        const staleFavoriteIps = state.staleFavoriteIps.includes(ip)
-          ? state.staleFavoriteIps
-          : state.hosts.some((host) => host.ip === ip)
-            ? state.staleFavoriteIps
-            : [...state.staleFavoriteIps, ip];
-
+        const id = identityAtIp(state, ip);
+        markTouchedIpIdentity(id, 'favorite');
         const host = state.hosts.find((item) => item.ip === ip);
-        if (host) {
-          rememberFavoriteHost(host, favoriteIps);
+        const favoriteIds = new Set(records.favoriteIds);
+        const favoriteSnapshots = { ...records.favoriteSnapshots };
+
+        if (favoriteIds.has(id)) {
+          favoriteIds.delete(id);
+          delete favoriteSnapshots[id];
+          const nextRecords: DeviceRecords = {
+            ...records,
+            favoriteIds: [...favoriteIds],
+            favoriteSnapshots
+          };
+          return applyRecords(state, nextRecords, presentHostsOf(state), {}, false);
         }
 
-        saveFavoriteIps(favoriteIps);
-
-        return {
-          ...state,
-          favoriteIps,
-          staleFavoriteIps,
-          hosts: mergeStaleFavoritesIntoHosts(state.hosts, staleFavoriteIps, favoriteHostSnapshots)
+        favoriteIds.add(id);
+        if (host) favoriteSnapshots[id] = host;
+        const lastKnownIps = { ...records.lastKnownIps };
+        if (isIpv4(ip)) lastKnownIps[id] = ip;
+        const nextRecords: DeviceRecords = {
+          ...records,
+          favoriteIds: [...favoriteIds],
+          favoriteSnapshots,
+          lastKnownIps
         };
+        return applyRecords(state, nextRecords, presentHostsOf(state), {}, false);
       });
     },
     toggleHidden: (ip: string) => {
       update((state) => {
-        const currentlyHidden = state.hiddenIps.includes(ip);
+        const id = identityAtIp(state, ip);
+        markTouchedIpIdentity(id, 'hidden');
+        const hiddenIds = new Set(records.hiddenIds);
+        let selectedHostIp = state.selectedHostIp;
 
-        if (currentlyHidden) {
-          const hiddenIps = normalizeIpList(state.hiddenIps.filter((item) => item !== ip));
-          saveHiddenIps(hiddenIps);
-
-          return {
-            ...state,
-            hiddenIps
-          };
+        const lastKnownIps = { ...records.lastKnownIps };
+        if (hiddenIds.has(id)) {
+          hiddenIds.delete(id);
+        } else {
+          hiddenIds.add(id);
+          if (isIpv4(ip)) lastKnownIps[id] = ip;
+          if (!state.showHiddenEntries && selectedHostIp === ip) selectedHostIp = null;
         }
 
-        const hiddenIps = normalizeIpList([...state.hiddenIps, ip]);
-        saveHiddenIps(hiddenIps);
-
-        return {
-          ...state,
-          hiddenIps,
-          selectedHostIp: state.showHiddenEntries
-            ? state.selectedHostIp
-            : state.selectedHostIp === ip
-              ? null
-              : state.selectedHostIp
-        };
+        return applyRecords(
+          state,
+          { ...records, hiddenIds: [...hiddenIds], lastKnownIps },
+          presentHostsOf(state),
+          { selectedHostIp },
+          false
+        );
       });
     },
     setShowHiddenEntries: (showHiddenEntries: boolean) => {
@@ -777,6 +1062,7 @@ function createScanStore() {
       update((state) => ({ ...state, error: null }));
     },
     startScan: async () => {
+      if (currentState.scanning || currentProgress.hostScanProgress?.running) return;
       const selectedInterface = findInterfaceByKey(currentState.interfaces, currentState.selectedInterface);
 
       if (!selectedInterface) {
@@ -788,9 +1074,20 @@ function createScanStore() {
       const previousProgress = currentProgress.progress;
       const previousHostScanProgress = currentProgress.hostScanProgress;
       const maxHosts = selectedInterface.host_count > 0 ? Math.min(selectedInterface.host_count, MAX_SCAN_HOSTS) : null;
+      const custom = currentState.customScan ?? null;
+      const customAddresses = custom?.addresses ?? '';
+      const customPorts = custom?.ports ?? '';
+      const customRanges = custom?.summary.ranges ?? null;
 
-      activeComparisonEnabled = scanTargetMatches(latestScanTarget, selectedInterface.name, selectedInterface.subnet);
+      activeComparisonEnabled = scanTargetMatches(
+        latestScanTarget,
+        selectedInterface.name,
+        selectedInterface.subnet,
+        customAddresses,
+        customPorts
+      );
       activeBaselineIps = new Set(activeComparisonEnabled ? latestScanHostIps : []);
+      rowsProvisional = true;
 
       // Keep the current rows and dim them until the scan confirms each one,
       // instead of emptying the table and refilling it row by row.
@@ -802,7 +1099,10 @@ function createScanStore() {
           scanning: true,
           stopping: false,
           error: null,
-          pendingIps: next.hosts.map((host) => host.ip).filter((ip) => !staleIps.has(ip)),
+          pendingIps: next.hosts
+            .map((host) => host.ip)
+            .filter((ip) => !staleIps.has(ip))
+            .filter((ip) => customRanges === null || ipInRanges(ip, customRanges)),
           newHostIps: []
         };
       });
@@ -826,8 +1126,11 @@ function createScanStore() {
           subnet: selectedInterface.subnet,
           port_profile: scanSettings.portProfile,
           discovery_mode: scanSettings.discoveryMode,
+          online_lookups: get(lookUpMakersOnline),
           timeout_ms: scanSettings.timeoutMs,
-          max_hosts: maxHosts
+          max_hosts: maxHosts,
+          custom_addresses: customAddresses || null,
+          custom_ports: customPorts || null
         });
       } catch (error) {
         activeComparisonEnabled = false;
@@ -861,12 +1164,29 @@ function createScanStore() {
         scanEvents.emit({ type: 'cancel-failed', message: errorMessage(error, 'Failed to cancel scan') });
       }
     },
+    cancelDeepScan: async () => {
+      if (!currentProgress.hostScanProgress?.running) {
+        return;
+      }
+
+      deepScanCancelled = true;
+      try {
+        await TauriService.cancelHostScan();
+      } catch (error) {
+        deepScanCancelled = false;
+        scanEvents.emit({
+          type: 'cancel-failed',
+          message: errorMessage(error, 'Failed to stop the deep scan')
+        });
+      }
+    },
     refreshHostPorts: async (ip: string, profile: PortProfile = 'deep') => {
-      if (currentProgress.hostScanProgress?.running) {
+      if (currentState.scanning || currentProgress.hostScanProgress?.running) {
         scanEvents.emit({ type: 'deep-scan-busy', ip });
         return;
       }
 
+      deepScanCancelled = false;
       scanProgress.update((value) => ({
         ...value,
         hostScanProgress: {
@@ -885,34 +1205,60 @@ function createScanStore() {
             return value;
           }
 
+          const current = value.hostScanProgress;
           const finished =
             found === null
-              ? { ...value.hostScanProgress, running: false }
-              : { ...value.hostScanProgress, scanned: 1, total: 1, found, running: false };
+              ? { ...current, running: false }
+              : {
+                  ...current,
+                  scanned: current.total > 0 ? current.total : current.scanned,
+                  found,
+                  running: false
+                };
           return { ...value, hostScanProgress: finished };
         });
       };
 
       try {
-        const host = await TauriService.scanHostPorts(ip, profile);
+        const host = await TauriService.scanHostPorts(ip, profile, get(lookUpMakersOnline));
+        if (deepScanCancelled) {
+          finishHostScan(null);
+          scanEvents.emit({ type: 'deep-scan-cancelled', ip });
+          return;
+        }
         update((state) => {
-          rememberFavoriteHost(host, state.favoriteIps);
-          const staleFavoriteIps = state.staleFavoriteIps.filter((item) => item !== host.ip);
+          const known = state.hosts.find((item) => item.ip === host.ip);
+          const mac = normalizeMac(host.fingerprint?.mac_address);
+          if (!host.reachable && !mac && state.staleFavoriteIps.includes(host.ip)) return state;
 
-          return {
-            ...state,
-            staleFavoriteIps,
-            hosts: mergeStaleFavoritesIntoHosts(
-              upsertHost(state.hosts, host),
-              staleFavoriteIps,
-              favoriteHostSnapshots
-            )
-          };
+          const otherDevice = mac && mac !== normalizeMac(known?.fingerprint?.mac_address);
+          const mergedHost = !host.reachable && known && !otherDevice
+            ? {
+                ...host,
+                name: known.name,
+                name_source: known.name_source,
+                dns_name: known.dns_name,
+                last_seen: known.last_seen,
+                fingerprint: known.fingerprint ?? host.fingerprint,
+                discovered_via: known.discovered_via
+              }
+            : host;
+          const presentHosts = upsertHost(presentHostsOf(state), mergedHost);
+          return applyRecords(state, records, presentHosts, {}, false);
         });
         finishHostScan(host.open_ports.length);
-        scanEvents.emit({ type: 'deep-scan-done', ip, openPorts: host.open_ports.length });
+        scanEvents.emit({
+          type: 'deep-scan-done',
+          ip,
+          openPorts: host.open_ports.length,
+          reachable: host.reachable
+        });
       } catch (error) {
         finishHostScan(null);
+        if (deepScanCancelled) {
+          scanEvents.emit({ type: 'deep-scan-cancelled', ip });
+          return;
+        }
         scanEvents.emit({
           type: 'deep-scan-failed',
           ip,

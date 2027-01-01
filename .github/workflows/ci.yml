@@ -20,6 +20,30 @@ env:
   RUST_BACKTRACE: 1
 
 jobs:
+  scope:
+    name: Select desktop platforms
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    outputs:
+      platforms: ${{ steps.select.outputs.platforms }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: select
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          # Missing history or a manual run calls for both platforms.
+          platforms='["macos-latest","ubuntu-22.04"]'
+          if [[ -n "$BASE" ]] && git diff --quiet "$BASE" HEAD -- . \
+            ':(exclude,glob)*.md' ':(exclude)flatpak/' ':(exclude)rpm/' \
+            ':(exclude)scripts/build-flatpak.sh' ':(exclude)scripts/test-flatpak.sh' \
+            ':(exclude)scripts/build-rpm.sh' ':(exclude)scripts/test-rpm.sh'; then
+            platforms='["ubuntu-22.04"]'
+          fi
+          echo "platforms=$platforms" >> "$GITHUB_OUTPUT"
+
   frontend:
     name: Frontend (check & build)
     runs-on: ubuntu-22.04
@@ -58,6 +82,7 @@ jobs:
           if grep -rL --include='*.js' 'Third-Party-Notices.txt' build/_app/immutable | grep .; then exit 1; fi
 
   rust:
+    needs: scope
     name: Rust (fmt, clippy, test — ${{ matrix.platform }})
     # Lantenna ships for macOS and Linux, and each OS has code the other never
     # compiles (`#[cfg(target_os = ...)]`: the AppKit accent colors on macOS;
@@ -66,9 +91,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # GitHub has few Mac machines. Only releases and runs started by hand use
-        # them: gh workflow run ci.yml --ref <branch>
-        platform: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["macos-latest", "ubuntu-22.04"]' || '["ubuntu-22.04"]') }}
+        platform: ${{ fromJSON(needs.scope.outputs.platforms) }}
     runs-on: ${{ matrix.platform }}
     # A cache-miss cold build with the Tauri system deps can take half an hour;
     # a wedged one must not burn six.
@@ -141,13 +164,12 @@ jobs:
   # release workflow builds the same bundles; the Flatpak job below repacks
   # the .deb).
   bundles:
+    needs: scope
     name: Bundle notices (${{ matrix.platform }})
     strategy:
       fail-fast: false
       matrix:
-        # GitHub has few Mac machines. Only releases and runs started by hand use
-        # them: gh workflow run ci.yml --ref <branch>
-        platform: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["macos-latest", "ubuntu-22.04"]' || '["ubuntu-22.04"]') }}
+        platform: ${{ fromJSON(needs.scope.outputs.platforms) }}
     runs-on: ${{ matrix.platform }}
     timeout-minutes: 90
     steps:

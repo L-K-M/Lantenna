@@ -32,12 +32,13 @@
   import { ui } from '#lib/app/ui.ts';
   import { activeView, FIND_FIELD_ID } from '#lib/app/views.ts';
   import { isImeKey } from '#lib/util/keyboard.ts';
-  import { findInterfaceByKey, interfaceKey, scanStore } from '#lib/util/scanStore.ts';
+  import { findInterfaceByKey, interfaceKey, scanProgress, scanStore } from '#lib/util/scanStore.ts';
 
   const SCAN_TITLES: Readonly<Record<ScanButtonState, string>> = {
     idle: 'Scan',
     noInterface: 'Scan',
     stop: 'Stop',
+    stopDeep: 'Stop',
     stopping: 'Stopping…'
   };
 
@@ -64,9 +65,11 @@
       ? 'stopping'
       : store.scanning
         ? 'stop'
-        : !store.loading && currentInterface === null
-          ? 'noInterface'
-          : 'idle'
+        : $scanProgress.hostScanProgress?.running
+          ? 'stopDeep'
+          : !store.loading && currentInterface === null
+            ? 'noInterface'
+            : 'idle'
   );
   const scanEnabled = $derived(enabled({ id: 'scan.toggle' }));
 

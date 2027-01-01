@@ -27,6 +27,7 @@ import {
   type UpdateInfo
 } from '#lib/updateChecker.ts';
 import { errorMessage } from '#lib/util/errors.ts';
+import { checkUpdatesAutomatically } from '#lib/util/privacySettings.ts';
 import { scanStore } from '#lib/util/scanStore.ts';
 import { explainError } from './errorText';
 import { noteAlert, stopAlert } from './feedback';
@@ -126,6 +127,7 @@ export function scheduleUpdateCheck(): () => void {
   };
 
   const run = async () => {
+    if (!get(checkUpdatesAutomatically)) return;
     const info = await checkForUpdate();
     if (disposed || info === null) return;
     const current = await appVersion();

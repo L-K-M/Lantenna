@@ -42,6 +42,12 @@ it('keeps a detail after the interface-list failure', () => {
   );
 });
 
+it('says which network is missing when a wake-up has nowhere to go', () => {
+  expect(explainError('10.8.0.2 is not on a network this computer is connected to')).toBe(
+    '10.8.0.2 is not on a network this computer is connected to.'
+  );
+});
+
 it('shows unknown text as is, as a sentence', () => {
   expect(explainError('GitHub returned HTTP 503')).toBe('GitHub returned HTTP 503.');
   expect(explainError('  Failed to initialize scanner  ')).toBe('Failed to initialize scanner.');

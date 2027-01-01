@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { render, screen } from '@testing-library/svelte';
 import { fingerprint, host, hostRow } from './hostRow.fixture';
-import InfoFingerprint, { confidencePercent, notesText } from './InfoFingerprint.svelte';
+import InfoFingerprint, { confidenceLabel, confidencePercent, notesText } from './InfoFingerprint.svelte';
 
 function value(label: string): string | null | undefined {
   return screen.getByText(`${label}:`).nextElementSibling?.textContent;
@@ -29,10 +29,25 @@ describe('notes text', () => {
     expect(notesText(fingerprint({ sources: [], notes: [] }))).toBe('Not identified yet.');
   });
 
+  it('appends host history after the fingerprint notes', () => {
+    expect(notesText(fingerprint({ notes: [] }), 'First seen Sep 27, 2026, 3:00 PM; seen once.')).toBe(
+      'Sources: arp-table, mdns\n\nFirst seen Sep 27, 2026, 3:00 PM; seen once.'
+    );
+  });
+
   it('rounds and bounds the confidence', () => {
     expect(confidencePercent(fingerprint({ confidence: 86.6 }))).toBe(87);
     expect(confidencePercent(fingerprint({ confidence: 140 }))).toBe(100);
     expect(confidencePercent(fingerprint({ confidence: Number.NaN }))).toBe(0);
+  });
+
+  it('describes confidence as Low, Medium or High', () => {
+    expect(confidenceLabel(0)).toBe('Low');
+    expect(confidenceLabel(49)).toBe('Low');
+    expect(confidenceLabel(50)).toBe('Medium');
+    expect(confidenceLabel(79)).toBe('Medium');
+    expect(confidenceLabel(80)).toBe('High');
+    expect(confidenceLabel(100)).toBe('High');
   });
 });
 
@@ -53,12 +68,25 @@ describe('the panel', () => {
     const meter = screen.getByRole('meter', { name: 'Confidence' });
     expect(meter.getAttribute('aria-valuenow')).toBe('87');
     expect(meter.getAttribute('aria-valuemax')).toBe('100');
+    expect(meter.getAttribute('aria-valuetext')).toBe('High');
     expect(meter.style.getPropertyValue('--osm-value')).toBe('0.87');
-    expect(value('Confidence')).toBe('87%');
+    expect(value('Confidence')).toBe('High');
 
     const notes = notesView();
     expect(notes.readOnly).toBe(true);
     expect(notes.value).toBe(notesText(fingerprint()));
+  });
+
+  it('shows Medium and Low for mid and weak scores', async () => {
+    const { rerender } = render(InfoFingerprint, {
+      props: { row: hostRow(host({ fingerprint: fingerprint({ confidence: 64 }) })) }
+    });
+    expect(value('Confidence')).toBe('Medium');
+    expect(screen.getByRole('meter').getAttribute('aria-valuetext')).toBe('Medium');
+
+    await rerender({ row: hostRow(host({ fingerprint: fingerprint({ confidence: 10 }) })) });
+    expect(value('Confidence')).toBe('Low');
+    expect(screen.getByRole('meter').getAttribute('aria-valuetext')).toBe('Low');
   });
 
   it('says Unknown and n/a without a fingerprint, with no meter', () => {

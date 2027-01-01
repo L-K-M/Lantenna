@@ -1,0 +1,637 @@
+Rust dependencies of gst-plugin-tauri 0.0.2 for x86_64 Linux
+MIT selected where a choice is available. Numbers refer to the texts below.
+
+atomic_refcell 0.1.14
+License: Apache-2.0 OR MIT
+Source: https://crates.io/crates/atomic_refcell/0.1.14
+Repository: https://github.com/mozilla/atomic_refcell
+Authors: Bobby Holley <bobbyholley@gmail.com>
+LICENSE.MIT [1]
+
+bitflags 2.13.2
+License: MIT OR Apache-2.0
+Source: https://crates.io/crates/bitflags/2.13.2
+Repository: https://github.com/bitflags/bitflags
+Authors: The Rust Project Developers
+LICENSE-MIT [2]
+
+cfg-if 1.0.5
+License: MIT OR Apache-2.0
+Source: https://crates.io/crates/cfg-if/1.0.5
+Repository: https://github.com/rust-lang/cfg-if
+Authors: Alex Crichton <alex@alexcrichton.com>
+LICENSE-MIT [3]
+
+either 1.18.0
+License: MIT OR Apache-2.0
+Source: https://crates.io/crates/either/1.18.0
+Repository: https://github.com/rayon-rs/either
+LICENSE-MIT [4]
+
+futures-channel 0.3.34
+License: MIT OR Apache-2.0
+Source: https://crates.io/crates/futures-channel/0.3.34
+Repository: https://github.com/rust-lang/futures-rs
+LICENSE-MIT [5]
+
+futures-core 0.3.34
+License: MIT OR Apache-2.0
+Source: https://crates.io/crates/futures-core/0.3.34
+Repository: https://github.com/rust-lang/futures-rs
+LICENSE-MIT [5]
+
+futures-executor 0.3.34
+License: MIT OR Apache-2.0
+Source: https://crates.io/crates/futures-executor/0.3.34
+Repository: https://github.com/rust-lang/futures-rs
+LICENSE-MIT [5]
+
+futures-task 0.3.34
+License: MIT OR Apache-2.0
+Source: https://crates.io/crates/futures-task/0.3.34
+Repository: https://github.com/rust-lang/futures-rs
+LICENSE-MIT [5]
+
+futures-util 0.3.34
+License: MIT OR Apache-2.0
+Source: https://crates.io/crates/futures-util/0.3.34
+Repository: https://github.com/rust-lang/futures-rs
+LICENSE-MIT [5]
+
+gio-sys 0.22.9
+License: MIT
+Source: https://crates.io/crates/gio-sys/0.22.9
+Repository: https://github.com/gtk-rs/gtk-rs-core
+Authors: The gtk-rs Project Developers
+LICENSE [6]
+
+glib 0.22.10
+License: MIT
+Source: https://crates.io/crates/glib/0.22.10
+Repository: https://github.com/gtk-rs/gtk-rs-core
+Authors: The gtk-rs Project Developers
+COPYRIGHT [7], LICENSE [6]
+
+glib-sys 0.22.9
+License: MIT
+Source: https://crates.io/crates/glib-sys/0.22.9
+Repository: https://github.com/gtk-rs/gtk-rs-core
+Authors: The gtk-rs Project Developers
+LICENSE [6]
+
+gobject-sys 0.22.9
+License: MIT
+Source: https://crates.io/crates/gobject-sys/0.22.9
+Repository: https://github.com/gtk-rs/gtk-rs-core
+Authors: The gtk-rs Project Developers
+LICENSE [6]
+
+gstreamer 0.25.4
+License: MIT OR Apache-2.0
+Source: https://crates.io/crates/gstreamer/0.25.4
+Repository: https://gitlab.freedesktop.org/gstreamer/gstreamer-rs
+Authors: Sebastian Dröge <sebastian@centricular.com>
+COPYRIGHT [8], LICENSE-MIT [9]
+
+gstreamer-base 0.25.4
+License: MIT OR Apache-2.0
+Source: https://crates.io/crates/gstreamer-base/0.25.4
+Repository: https://gitlab.freedesktop.org/gstreamer/gstreamer-rs
+Authors: Sebastian Dröge <sebastian@centricular.com>
+COPYRIGHT [8], LICENSE-MIT [9]
+
+gstreamer-base-sys 0.25.4
+License: MIT
+Source: https://crates.io/crates/gstreamer-base-sys/0.25.4
+Repository: https://gitlab.freedesktop.org/gstreamer/gstreamer-rs
+Authors: Sebastian Dröge <sebastian@centricular.com>
+COPYRIGHT [8], LICENSE [9]
+
+gstreamer-sys 0.25.4
+License: MIT
+Source: https://crates.io/crates/gstreamer-sys/0.25.4
+Repository: https://gitlab.freedesktop.org/gstreamer/gstreamer-rs
+Authors: Sebastian Dröge <sebastian@centricular.com>
+COPYRIGHT [8], LICENSE [9]
+
+itertools 0.15.0
+License: MIT OR Apache-2.0
+Source: https://crates.io/crates/itertools/0.15.0
+Repository: https://github.com/rust-itertools/itertools
+Authors: bluss
+LICENSE-MIT [4]
+
+kstring 2.0.5
+License: MIT OR Apache-2.0
+Source: https://crates.io/crates/kstring/2.0.5
+Repository: https://github.com/cobalt-org/kstring
+LICENSE-MIT [10]
+
+libc 0.2.190
+License: MIT OR Apache-2.0
+Source: https://crates.io/crates/libc/0.2.190
+Repository: https://github.com/rust-lang/libc
+LICENSE-MIT [11]
+
+memchr 2.8.3
+License: Unlicense OR MIT
+Source: https://crates.io/crates/memchr/2.8.3
+Repository: https://github.com/BurntSushi/memchr
+Authors: Andrew Gallant <jamslam@gmail.com>, bluss
+COPYING [12], LICENSE-MIT [13]
+
+muldiv 1.0.1
+License: MIT
+Source: https://crates.io/crates/muldiv/1.0.1
+Repository: https://github.com/sdroege/rust-muldiv
+Authors: Sebastian Dröge <sebastian@centricular.com>
+LICENSE [14]
+
+num-integer 0.1.47
+License: MIT OR Apache-2.0
+Source: https://crates.io/crates/num-integer/0.1.47
+Repository: https://github.com/rust-num/num-integer
+Authors: The Rust Project Developers
+LICENSE-MIT [2]
+
+num-rational 0.4.2
+License: MIT OR Apache-2.0
+Source: https://crates.io/crates/num-rational/0.4.2
+Repository: https://github.com/rust-num/num-rational
+Authors: The Rust Project Developers
+LICENSE-MIT [2]
+
+num-traits 0.2.19
+License: MIT OR Apache-2.0
+Source: https://crates.io/crates/num-traits/0.2.19
+Repository: https://github.com/rust-num/num-traits
+Authors: The Rust Project Developers
+LICENSE-MIT [2]
+
+option-operations 0.6.1
+License: MIT/Apache-2.0
+Source: https://crates.io/crates/option-operations/0.6.1
+Repository: https://github.com/fengalin/option-operations
+Authors: François Laignel <fengalin@free.fr>
+LICENSE-MIT [9]
+
+percent-encoding 2.3.2
+License: MIT OR Apache-2.0
+Source: https://crates.io/crates/percent-encoding/2.3.2
+Repository: https://github.com/servo/rust-url/
+Authors: The rust-url developers
+LICENSE-MIT [15]
+
+pin-project-lite 0.2.17
+License: Apache-2.0 OR MIT
+Source: https://crates.io/crates/pin-project-lite/0.2.17
+Repository: https://github.com/taiki-e/pin-project-lite
+LICENSE-MIT [9]
+
+slab 0.4.12
+License: MIT
+Source: https://crates.io/crates/slab/0.4.12
+Repository: https://github.com/tokio-rs/slab
+Authors: Carl Lerche <me@carllerche.com>
+LICENSE [16]
+
+smallvec 1.16.2
+License: MIT OR Apache-2.0
+Source: https://crates.io/crates/smallvec/1.16.2
+Repository: https://github.com/servo/rust-smallvec
+Authors: The Servo Project Developers
+LICENSE-MIT [17]
+
+static_assertions 1.1.0
+License: MIT OR Apache-2.0
+Source: https://crates.io/crates/static_assertions/1.1.0
+Repository: https://github.com/nvzqz/static-assertions-rs
+Authors: Nikolai Vazquez
+LICENSE-MIT [18]
+
+thiserror 2.0.21
+License: MIT OR Apache-2.0
+Source: https://crates.io/crates/thiserror/2.0.21
+Repository: https://github.com/dtolnay/thiserror
+Authors: David Tolnay <dtolnay@gmail.com>
+LICENSE-MIT [9]
+
+[1]
+MIT License
+
+Copyright (c) 2022 Bobby Holley
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+[2]
+Copyright (c) 2014 The Rust Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+[3]
+Copyright (c) 2014 Alex Crichton
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+[4]
+Copyright (c) 2015
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+[5]
+Copyright (c) 2016 Alex Crichton
+Copyright (c) 2017 The Tokio Authors
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+[6]
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+[7]
+The gtk-rs Project is licensed under the MIT license, see the LICENSE file or
+<http://opensource.org/licenses/MIT>.
+
+Copyrights in the gtk-rs Project project are retained by their contributors.
+No copyright assignment is required to contribute to the gtk-rs Project
+project.
+
+For full authorship information, see the version control history.
+
+This project provides interoperability with various GNOME libraries but
+doesn't distribute any parts of them. Distributing compiled libraries and
+executables that link to those libraries may be subject to terms of the GNU
+LGPL or other licenses. For more information check the license of each GNOME
+library.
+
+[8]
+The gstreamer-rs project is dual-licensed under Apache 2.0 and MIT terms, with
+the exception of the sys crates which are licensed only under the terms of the
+MIT license.
+
+Copyrights in the gstreamer-rs project are retained by their contributors. No
+copyright assignment is required to contribute to the gstreamer-rs project.
+
+Some files include explicit copyright notices and/or license notices. For full
+authorship information, see the version control history.
+
+Except as otherwise noted (below and/or in individual files), gstreamer-rs is
+licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
+<http://www.apache.org/licenses/LICENSE-2.0> or the MIT license <LICENSE-MIT>
+or <http://opensource.org/licenses/MIT>, at your option.
+
+All the sys crates (e.g. gstreamer/sys and gstreamer-base/sys) are licensed
+only under the terms of the MIT license.
+
+This project provides interoperability with various GStreamer libraries but
+doesn't distribute any parts of them. Distributing compiled libraries and
+executables that link to those libraries may be subject to terms of the GNU
+LGPL or other licenses. For more information check the license of each
+GStreamer library.
+
+[9]
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+[10]
+Copyright (c) Individual contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+[11]
+Copyright (c) The Rust Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+[12]
+This project is dual-licensed under the Unlicense and MIT licenses.
+
+You may use this code under the terms of either license.
+
+[13]
+The MIT License (MIT)
+
+Copyright (c) 2015 Andrew Gallant
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+[14]
+The MIT License (MIT)
+
+Copyright (c) 2017 Sebastian Dröge <sebastian@centricular.com>.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+[15]
+Copyright (c) 2013-2025 The rust-url developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+[16]
+Copyright (c) 2019 Carl Lerche
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+[17]
+Copyright (c) 2018 The Servo Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+[18]
+MIT License
+
+Copyright (c) 2017 Nikolai Vazquez
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

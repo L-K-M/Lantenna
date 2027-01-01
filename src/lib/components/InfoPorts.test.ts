@@ -6,7 +6,7 @@ import { flushSync } from 'svelte';
 import type { Writable } from 'svelte/store';
 import type { ScanProgressState } from '#lib/util/scanStore.ts';
 import { host, hostRow } from './hostRow.fixture';
-import InfoPorts, { portCaption, portRows, sortPortRows } from './InfoPorts.svelte';
+import InfoPorts, { portCaption, portColumns, portRows, sortPortRows } from './InfoPorts.svelte';
 
 vi.mock('#lib/app/actions.ts', () => ({ openUrl: vi.fn(async () => {}) }));
 vi.mock('#lib/util/scanStore.ts', async () => {
@@ -75,6 +75,20 @@ describe('rows', () => {
       'ssh',
       'unknown'
     ]);
+  });
+});
+
+describe('columns', () => {
+  it('uses compact widths that fit the narrow inspector, keeping the same columns', () => {
+    const wide = portColumns(false);
+    const narrow = portColumns(true);
+
+    expect(wide.map((c) => c.id)).toEqual(['port', 'service', 'opens', 'banner']);
+    expect(narrow.map((c) => c.id)).toEqual(wide.map((c) => c.id));
+    expect(wide.reduce((sum, c) => sum + c.width, 0)).toBe(234);
+    expect(narrow.reduce((sum, c) => sum + c.width, 0)).toBe(185);
+    expect(narrow.find((c) => c.id === 'port')).toMatchObject({ align: 'right' });
+    expect(narrow.find((c) => c.id === 'banner')?.grow).toBe(1);
   });
 });
 
@@ -163,5 +177,43 @@ describe('the panel', () => {
     });
     flushSync();
     expect(screen.getByRole('status').textContent).toBe('No open ports found.');
+  });
+});
+
+describe('narrow inspector', () => {
+  it('rebuilds the list at the breakpoint and keeps the selected port', async () => {
+    const listeners = new Set<(e: MediaQueryListEvent) => void>();
+    const mql = {
+      matches: false,
+      addEventListener: (_type: string, fn: (e: MediaQueryListEvent) => void) => listeners.add(fn),
+      removeEventListener: (_type: string, fn: (e: MediaQueryListEvent) => void) => listeners.delete(fn)
+    } as unknown as MediaQueryList;
+    const original = window.matchMedia;
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      writable: true,
+      value: (query: string) => {
+        expect(query).toBe('(max-width: 1000px)');
+        return mql;
+      }
+    });
+
+    try {
+      const { unmount } = render(InfoPorts, { props: { row: hostRow(nas) } });
+      await fireEvent.keyDown(grid(), { key: 'ArrowDown' });
+      expect(caption()).toEqual(['22 ssh', 'SSH-2.0-OpenSSH_9.6', 'Opens ssh://192.168.1.50.']);
+
+      Object.defineProperty(mql, 'matches', { value: true, configurable: true });
+      for (const fn of [...listeners]) fn({ matches: true } as MediaQueryListEvent);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(caption()).toEqual(['22 ssh', 'SSH-2.0-OpenSSH_9.6', 'Opens ssh://192.168.1.50.']);
+      expect(grid().querySelectorAll('.osm-lv-row')).toHaveLength(3);
+
+      unmount();
+      expect(listeners.size).toBe(0);
+    } finally {
+      Object.defineProperty(window, 'matchMedia', { configurable: true, writable: true, value: original });
+    }
   });
 });
