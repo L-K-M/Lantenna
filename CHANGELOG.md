@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.2.0 - 2027-01-01
+
+- Choose View > as Map to see the local /24 network as a grid. Use the
+  arrow keys to move between devices and Return to open one.
+- Scan > Custom Scan… lets you choose private IPv4 addresses, ranges or
+  subnets and add ports to the selected scan depth.
+- The Fingerprint tab shows when a device first and last appeared, how
+  often it was seen and which ports changed since the previous scan at
+  the same depth. Edit > Clear Host History… clears those records.
+- Favorites, custom names and hidden settings follow devices across IP
+  changes when Lantenna can identify them by their hardware address.
+  Stopped or failed scans preserve saved names and favorites.
+- Copy the host list as tab-separated text, CSV or JSON. File > Save
+  Network Survey… saves a printable HTML report where you choose.
+- The General tab shows the detected name and DNS name separately.
+  A caution mark flags services that may need attention.
+- Deep scans show progress in ports and can be stopped while keeping
+  the results so far. A device that did not answer is marked separately
+  from one that answered with no open ports.
+- Online maker lookups are off by default. Automatic update checks are
+  on by default and run at most once a day. Both settings can be changed
+  in the menus.
+- Lantenna remembers the window size and position. Optional sound effects
+  announce new devices and the end of a scan. In icon view, Space toggles
+  a favorite and Escape clears the Find filter.
+
 ## 1.1.1 - 2026-12-31
 
 - The app is drawn with Osmium UI 0.4.0 (was 0.3.1), which carries that
