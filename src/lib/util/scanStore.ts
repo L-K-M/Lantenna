@@ -538,6 +538,13 @@ function createScanStore() {
   let rowsProvisional = false;
   const touchedIpIdentities = new Map<string, Set<TouchedIpField>>();
 
+  // Only a completed scan may transfer in-progress edits to a device.
+  // An error leaves the edits at their address for the next reconciliation.
+  function endProvisionalEdits(): void {
+    touchedIpIdentities.clear();
+    rowsProvisional = false;
+  }
+
   function markTouchedIpIdentity(id: string, field: TouchedIpField): void {
     if (!rowsProvisional) return;
     if (!id.startsWith('ip:') || !isIdentityKey(id)) return;
@@ -600,10 +607,7 @@ function createScanStore() {
       authoritative,
       touchedIpIdentities
     });
-    if (authoritative) {
-      touchedIpIdentities.clear();
-      rowsProvisional = false;
-    }
+    if (authoritative) endProvisionalEdits();
     records = reconciled.records;
     identitiesByIp = new Map(Object.entries(reconciled.identitiesByIp));
 
@@ -826,6 +830,7 @@ function createScanStore() {
 
     if (
       !(await register<ScanErrorPayload>('scan-error', (event) => {
+        endProvisionalEdits();
         activeComparisonEnabled = false;
         activeBaselineIps = new Set();
         update((state) => ({
@@ -1133,6 +1138,7 @@ function createScanStore() {
           custom_ports: customPorts || null
         });
       } catch (error) {
+        endProvisionalEdits();
         activeComparisonEnabled = false;
         activeBaselineIps = new Set();
         const message = errorMessage(error, 'Failed to start scan');

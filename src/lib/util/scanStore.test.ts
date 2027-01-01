@@ -1819,6 +1819,40 @@ it('leaves an untouched old ip record alone when a MAC device moves to its addre
   scanStore.destroy();
 });
 
+it.each(['start failure', 'scan error'])('ends provisional device edits after a %s', async (failure) => {
+  const nas = macHost('192.168.1.10', 'AA:BB:CC:DD:EE:10', 'nas');
+  const printer = host('192.168.1.20');
+  answers = {
+    get_network_interfaces: [EN0],
+    get_scan_results: result({ hosts: [nas, printer] }),
+    start_scan: null
+  };
+  const { scanStore } = await freshStore();
+  await scanStore.init();
+  scanStore.setCustomName(nas.ip, 'NAS');
+  if (failure === 'start failure') {
+    answers.start_scan = () => { throw new Error('Unavailable'); };
+  }
+  await scanStore.startScan();
+  if (failure === 'scan error') {
+    scanStore.toggleFavorite(printer.ip);
+    emit('scan-error', { message: 'Interrupted' });
+  }
+
+  scanStore.setCustomName(printer.ip, 'Printer');
+  answers.start_scan = null;
+  await scanStore.startScan();
+  emit('scan-complete', result({ hosts: [macHost(printer.ip, 'AA:BB:CC:DD:EE:10', 'nas')] }));
+
+  const devices = JSON.parse(localStorage.getItem('lantenna.devices')!);
+  expect(devices.customNames).toEqual({
+    'ip:192.168.1.20': 'Printer',
+    'mac:AA:BB:CC:DD:EE:10': 'NAS'
+  });
+  expect(devices.favoriteIds).not.toContain('mac:AA:BB:CC:DD:EE:10');
+  scanStore.destroy();
+});
+
 it('does not merge a name given while no scan runs into a MAC record found later', async () => {
   const nas = macHost('192.168.1.10', 'AA:BB:CC:DD:EE:10', 'nas');
   const loose = host('192.168.1.20');
