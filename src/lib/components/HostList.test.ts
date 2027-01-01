@@ -70,7 +70,7 @@ beforeAll(async () => {
     hosts: [
       makeHost('10.0.0.1', {
         name: 'router',
-        open_ports: makePorts(22, 53, 80),
+        open_ports: makePorts(22, 23, 53, 80),
         fingerprint: makeFingerprint({ vendor: 'Ubiquiti Inc.', device_type: 'Network device' }),
         last_seen: SEEN
       }),
@@ -155,14 +155,16 @@ describe('rows', () => {
       'router',
       '10.0.0.1',
       '',
+      '',
       'Network device',
       'Ubiquiti',
-      '22, 53, 80',
+      '22, 23, 53, 80',
       expect.any(String)
     ]);
-    expect(cells(rowOf(container, '10.0.0.10')).slice(1, 8)).toEqual([
+    expect(cells(rowOf(container, '10.0.0.10')).slice(1, 9)).toEqual([
       'Unknown',
       '10.0.0.10',
+      '',
       '',
       '--',
       '--',
@@ -173,6 +175,14 @@ describe('rows', () => {
     expect(cells(rowOf(container, '10.0.0.50'))[3]).toBe('Not seen');
     expect(rowOf(container, '10.0.0.50').classList.contains('lan-dim')).toBe(true);
     expect(rowOf(container, '10.0.0.1').classList.contains('lan-dim')).toBe(false);
+  });
+
+  it('marks hosts with services worth a look and names the reason', () => {
+    const { container } = render(HostList);
+    const mark = rowOf(container, '10.0.0.1').querySelector('.lan-caution')!;
+    expect(mark.getAttribute('role')).toBe('img');
+    expect(mark.getAttribute('aria-label')).toBe('Worth a look: Telnet sends passwords in the clear.');
+    expect(rowOf(container, '10.0.0.2').querySelector('.lan-caution')).toBeNull();
   });
 
   it('draws a star per row with its state and name', () => {
@@ -197,7 +207,7 @@ describe('rows', () => {
     const titles = [...container.querySelectorAll('.osm-lv-head .osm-colhead')].map(
       (h) => h.getAttribute('aria-label') ?? h.textContent
     );
-    expect(titles).toEqual(['Favorite', 'Name', 'IP Address', 'Status', 'Kind', 'Vendor', 'Ports', 'Last Seen']);
+    expect(titles).toEqual(['Favorite', 'Name', 'IP Address', 'Status', 'Caution', 'Kind', 'Vendor', 'Ports', 'Last Seen']);
     // Balloon Help describes the grid, every header and the sort order
     // button, even while balloons are hidden.
     for (const el of [grid, ...container.querySelectorAll('.osm-colhead, .osm-lv-sortdir')]) {
@@ -448,7 +458,7 @@ describe('HostViewApi', () => {
   it('registers while mounted', () => {
     const { container, unmount } = render(HostList);
     expect(get(activeView)?.element).toBe(parts(container).grid);
-    expect(get(activeView)?.idealColumnsWidth()).toBe(790);
+    expect(get(activeView)?.idealColumnsWidth()).toBe(814);
 
     unmount();
     expect(get(activeView)).toBeNull();
@@ -511,10 +521,10 @@ describe('Last Seen', () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
     vi.setSystemTime(Date.parse(SEEN) + 30_000);
     const { container } = render(HostList);
-    expect(cells(rowOf(container, '10.0.0.1'))[7]).toBe('just now');
+    expect(cells(rowOf(container, '10.0.0.1'))[8]).toBe('just now');
 
     vi.advanceTimersByTime(60_000);
-    expect(cells(rowOf(container, '10.0.0.1'))[7]).toBe('1 min ago');
+    expect(cells(rowOf(container, '10.0.0.1'))[8]).toBe('1 min ago');
   });
 });
 
@@ -536,12 +546,13 @@ describe('column widths', () => {
       kind: 124,
       vendor: 112,
       ports: 96,
-      lastSeen: 72
+      lastSeen: 72,
+      caution: 24
     });
-    expect(get(activeView)!.idealColumnsWidth()).toBe(820);
+    expect(get(activeView)!.idealColumnsWidth()).toBe(844);
     first.unmount();
 
     render(HostList);
-    expect(get(activeView)!.idealColumnsWidth()).toBe(820);
+    expect(get(activeView)!.idealColumnsWidth()).toBe(844);
   });
 });

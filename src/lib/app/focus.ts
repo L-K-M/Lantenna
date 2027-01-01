@@ -6,7 +6,9 @@
 // field (the Fingerprint notes view) takes Copy and Select All only.
 //
 // Class contract: the list view's host element is div.lan-list
-// (HostList), the icon grid's is div.lan-icons (HostIconView).
+// (HostList), the icon grid's is div.lan-icons (HostIconView) and the
+// subnet map's is div.lan-map (HostSubnetMap); both grids count as icons
+// for the commands and keyboard.
 //
 // installKeyboardHome() gives the keyboard back to the host view when
 // it has nowhere left to be.
@@ -34,7 +36,7 @@ export function classifyFocus(el: Element | null): FocusKind {
   const field = el.closest(TEXT_SELECTOR);
   if (field) return isReadOnly(field) ? 'readonly-text' : 'text';
   if (el.closest('.lan-list')) return 'list';
-  if (el.closest('.lan-icons')) return 'icons';
+  if (el.closest('.lan-icons, .lan-map')) return 'icons';
   return 'other';
 }
 

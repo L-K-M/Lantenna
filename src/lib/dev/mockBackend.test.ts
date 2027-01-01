@@ -96,6 +96,7 @@ describe('parseScenario', () => {
       'linux'
     );
 
+    expect(parseScenario('?view=map', 'mac').view).toBe('map');
     expect(scenario).toMatchObject({
       name: 'stopping',
       shaded: true,
@@ -226,10 +227,50 @@ describe('app commands (inventory 4)', () => {
   });
 
   it('wakes a valid MAC address, and can fail', async () => {
-    await expect(setup('?speed=0').backend.handle('wake_host', { mac: '58:FD:B1:3C:77:0E' })).resolves.toBeNull();
-    await expect(setup('?speed=0').backend.handle('wake_host', { mac: 'nope' })).rejects.toBe("Invalid MAC address 'nope'");
-    await expect(setup('?speed=0&fail=wake').backend.handle('wake_host', { mac: '58-FD-B1-3C-77-0E' })).rejects.toBe(
+    const ip = '192.168.1.31';
+    await expect(setup('?speed=0').backend.handle('wake_host', { mac: '58:FD:B1:3C:77:0E', ip })).resolves.toBeNull();
+    await expect(setup('?speed=0').backend.handle('wake_host', { mac: 'nope', ip })).rejects.toBe(
+      "Invalid MAC address 'nope'"
+    );
+    await expect(setup('?speed=0&fail=wake').backend.handle('wake_host', { mac: '58-FD-B1-3C-77:0E', ip })).rejects.toBe(
       'Failed to enable UDP broadcast'
+    );
+  });
+
+  it('saves a network report and can fail', async () => {
+    const { backend } = setup('?speed=0');
+    await expect(backend.handle('save_network_report', { html: '<!doctype html><title>Survey</title>' })).resolves.toBe(
+      '/Users/example/Downloads/Lantenna Network Survey.html'
+    );
+    expect(backend.reports).toEqual(['<!doctype html><title>Survey</title>']);
+    await expect(setup('?speed=0').backend.handle('save_network_report', { html: 'plain' })).rejects.toBe(
+      'The report was not HTML'
+    );
+    await expect(
+      setup('?speed=0&fail=save').backend.handle('save_network_report', { html: '<!doctype html>' })
+    ).rejects.toBe('Permission denied');
+  });
+
+  it('wakes only on a network this computer is connected to, as the backend does', async () => {
+    const mac = '58:FD:B1:3C:77:0E';
+    const refused = ' is not on a network this computer is connected to';
+
+    // The home /24 and the wired /16.
+    await expect(setup('?speed=0').backend.handle('wake_host', { mac, ip: '192.168.1.31' })).resolves.toBeNull();
+    await expect(setup('?speed=0').backend.handle('wake_host', { mac, ip: '10.20.9.9' })).resolves.toBeNull();
+
+    // The VPN's /32, another private network, and no interfaces at all.
+    await expect(setup('?speed=0').backend.handle('wake_host', { mac, ip: '10.8.0.2' })).rejects.toBe(
+      `10.8.0.2${refused}`
+    );
+    await expect(setup('?speed=0').backend.handle('wake_host', { mac, ip: '172.16.0.1' })).rejects.toBe(
+      `172.16.0.1${refused}`
+    );
+    await expect(setup('?speed=0&scenario=no-interfaces').backend.handle('wake_host', { mac, ip: '192.168.1.31' }))
+      .rejects.toBe(`192.168.1.31${refused}`);
+
+    await expect(setup('?speed=0').backend.handle('wake_host', { mac, ip: '192.168.1.300' })).rejects.toBe(
+      "Invalid IPv4 address '192.168.1.300'"
     );
   });
 
@@ -675,7 +716,7 @@ describe('scripted deep scan', () => {
     const progress = of<ScanProgress>('host-scan-progress');
     expect(progress[0]).toEqual({ phase: 'ports', scanned: 0, total: 2087, found: 0, running: true, current_ip: '192.168.1.31' });
     expect(progress.at(-2)).toMatchObject({ scanned: 2087, found: 5, running: true });
-    expect(progress.at(-1)).toEqual({ phase: 'ports', scanned: 1, total: 1, found: 5, running: false, current_ip: '192.168.1.31' });
+    expect(progress.at(-1)).toEqual({ phase: 'ports', scanned: 2087, total: 2087, found: 5, running: false, current_ip: '192.168.1.31' });
     expect(host.open_ports.map((port) => port.port)).toEqual([80, 443, 515, 631, 9100]);
     expect(host.fingerprint?.mac_address).toBe('30:05:5C:12:34:56');
   });
@@ -789,4 +830,45 @@ describe('seeding', () => {
     // Dated from another moment: another seed, so no match either.
     expect(storeMatchesSeed(state, userData('regular', NOW + 1000), iface)).toBe(false);
   });
+});
+
+
+it('describes custom ranges and adds extra ports to the chosen depth', async () => {
+  const { backend, sent } = setup('?speed=0');
+
+  await expect(
+    backend.handle('describe_custom_scan', { input: { addresses: '192.168.1.300', ports: null } })
+  ).rejects.toEqual({ field: 'addresses', message: '192.168.1.300 is not an address' });
+  await expect(
+    backend.handle('describe_custom_scan', { input: { addresses: null, ports: '70000' } })
+  ).rejects.toEqual({ field: 'ports', message: '70000 is not a port' });
+  await expect(
+    backend.handle('describe_custom_scan', { input: { addresses: '8.8.8.8', ports: null } })
+  ).rejects.toMatchObject({ field: 'addresses', message: expect.stringContaining('Lantenna looks at your own network.') });
+
+  await expect(
+    backend.handle('describe_custom_scan', {
+      input: { addresses: '192.168.1.10-12', ports: '22, 8000-8001' }
+    })
+  ).resolves.toEqual({
+    addresses: 3,
+    ports: 3,
+    ranges: [['192.168.1.10', '192.168.1.12']]
+  });
+
+  await backend.handle('start_scan', {
+    options: {
+      ...balanced(),
+      custom_addresses: '192.168.1.10-12',
+      custom_ports: '22, 8000-8001'
+    }
+  });
+  await scanUntilDone(sent);
+  const complete = sent.find((item) => item.event === 'scan-complete')?.payload as ScanResult;
+  expect(complete.target_ips).toEqual(['192.168.1.10', '192.168.1.11', '192.168.1.12']);
+  expect(complete.options.custom_addresses).toBe('192.168.1.10-12');
+  expect(complete.options.custom_ports).toBe('22, 8000-8001');
+  expect(complete.hosts.map((host) => host.ip)).toEqual(['192.168.1.10', '192.168.1.12']);
+  const nas = complete.hosts.find((host) => host.ip === '192.168.1.10');
+  expect(nas?.open_ports.some((port) => port.port === 80)).toBe(true);
 });

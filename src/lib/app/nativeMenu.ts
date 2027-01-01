@@ -79,9 +79,12 @@ const FALLBACK_MS = 250;
 const CHECK_IDS: ReadonlySet<CommandId> = new Set([
   'scan.interface',
   'scan.depth',
+  'scan.sound',
   'view.mode',
   'view.scope',
-  'view.showHidden'
+  'view.showHidden',
+  'scan.lookUpMakers',
+  'app.checkUpdatesAutomatically'
 ]);
 
 /** Built as a CheckMenuItem. The Scan menu's "No interfaces found"

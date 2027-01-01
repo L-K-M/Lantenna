@@ -11,22 +11,28 @@
   import { onMount } from 'svelte';
   import { get } from 'svelte/store';
   import {
+    attachBalloon,
     hostWindow,
     isModal,
     onBalloonHelpChange,
     onModalChange,
     setBalloonHelp,
+    type OsmiumBalloon,
     type WindowOp
   } from 'osmium-ui';
 
   import ControlStrip from '#lib/components/ControlStrip.svelte';
+  import CustomScanDialog from '#lib/components/CustomScanDialog.svelte';
   import HostIconView from '#lib/components/HostIconView.svelte';
   import HostInfoPane from '#lib/components/HostInfoPane.svelte';
   import HostList from '#lib/components/HostList.svelte';
+  import HostSubnetMap from '#lib/components/HostSubnetMap.svelte';
   import MenuBar from '#lib/components/MenuBar.svelte';
+  import WelcomePanel from '#lib/components/WelcomePanel.svelte';
   import WindowHeader from '#lib/components/WindowHeader.svelte';
 
   import { applySystemColors } from '#lib/app/colors.ts';
+  import { WINDOW_BALLOONS } from '#lib/app/balloonTexts.ts';
   import { installContextMenuGuard } from '#lib/app/contextMenus.ts';
   import { bindWindow, installFeedback } from '#lib/app/feedback.ts';
   import { installKeyboardHome } from '#lib/app/focus.ts';
@@ -34,10 +40,13 @@
   import { MIN_H, MIN_W } from '#lib/app/layout.ts';
   import { installNativeMenu } from '#lib/app/nativeMenu.ts';
   import { isMac } from '#lib/app/platform.ts';
+  import { hostModel } from '#lib/app/hostModel.ts';
+  import { installSoundEffects } from '#lib/app/sound.ts';
   import { ui } from '#lib/app/ui.ts';
   import { scheduleUpdateCheck } from '#lib/app/updates.ts';
   import { hostedWindow } from '#lib/app/views.ts';
   import { registerAppSprites } from '#lib/osm/sprites.ts';
+  import { installHostHistory } from '#lib/util/hostHistory.ts';
   import { scanStore } from '#lib/util/scanStore.ts';
   import { windowManager } from '#lib/windowManager.ts';
 
@@ -71,6 +80,21 @@
     });
     hostedWindow.set(hosted);
     bindWindow(hosted);
+    // Restore the remembered window frame, then show the window (it
+    // starts hidden so it does not jump from the default size).
+    disposers.push(windowManager.startWindow());
+
+    // Balloon Help (and the screen-reader description) for the window's
+    // own boxes and title bar, which Osmium draws without balloons.
+    const windowBalloons: OsmiumBalloon[] = [];
+    for (const [selector, content] of WINDOW_BALLOONS) {
+      const target = frame.querySelector<HTMLElement>(selector);
+      if (target) windowBalloons.push(attachBalloon(target, { content, trigger: 'balloon-help' }));
+    }
+    disposers.push(() => {
+      for (const balloon of windowBalloons) balloon.detach();
+      windowBalloons.length = 0;
+    });
 
     // hostWindow unfolds the page itself when the window grows tall
     // again while shaded (an OS resize), without posting an op.
@@ -93,8 +117,10 @@
       })
     );
 
-    // Feedback subscribes before init, so no store event is missed.
+    // Feedback and host history subscribe before init, so no store event is missed.
     disposers.push(installFeedback());
+    disposers.push(installSoundEffects());
+    disposers.push(installHostHistory());
     void scanStore.init();
     void applySystemColors();
     if (isMac) disposers.push(installNativeMenu());
@@ -123,12 +149,14 @@
     <WindowHeader />
     <div class="lan-main" class:lan-no-pane={!$ui.infoPaneShown}>
       <div class="lan-view">
-        {#if $ui.viewMode === 'list'}<HostList />{:else}<HostIconView />{/if}
+        {#if $ui.viewMode === 'list'}<HostList />{:else if $ui.viewMode === 'icons'}<HostIconView />{:else}<HostSubnetMap />{/if}
+        {#if $hostModel.welcome && $ui.viewMode !== 'map'}<WelcomePanel />{/if}
       </div>
       <HostInfoPane />
     </div>
   </div>
 </div>
+<CustomScanDialog />
 
 <style>
   .lan-content {
@@ -178,7 +206,8 @@
   }
 
   .lan-view > :global(.lan-list),
-  .lan-view > :global(.lan-icons) {
+  .lan-view > :global(.lan-icons),
+  .lan-view > :global(.lan-map) {
     position: absolute;
     inset: 0;
   }
@@ -188,6 +217,15 @@
     width: 300px;
     position: relative;
     box-shadow: inset 1px 0 #fff;
+  }
+
+  /* At narrow window widths the inspector narrows to 252px: the host
+     list gets 48px more room, and the 228px tab control keeps its 12px
+     side margins (2.3, VIS-1). */
+  @media (max-width: 1000px) {
+    .lan-main > :global(.lan-pane) {
+      width: 252px;
+    }
   }
 
   .lan-main > :global(.lan-pane[hidden]) {

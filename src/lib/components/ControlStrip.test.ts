@@ -52,7 +52,8 @@ vi.mock('#lib/app/hostModel.ts', async () => {
     selected: null,
     loading: false,
     loadingText: '',
-    emptyText: ''
+    emptyText: '',
+    welcome: false
   });
   return { hostModel: fake.model };
 });

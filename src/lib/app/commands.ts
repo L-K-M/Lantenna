@@ -27,6 +27,7 @@ import {
 } from 'osmium-ui';
 import type { HostViewMode, ScanApproach } from '#lib/types.ts';
 import { ANTENNA } from '#lib/osm/sprites.ts';
+import { clearHostHistory, hostHistory } from '#lib/util/hostHistory.ts';
 import {
   findInterfaceByKey,
   interfaceKey,
@@ -40,7 +41,10 @@ import { windowManager } from '#lib/windowManager.ts';
 import {
   beginRename,
   copyHostList,
+  copyHostListCsv,
+  copyHostListJson,
   copyValue,
+  saveNetworkSurvey,
   deepScan,
   openHost,
   openUrl,
@@ -50,6 +54,7 @@ import {
   wakingIp
 } from './actions';
 import { DEPTHS, SCOPES } from './choices';
+import { customScanDialogOpen, openCustomScanDialog } from './customScanDialog';
 import { noteAlert, stopAlert } from './feedback';
 import { keyboardFocus, type FocusKind } from './focus';
 import { customNameFor, knownName } from './hostNames';
@@ -58,13 +63,28 @@ import { ipOrder } from './hostSort';
 import { cmdName, platform, type Platform } from './platform';
 import { ui, type ShowScope, type UiState } from './ui';
 import { checkForUpdatesNow } from './updates';
+import {
+  checkUpdatesAutomatically,
+  lookUpMakersOnline,
+  setCheckUpdatesAutomatically,
+  setLookUpMakersOnline
+} from '#lib/util/privacySettings.ts';
 import { FIND_FIELD_ID, hostedWindow } from './views';
+
+function privacySaveFailed(): void {
+  void stopAlert(
+    'Lantenna couldn’t save this setting.',
+    'Your choice applies until you quit. Check this setting again when you reopen Lantenna.'
+  );
+}
 
 export type CommandId =
   | 'app.about'
   | 'app.checkUpdates'
+  | 'app.checkUpdatesAutomatically'
   | 'app.quit'
   | 'file.close'
+  | 'file.saveReport'
   | 'edit.undo'
   | 'edit.cut'
   | 'edit.copy'
@@ -75,10 +95,17 @@ export type CommandId =
   | 'edit.copyDetectedName'
   | 'edit.copyMac'
   | 'edit.copyHostList'
+  | 'edit.copyHostListCsv'
+  | 'edit.copyHostListJson'
+  | 'edit.clearHistory'
   | 'edit.find'
+  | 'edit.clearQuery'
   | 'scan.toggle'
   | 'scan.interface'
   | 'scan.depth'
+  | 'scan.custom'
+  | 'scan.lookUpMakers'
+  | 'scan.sound'
   | 'host.open'
   | 'host.openUrl'
   | 'host.getInfo'
@@ -115,16 +142,21 @@ export interface CommandInfo {
 
 export interface CommandContext {
   store: ScanStoreState;
+  lookUpMakersOnline: boolean;
+  checkUpdatesAutomatically: boolean;
   progress: ScanProgressState;
   ui: UiState;
   model: HostModel;
   focus: FocusKind;
   modal: boolean;
+  /** The Custom Scan dialog is open (an HTML dialog, outside Osmium's alerts). */
+  customScanOpen: boolean;
   wakingIp: string | null;
   /** The document has text selected outside any field (pane values). */
   textSelected: boolean;
   shaded: boolean;
   platform: Platform;
+  hasHostHistory: boolean;
 }
 
 /** Whether an Osmium alert is up. The start function reads the current
@@ -135,19 +167,57 @@ const modal: Readable<boolean> = readable(false, (set) => {
   return onModalChange(set);
 });
 
+const DIALOG_TEXT_EDIT_IDS: ReadonlySet<CommandId> = new Set([
+  'edit.undo',
+  'edit.cut',
+  'edit.copy',
+  'edit.paste',
+  'edit.selectAll'
+]);
+
 export const commandContext: Readable<CommandContext> = derived(
-  [scanStore, scanProgress, ui, hostModel, keyboardFocus, modal, wakingIp, textSelection],
-  ([$store, $progress, $ui, $model, $focus, $modal, $wakingIp, $textSelected]) => ({
+  [
+    scanStore,
+    scanProgress,
+    ui,
+    hostModel,
+    keyboardFocus,
+    modal,
+    customScanDialogOpen,
+    wakingIp,
+    textSelection,
+    lookUpMakersOnline,
+    checkUpdatesAutomatically,
+    hostHistory
+  ],
+  ([
+    $store,
+    $progress,
+    $ui,
+    $model,
+    $focus,
+    $modal,
+    $customScanOpen,
+    $wakingIp,
+    $textSelected,
+    $lookUpMakersOnline,
+    $checkUpdatesAutomatically,
+    $hostHistory
+  ]) => ({
     store: $store,
+    lookUpMakersOnline: $lookUpMakersOnline,
+    checkUpdatesAutomatically: $checkUpdatesAutomatically,
     progress: $progress,
     ui: $ui,
     model: $model,
     focus: $focus,
     modal: $modal,
+    customScanOpen: $customScanOpen,
     wakingIp: $wakingIp,
     textSelected: $textSelected,
     shaded: $ui.shaded,
-    platform
+    platform,
+    hasHostHistory: Object.keys($hostHistory.hosts).length > 0
   })
 );
 
@@ -161,7 +231,8 @@ const HELP_URL = 'https://github.com/L-K-M/Lantenna#readme';
 
 const VIEW_MODES: readonly (readonly [HostViewMode, string])[] = [
   ['list', 'as List'],
-  ['icons', 'as Icons']
+  ['icons', 'as Icons'],
+  ['map', 'as Map']
 ];
 
 function titleOf<T extends string>(table: readonly (readonly [T, string])[], value: string | undefined) {
@@ -197,8 +268,12 @@ const dimmed = (title: string, extra: Partial<CommandInfo> = {}): CommandInfo =>
 /** What `ref` looks like and whether it can run in `ctx`. Pure. */
 export function describe(ref: CommandRef, ctx: CommandContext, place: CommandPlace = 'menubar'): CommandInfo {
   const info = describeIgnoringModal(ref, ctx, place);
-  // Mac OS 8 dims every menu item while an alert is up.
-  return ctx.modal && info.enabled ? { ...info, enabled: false } : info;
+  // Mac OS 8 dims every menu item while an alert is up. The Custom
+  // Scan dialog also holds the page, but its two text fields still need
+  // the Edit commands for clipboard and selection.
+  const blocked =
+    ctx.modal || (ctx.customScanOpen && !(DIALOG_TEXT_EDIT_IDS.has(ref.id) && ctx.focus === 'text'));
+  return blocked && info.enabled ? { ...info, enabled: false } : info;
 }
 
 function describeIgnoringModal(ref: CommandRef, ctx: CommandContext, place: CommandPlace): CommandInfo {
@@ -210,10 +285,18 @@ function describeIgnoringModal(ref: CommandRef, ctx: CommandContext, place: Comm
       return { title: 'About Lantenna…', enabled: true };
     case 'app.checkUpdates':
       return { title: 'Check for Updates…', enabled: true };
+    case 'app.checkUpdatesAutomatically':
+      return {
+        title: 'Check for Updates Automatically',
+        enabled: true,
+        checked: ctx.checkUpdatesAutomatically
+      };
     case 'app.quit':
       return { title: 'Quit', enabled: true, key: 'Q' };
     case 'file.close':
       return { title: 'Close Window', enabled: true, key: 'W' };
+    case 'file.saveReport':
+      return { title: 'Save Network Survey…', enabled: !store.scanning && ctx.model.rows.length > 0, key: 'S' };
 
     case 'edit.undo':
       return { title: 'Undo', enabled: ctx.focus === 'text', key: 'Z' };
@@ -240,12 +323,26 @@ function describeIgnoringModal(ref: CommandRef, ctx: CommandContext, place: Comm
       return { title: 'Copy MAC Address', enabled: Boolean(row?.host.fingerprint?.mac_address) };
     case 'edit.copyHostList':
       return { title: 'Copy Host List', enabled: ctx.model.rows.length > 0 };
+    case 'edit.copyHostListCsv':
+      return { title: 'Copy Host List as CSV', enabled: ctx.model.rows.length > 0 };
+    case 'edit.copyHostListJson':
+      return { title: 'Copy Host List as JSON', enabled: ctx.model.rows.length > 0 };
+    case 'edit.clearHistory':
+      return {
+        title: 'Clear Host History…',
+        enabled: ctx.hasHostHistory
+      };
     case 'edit.find':
       return { title: 'Find', enabled: true, key: 'F' };
+    case 'edit.clearQuery':
+      return { title: 'Clear Find', enabled: store.query.length > 0 };
 
     case 'scan.toggle': {
       if (store.stopping) return dimmed('Stopping…', { key: '.' });
       if (store.scanning) return { title: 'Stop Scan', enabled: true, key: '.' };
+      if (ctx.progress.hostScanProgress?.running) {
+        return { title: 'Stop Deep Scan', enabled: true, key: '.' };
+      }
 
       const resolvable = findInterfaceByKey(store.interfaces, store.selectedInterface) !== null;
       return { title: 'Scan Network', enabled: resolvable && !store.loading, key: 'R' };
@@ -268,6 +365,16 @@ function describeIgnoringModal(ref: CommandRef, ctx: CommandContext, place: Comm
       if (title === null) return dimmed(ref.arg ?? '', { checked: false });
       return { title, enabled: !store.scanning, checked: store.scanApproach === ref.arg };
     }
+    case 'scan.custom':
+      return { title: 'Custom Scan…', enabled: !store.scanning && !store.loading && !ctx.progress.hostScanProgress?.running };
+    case 'scan.lookUpMakers':
+      return {
+        title: 'Look Up Makers Online',
+        enabled: true,
+        checked: ctx.lookUpMakersOnline
+      };
+    case 'scan.sound':
+      return { title: 'Sound Effects', enabled: true, checked: ctx.ui.sound };
 
     case 'host.open':
       return { title: 'Open', enabled: row?.primaryTarget != null, key: 'O' };
@@ -282,7 +389,7 @@ function describeIgnoringModal(ref: CommandRef, ctx: CommandContext, place: Comm
     case 'host.toggleHidden':
       return { title: row?.hidden ? 'Show Host' : 'Hide Host', enabled: row !== null };
     case 'host.deepScan':
-      return { title: 'Deep Scan', enabled: row !== null && !ctx.progress.hostScanProgress?.running, key: 'D' };
+      return { title: 'Deep Scan', enabled: row !== null && !store.scanning && !ctx.progress.hostScanProgress?.running, key: 'D' };
     case 'host.wake':
       return {
         title: 'Wake',
@@ -354,9 +461,15 @@ export function run(ref: CommandRef): void {
     case 'app.checkUpdates':
       void checkForUpdatesNow();
       return;
+    case 'app.checkUpdatesAutomatically':
+      if (!setCheckUpdatesAutomatically(!ctx.checkUpdatesAutomatically)) privacySaveFailed();
+      return;
     case 'app.quit':
     case 'file.close':
       closeWindow();
+      return;
+    case 'file.saveReport':
+      void saveNetworkSurvey();
       return;
 
     case 'edit.undo':
@@ -391,12 +504,25 @@ export function run(ref: CommandRef): void {
     case 'edit.copyHostList':
       void copyHostList();
       return;
+    case 'edit.copyHostListCsv':
+      void copyHostListCsv();
+      return;
+    case 'edit.copyHostListJson':
+      void copyHostListJson();
+      return;
+    case 'edit.clearHistory':
+      void clearHostHistoryWithConfirm();
+      return;
     case 'edit.find':
       focusFind();
+      return;
+    case 'edit.clearQuery':
+      scanStore.setQuery('');
       return;
 
     case 'scan.toggle':
       if (ctx.store.scanning) void scanStore.cancelScan();
+      else if (ctx.progress.hostScanProgress?.running) void scanStore.cancelDeepScan();
       else void scanStore.startScan();
       return;
     case 'scan.interface':
@@ -404,6 +530,15 @@ export function run(ref: CommandRef): void {
       return;
     case 'scan.depth':
       scanStore.setScanApproach(ref.arg as ScanApproach);
+      return;
+    case 'scan.custom':
+      openCustomScanDialog();
+      return;
+    case 'scan.lookUpMakers':
+      if (!setLookUpMakersOnline(!ctx.lookUpMakersOnline)) privacySaveFailed();
+      return;
+    case 'scan.sound':
+      ui.setSound(!ctx.ui.sound);
       return;
 
     case 'host.open':
@@ -476,6 +611,16 @@ export function run(ref: CommandRef): void {
 }
 
 // ---- actions that are only the commands' ---------------------------------
+
+async function clearHostHistoryWithConfirm(): Promise<void> {
+  const result = await noteAlert({
+    message: 'Clear Host History?',
+    explanation:
+      'This removes when each device was first and last seen, how often, and which ports changed. Favorites, custom names and the last scan stay.',
+    buttons: { ok: 'Clear History', cancel: 'Cancel' }
+  });
+  if (result === 'ok') clearHostHistory();
+}
 
 async function showAbout(): Promise<void> {
   let version: string | null = null;
@@ -652,7 +797,12 @@ function scanMenu(ctx: CommandContext): MenuSpec {
       cmd('scan.toggle'),
       SEP,
       ...(interfaces.length > 0 ? [...interfaces, SEP] : []),
-      ...DEPTHS.map(([depth]) => cmd('scan.depth', depth))
+      ...DEPTHS.map(([depth]) => cmd('scan.depth', depth)),
+      SEP,
+      cmd('scan.custom'),
+      SEP,
+      cmd('scan.lookUpMakers'),
+      cmd('scan.sound')
     ]
   };
 }
@@ -706,7 +856,9 @@ const COPY_ENTRIES: readonly SpecEntry[] = [
   cmd('edit.copyName'),
   cmd('edit.copyDetectedName'),
   cmd('edit.copyMac'),
-  cmd('edit.copyHostList')
+  cmd('edit.copyHostList'),
+  cmd('edit.copyHostListCsv'),
+  cmd('edit.copyHostListJson')
 ];
 
 const MAC_APP_MENU: MenuSpec = {
@@ -716,6 +868,7 @@ const MAC_APP_MENU: MenuSpec = {
     cmd('app.about'),
     SEP,
     cmd('app.checkUpdates'),
+    cmd('app.checkUpdatesAutomatically'),
     SEP,
     predefined('services'),
     SEP,
@@ -731,12 +884,25 @@ const LINUX_APP_MENU: MenuSpec = {
   id: 'app',
   title: 'Lantenna',
   icon: ANTENNA,
-  entries: [cmd('app.about'), SEP, cmd('app.checkUpdates')]
+  entries: [
+    cmd('app.about'),
+    SEP,
+    cmd('app.checkUpdates'),
+    cmd('app.checkUpdatesAutomatically')
+  ]
 };
 
-const MAC_FILE_MENU: MenuSpec = { id: 'file', title: 'File', entries: [cmd('file.close')] };
+const MAC_FILE_MENU: MenuSpec = {
+  id: 'file',
+  title: 'File',
+  entries: [cmd('file.close'), SEP, cmd('file.saveReport')]
+};
 
-const LINUX_FILE_MENU: MenuSpec = { id: 'file', title: 'File', entries: [cmd('file.close'), SEP, cmd('app.quit')] };
+const LINUX_FILE_MENU: MenuSpec = {
+  id: 'file',
+  title: 'File',
+  entries: [cmd('file.close'), SEP, cmd('file.saveReport'), SEP, cmd('app.quit')]
+};
 
 /** The predefined items keep WKWebView's native text editing (4.2). */
 const MAC_EDIT_MENU: MenuSpec = {
@@ -752,6 +918,8 @@ const MAC_EDIT_MENU: MenuSpec = {
     predefined('selectAll'),
     SEP,
     ...COPY_ENTRIES,
+    SEP,
+    cmd('edit.clearHistory'),
     SEP,
     cmd('edit.find')
   ]
@@ -770,6 +938,8 @@ const LINUX_EDIT_MENU: MenuSpec = {
     cmd('edit.selectAll'),
     SEP,
     ...COPY_ENTRIES,
+    SEP,
+    cmd('edit.clearHistory'),
     SEP,
     cmd('edit.find')
   ]

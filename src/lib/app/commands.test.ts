@@ -14,6 +14,7 @@ import {
   type SpecEntry
 } from './commands';
 import { EN0, EN7, context, host, row, selecting } from './commands.fixture';
+import { closeCustomScanDialog, openCustomScanDialog } from './customScanDialog';
 
 let alert: OsmiumAlert | null = null;
 
@@ -22,6 +23,31 @@ afterEach(async () => {
   await alert?.result;
   alert = null;
   setBalloonHelp('hidden');
+});
+
+it('treats the Custom Scan dialog as modal, except for text editing in its fields', () => {
+  const dialogOpen = context({ customScanOpen: true, focus: 'other' });
+  expect(describe(ref('scan.toggle'), dialogOpen).enabled).toBe(false);
+  expect(describe(ref('app.quit'), dialogOpen).enabled).toBe(false);
+  expect(describe(ref('edit.paste'), dialogOpen).enabled).toBe(false);
+
+  const editing = context({ customScanOpen: true, focus: 'text' });
+  expect(describe(ref('scan.toggle'), editing).enabled).toBe(false);
+  expect(describe(ref('edit.cut'), editing).enabled).toBe(true);
+  expect(describe(ref('edit.copy'), editing).enabled).toBe(true);
+  expect(describe(ref('edit.paste'), editing).enabled).toBe(true);
+  expect(describe(ref('edit.selectAll'), editing).enabled).toBe(true);
+  expect(describe(ref('edit.undo'), editing).enabled).toBe(true);
+  expect(describe(ref('edit.copyIp'), editing).enabled).toBe(false);
+});
+
+it('reads the open Custom Scan dialog from its store as modal', () => {
+  openCustomScanDialog();
+  expect(get(commandContext).customScanOpen).toBe(true);
+  expect(describe(ref('app.about'), get(commandContext)).enabled).toBe(false);
+  closeCustomScanDialog();
+  expect(get(commandContext).customScanOpen).toBe(false);
+  expect(describe(ref('app.about'), get(commandContext)).enabled).toBe(true);
 });
 
 it('sees an alert that opened while nothing read the context', async () => {
@@ -84,6 +110,17 @@ group('describe', () => {
       enabled: false,
       key: '.'
     });
+    const deep = { phase: 'ports' as const, scanned: 3, total: 9, found: 0, running: true, current_ip: '192.168.1.40' };
+    expect(describe(ref('scan.toggle'), context({ progress: { hostScanProgress: deep } }))).toEqual({
+      title: 'Stop Deep Scan',
+      enabled: true,
+      key: '.'
+    });
+    expect(describe(ref('scan.toggle'), context({ progress: { hostScanProgress: { ...deep, running: false } } }))).toEqual({
+      title: 'Scan Network',
+      enabled: true,
+      key: 'R'
+    });
   });
 
   it('checks the current interface and depth, and dims them while scanning', () => {
@@ -102,6 +139,13 @@ group('describe', () => {
     expect(describe(ref('scan.interface', 'en0|192.168.1.23'), scanning).enabled).toBe(false);
     expect(describe(ref('scan.depth', 'fast'), scanning).enabled).toBe(false);
 
+    expect(describe(ref('scan.sound'), context())).toEqual({
+      title: 'Sound Effects',
+      enabled: true,
+      checked: false
+    });
+    expect(describe(ref('scan.sound'), context({ ui: { sound: true } })).checked).toBe(true);
+
     const none = context({ store: { interfaces: [], selectedInterface: null } });
     expect(menuBarSpec(none)[3]!.entries.slice(0, 4)).toEqual([
       { id: 'scan.toggle' },
@@ -119,7 +163,12 @@ group('describe', () => {
       'separator',
       { id: 'scan.depth', arg: 'fast' },
       { id: 'scan.depth', arg: 'balanced' },
-      { id: 'scan.depth', arg: 'thorough' }
+      { id: 'scan.depth', arg: 'thorough' },
+      'separator',
+      { id: 'scan.custom' },
+      'separator',
+      { id: 'scan.lookUpMakers' },
+      { id: 'scan.sound' }
     ]);
   });
 
@@ -145,6 +194,9 @@ group('describe', () => {
     expect(describe(ref('host.toggleHidden'), ctx).title).toBe('Hide Host');
     expect(describe(ref('fav.toggle'), ctx).title).toBe('Add to Favorites');
     expect(describe(ref('edit.copyHostList'), ctx).enabled).toBe(false);
+    expect(describe(ref('edit.copyHostListCsv'), ctx).enabled).toBe(false);
+    expect(describe(ref('edit.copyHostListJson'), ctx).enabled).toBe(false);
+    expect(describe(ref('file.saveReport'), ctx).enabled).toBe(false);
   });
 
   it('enables the host commands for a selected host', () => {
@@ -155,6 +207,8 @@ group('describe', () => {
       'edit.copyDetectedName',
       'edit.copyMac',
       'edit.copyHostList',
+      'edit.copyHostListCsv',
+      'edit.copyHostListJson',
       'host.open',
       'host.getInfo',
       'host.rename',
@@ -166,6 +220,9 @@ group('describe', () => {
     ] as const) {
       expect(describe(ref(id), ctx).enabled, id).toBe(true);
     }
+    expect(describe(ref('edit.copyHostListCsv'), ctx).enabled).toBe(true);
+    expect(describe(ref('edit.copyHostListJson'), ctx).enabled).toBe(true);
+    expect(describe(ref('file.saveReport'), ctx)).toEqual({ title: 'Save Network Survey…', enabled: true, key: 'S' });
     expect(describe(ref('host.open'), ctx).key).toBe('O');
     expect(describe(ref('host.getInfo'), ctx).key).toBe('I');
     expect(describe(ref('host.deepScan'), ctx).key).toBe('D');
@@ -194,6 +251,8 @@ group('describe', () => {
     expect(describe(ref('host.wake'), selecting(r, { wakingIp: '192.168.1.40' })).enabled).toBe(false);
     const deep = { phase: 'ports' as const, scanned: 3, total: 9, found: 0, running: true, current_ip: '192.168.1.40' };
     expect(describe(ref('host.deepScan'), selecting(r, { progress: { hostScanProgress: deep } })).enabled).toBe(false);
+    expect(describe(ref('scan.custom'), selecting(r, { progress: { hostScanProgress: deep } })).enabled).toBe(false);
+    expect(describe(ref('host.deepScan'), selecting(r, { store: { scanning: true } })).enabled).toBe(false);
     const done = { ...deep, running: false };
     expect(describe(ref('host.deepScan'), selecting(r, { progress: { hostScanProgress: done } })).enabled).toBe(true);
   });
@@ -238,6 +297,7 @@ group('describe', () => {
     });
     expect(describe(ref('view.mode', 'list'), ctx)).toEqual({ title: 'as List', enabled: true, checked: false });
     expect(describe(ref('view.mode', 'icons'), ctx)).toEqual({ title: 'as Icons', enabled: true, checked: true });
+    expect(describe(ref('view.mode', 'map'), ctx)).toEqual({ title: 'as Map', enabled: true, checked: false });
     expect(describe(ref('view.scope', 'new'), ctx)).toEqual({ title: 'New Hosts', enabled: true, checked: true });
     expect(describe(ref('view.scope', 'favorites'), ctx).title).toBe('Favorite Hosts');
     expect(describe(ref('view.infoPane'), ctx).title).toBe('Show Host Information');
@@ -312,8 +372,8 @@ group('menu specs', () => {
       ['help', 'Help', null]
     ]);
     expect(Object.fromEntries(menus.map((m) => [m.title, dump(m.entries, ctx)]))).toEqual({
-      Lantenna: ['About Lantenna…', '-', 'Check for Updates…'],
-      File: ['Close Window ⌘W', '-', 'Quit ⌘Q'],
+      Lantenna: ['About Lantenna…', '-', 'Check for Updates…', 'Check for Updates Automatically ✓'],
+      File: ['Close Window ⌘W', '-', 'Save Network Survey… ⌘S', '-', 'Quit ⌘Q'],
       Edit: [
         '[Undo] ⌘Z',
         '-',
@@ -327,6 +387,10 @@ group('menu specs', () => {
         'Copy Detected Name',
         'Copy MAC Address',
         'Copy Host List',
+        'Copy Host List as CSV',
+        'Copy Host List as JSON',
+        '-',
+        '[Clear Host History…]',
         '-',
         'Find ⌘F'
       ],
@@ -338,7 +402,12 @@ group('menu specs', () => {
         '-',
         'Fast',
         'Balanced ✓',
-        'Thorough'
+        'Thorough',
+        '-',
+        'Custom Scan…',
+        '-',
+        'Look Up Makers Online ✓',
+        'Sound Effects'
       ],
       Host: [
         'Open ⌘O',
@@ -366,6 +435,7 @@ group('menu specs', () => {
       View: [
         'as List ✓',
         'as Icons',
+        'as Map',
         '-',
         'All Hosts ✓',
         'Favorite Hosts',
@@ -392,6 +462,7 @@ group('menu specs', () => {
       'About Lantenna…',
       '-',
       'Check for Updates…',
+      'Check for Updates Automatically ✓',
       '-',
       '<services>',
       '-',
@@ -401,7 +472,7 @@ group('menu specs', () => {
       '-',
       '<quit>'
     ]);
-    expect(dump(menus[1]!.entries, mac)).toEqual(['Close Window ⌘W']);
+    expect(dump(menus[1]!.entries, mac)).toEqual(['Close Window ⌘W', '-', 'Save Network Survey… ⌘S']);
     expect(dump(menus[2]!.entries, mac)).toEqual([
       '<undo>',
       '<redo>',
@@ -416,6 +487,10 @@ group('menu specs', () => {
       'Copy Detected Name',
       'Copy MAC Address',
       'Copy Host List',
+      'Copy Host List as CSV',
+      'Copy Host List as JSON',
+      '-',
+      '[Clear Host History…]',
       '-',
       'Find ⌘F'
     ]);
@@ -463,6 +538,7 @@ group('menu specs', () => {
       '-',
       'as List ✓',
       'as Icons',
+      'as Map',
       '-',
       'All Hosts ✓',
       'Favorite Hosts',
@@ -521,4 +597,21 @@ group('osmiumMenuEntries', () => {
     const [dimmed] = osmiumMenuEntries([{ id: 'help.balloons' }], context({ modal: true }), 'menubar');
     expect(dimmed).toEqual({ title: 'Show Balloons' });
   });
+});
+
+it('reads the two privacy check states from the context', () => {
+  const ctx = context({ lookUpMakersOnline: false, checkUpdatesAutomatically: false });
+  expect(describe(ref('scan.lookUpMakers'), ctx)).toMatchObject({
+    title: 'Look Up Makers Online',
+    enabled: true,
+    checked: false
+  });
+  expect(describe(ref('app.checkUpdatesAutomatically'), ctx)).toMatchObject({
+    title: 'Check for Updates Automatically',
+    enabled: true,
+    checked: false
+  });
+  const on = context();
+  expect(describe(ref('scan.lookUpMakers'), on).checked).toBe(true);
+  expect(describe(ref('app.checkUpdatesAutomatically'), on).checked).toBe(true);
 });

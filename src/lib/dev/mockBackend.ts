@@ -32,7 +32,9 @@ import tauriConf from '../../../src-tauri/tauri.conf.json';
 import { platform as pagePlatform, type Platform } from '#lib/app/platform.ts';
 import { ui, type InfoTab } from '#lib/app/ui.ts';
 import { hostedWindow } from '#lib/app/views.ts';
+import { keepCustomScanHosts, normalizeMac } from '#lib/util/customScanHosts.ts';
 import type {
+  CustomScanInput,
   Host,
   HostViewMode,
   NetworkInterface,
@@ -86,11 +88,176 @@ export const SCENARIOS = [
 export type ScenarioName = (typeof SCENARIOS)[number];
 
 /** Actions the mock can be told to fail (`&fail=open,wake`). */
-export const FAILURES = ['open', 'wake', 'deep', 'cancel', 'update'] as const;
+export const FAILURES = ['open', 'wake', 'deep', 'cancel', 'update', 'save'] as const;
 export type Failure = (typeof FAILURES)[number];
 
 /** Which step fails in the error scenario (`&error=`). */
 export type ErrorStep = 'init' | 'start' | 'scan';
+
+const OWN_NETWORK = 'Lantenna looks at your own network.';
+
+function privateBlock(ip: string): { end: number } | null {
+  const parts = ip.split('.').map(Number);
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+  const [a, b] = parts;
+  const block = (prefix: number) => {
+    const value = ((a << 24) | (b << 16) | (parts[2] << 8) | parts[3]) >>> 0;
+    const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0;
+    return { end: (value & mask) + (~mask >>> 0) };
+  };
+  if (a === 10) return block(8);
+  if (a === 172 && b >= 16 && b <= 31) return block(12);
+  if (a === 192 && b === 168) return block(16);
+  if (a === 169 && b === 254) return block(16);
+  if (a === 100 && b >= 64 && b <= 127) return block(10);
+  return null;
+}
+
+function isPrivateScanIp(ip: string): boolean {
+  return privateBlock(ip) !== null;
+}
+
+function ipToNumberUnchecked(ip: string): number {
+  return ip.split('.').reduce((n, part) => n * 256 + Number(part), 0);
+}
+
+function numberToIp(value: number): string {
+  return [value >>> 24, (value >>> 16) & 255, (value >>> 8) & 255, value & 255].join('.');
+}
+
+function mockParseAddresses(input: string): string[] {
+  const text = input.trim();
+  const out = new Set<string>();
+  let requested = 0;
+  for (const raw of text.split(',')) {
+    const part = raw.trim();
+    if (!part) throw 'Enter an address or range between commas';
+    let start: string;
+    let end: string;
+    if (part.includes('/')) {
+      const [address, prefixText] = part.split('/');
+      const octets = address.split('.').map(Number);
+      if (octets.length !== 4 || octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+        throw `${address} is not an address`;
+      }
+      const prefix = Number(prefixText);
+      if (prefixText === '' || !Number.isInteger(prefix) || prefix < 0 || prefix > 32) {
+        throw `${part} is not an address range`;
+      }
+      const value = octets.reduce((n, o) => n * 256 + o, 0);
+      const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0;
+      const network = value & mask;
+      const broadcast = (network | (~mask >>> 0)) >>> 0;
+      const first = prefix >= 31 ? network : (network + 1) >>> 0;
+      const last = prefix >= 31 ? broadcast : (broadcast - 1) >>> 0;
+      start = numberToIp(first);
+      end = numberToIp(last);
+    } else if (part.includes('-')) {
+      const [left, right] = part.split('-');
+      if (!/^\d+\.\d+\.\d+\.\d+$/.test(left)) throw `${left} is not an address`;
+      const leftOctets = left.split('.').map(Number);
+      if (leftOctets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) throw `${left} is not an address`;
+      if (right.includes('.')) {
+        if (!/^\d+\.\d+\.\d+\.\d+$/.test(right)) throw `${right} is not an address`;
+        const rightOctets = right.split('.').map(Number);
+        if (rightOctets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) throw `${right} is not an address`;
+        end = right;
+      } else {
+        const octet = Number(right);
+        if (!Number.isInteger(octet) || octet < 0 || octet > 255) throw `${part} is not an address range`;
+        end = `${leftOctets[0]}.${leftOctets[1]}.${leftOctets[2]}.${octet}`;
+      }
+      start = left;
+    } else {
+      if (!/^\d+\.\d+\.\d+\.\d+$/.test(part)) throw `${part} is not an address`;
+      const octets = part.split('.').map(Number);
+      if (octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) throw `${part} is not an address`;
+      start = part;
+      end = part;
+    }
+    if (ipToNumberUnchecked(start) > ipToNumberUnchecked(end)) throw `${part} starts after it ends`;
+    if (!isPrivateScanIp(start) || !isPrivateScanIp(end) || privateBlock(start)?.end !== privateBlock(end)?.end) {
+      throw `${part} is not a private range. ${OWN_NETWORK}`;
+    }
+    const first = ipToNumberUnchecked(start);
+    const last = ipToNumberUnchecked(end);
+    const count = last - first + 1;
+    requested += count;
+    if (requested > 4096) throw 'At most 4,096 addresses can be scanned at once';
+    for (let i = first; i <= last; i++) out.add(numberToIp(i));
+  }
+  if (out.size === 0) throw 'Enter at least one address or range';
+  return [...out].sort((a, b) => ipToNumberUnchecked(a) - ipToNumberUnchecked(b));
+}
+
+function mockParsePorts(input: string): number[] {
+  const text = input.trim();
+  const out = new Set<number>();
+  let requested = 0;
+  for (const token of text.split(/[,\s]+/).filter(Boolean)) {
+    const one = (piece: string): number => {
+      const value = Number(piece);
+      if (!/^\d+$/.test(piece) || !Number.isInteger(value) || value < 1 || value > 65535) {
+        throw `${piece} is not a port`;
+      }
+      return value;
+    };
+    let first: number;
+    let last: number;
+    if (token.includes('-')) {
+      const [a, b] = token.split('-');
+      if (b === undefined || b.includes('-')) throw `${token} is not a port range`;
+      first = one(a);
+      last = one(b);
+    } else {
+      first = one(token);
+      last = first;
+    }
+    if (first > last) throw `${token} starts after it ends`;
+    requested += last - first + 1;
+    if (requested > 1024) throw 'At most 1,024 ports can be scanned at once';
+    for (let port = first; port <= last; port++) out.add(port);
+  }
+  if (out.size === 0) throw 'Enter at least one port';
+  return [...out].sort((a, b) => a - b);
+}
+
+function mockAddressRanges(addresses: readonly string[]): [string, string][] {
+  const ranges: [string, string][] = [];
+  for (const ip of addresses) {
+    const last = ranges.at(-1);
+    if (last && ipToNumberUnchecked(last[1]) + 1 === ipToNumberUnchecked(ip)) {
+      last[1] = ip;
+    } else {
+      ranges.push([ip, ip]);
+    }
+  }
+  return ranges;
+}
+
+function mockDescribeCustom(
+  input: CustomScanInput
+): { addresses: number | null; ports: number | null; ranges: [string, string][] | null } {
+  const addressesText = input.addresses?.trim() ?? '';
+  const portsText = input.ports?.trim() ?? '';
+  let parsedAddresses: string[] | null = null;
+  let ports: number | null = null;
+  try {
+    if (addressesText) parsedAddresses = mockParseAddresses(addressesText);
+  } catch (error) {
+    throw { field: 'addresses', message: String(error) };
+  }
+  try {
+    if (portsText) ports = mockParsePorts(portsText).length;
+  } catch (error) {
+    throw { field: 'ports', message: String(error) };
+  }
+  return {
+    addresses: parsedAddresses ? parsedAddresses.length : null,
+    ports,
+    ranges: parsedAddresses ? mockAddressRanges(parsedAddresses) : null
+  };
+}
 
 export interface Scenario {
   readonly name: ScenarioName;
@@ -177,7 +344,7 @@ export function parseScenario(search: string, platform: Platform): Scenario {
   }
 
   const select = params.get('select');
-  const view = pick<HostViewMode | ''>('view', ['list', 'icons'], '');
+  const view = pick<HostViewMode | ''>('view', ['list', 'icons', 'map'], '');
   const tab = pick<InfoTab | ''>('tab', ['general', 'ports', 'fingerprint'], '');
 
   const scenario: Scenario = {
@@ -415,12 +582,25 @@ function isIpv4(ip: string): boolean {
   return /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/.test(ip);
 }
 
+/** Whether a broadcast from this computer reaches `ip`: it is on a network an
+ * interface of this computer is on, and that network is wider than a /31
+ * (point-to-point links and a VPN's /32 have no broadcast). */
+function onConnectedNetwork(ip: string, interfaces: readonly NetworkInterface[]): boolean {
+  const address = ipToNumber(ip);
+  return interfaces.some((item) => {
+    if (item.cidr < 1 || item.cidr > 30) return false;
+    const shift = 32 - item.cidr;
+    return (address >>> shift) === (ipToNumber(item.subnet.split('/')[0]) >>> shift);
+  });
+}
+
 export class MockBackend {
   readonly scenario: Scenario;
   private readonly deps: MockDeps;
   private readonly allowed: Set<string>;
   private readonly recorded: RecordedCall[] = [];
   readonly opened: string[] = [];
+  readonly reports: string[] = [];
 
   // Window: logical size and position, as tao keeps them.
   private size: Size;
@@ -446,6 +626,8 @@ export class MockBackend {
   private stored: ScanResult | null | 'never';
   private scanRunning = false;
   private cancelRequested = false;
+  private hostScanRunning = false;
+  private hostScanCancelRequested = false;
   private hold: HoldPoint | null = null;
   private releaseHold: (() => void) | null = null;
   private holdWaiters: (() => void)[] = [];
@@ -567,9 +749,23 @@ export class MockBackend {
       case 'start_scan':
         return this.startScan(args.options as ScanOptions);
 
+      case 'describe_custom_scan':
+        return mockDescribeCustom((args.input ?? {}) as CustomScanInput);
+
       case 'cancel_scan':
         if (fail.has('cancel')) throw 'ipc channel closed';
         if (this.scanRunning) this.cancelRequested = true;
+        return null;
+
+      case 'cancel_host_scan':
+        if (this.hostScanRunning) {
+          this.hostScanCancelRequested = true;
+          // A scripted deep scan can be parked at its hold point for a
+          // screenshot; stopping it must not wait for that hold to end.
+          this.hold = null;
+          this.releaseHold?.();
+          this.releaseHold = null;
+        }
         return null;
 
       case 'scan_host_ports':
@@ -597,9 +793,22 @@ export class MockBackend {
       case 'wake_host': {
         const mac = String(args.mac);
         if (!/^[0-9a-f]{2}([:-][0-9a-f]{2}){5}$/i.test(mac)) throw `Invalid MAC address '${mac}'`;
+        // As wol.rs: the packet goes onto the network holding the address, and
+        // an address on no connected network is refused rather than sent into the void.
+        const ip = String(args.ip ?? '');
+        if (!isIpv4(ip)) throw `Invalid IPv4 address '${ip}'`;
+        if (!onConnectedNetwork(ip, this.interfaces())) throw `${ip} is not on a network this computer is connected to`;
         await this.sleep(250);
         if (fail.has('wake')) throw 'Failed to enable UDP broadcast';
         return null;
+      }
+
+      case 'save_network_report': {
+        const html = String(args.html);
+        if (!html.startsWith('<!doctype html>')) throw 'The report was not HTML';
+        if (fail.has('save')) throw 'Permission denied';
+        this.reports.push(html);
+        return '/Users/example/Downloads/Lantenna Network Survey.html';
       }
 
       case 'check_self_update':
@@ -1004,7 +1213,7 @@ export class MockBackend {
 
   private async startScan(options: ScanOptions): Promise<null> {
     if (this.scenario.name === 'error' && this.scenario.error === 'start') throw 'A scan is already running';
-    if (this.scanRunning) throw 'A scan is already running';
+    if (this.scanRunning || this.hostScanRunning) throw 'A scan is already running';
 
     this.scanRunning = true;
     this.cancelRequested = false;
@@ -1025,6 +1234,17 @@ export class MockBackend {
       this.settleHold();
     };
 
+    const rawAddresses = options.custom_addresses?.trim() ?? '';
+    const rawPorts = options.custom_ports?.trim() ?? '';
+    let customTargets: string[] | null = null;
+    let customPortList: number[] | null = null;
+    try {
+      if (rawAddresses) customTargets = mockParseAddresses(rawAddresses);
+      if (rawPorts) customPortList = mockParsePorts(rawPorts);
+    } catch (error) {
+      return finish('scan-error', { message: String(error) });
+    }
+
     const iface = interfacesFor(this.scenario.platform).find(
       (item) => item.name === options.interface_name && (!options.subnet || item.subnet === options.subnet)
     );
@@ -1032,20 +1252,34 @@ export class MockBackend {
 
     const subnet = options.subnet ?? iface.subnet;
     const maxHosts = Math.min(4096, Math.max(1, options.max_hosts ?? iface.host_count));
-    const targets = buildScanTargets(subnet, iface.ip, maxHosts);
-    if (targets.length === 0) return finish('scan-error', { message: `No target hosts found in subnet ${subnet}` });
+    const targets = customTargets
+      ? customTargets.filter((ip) => ip !== iface.ip)
+      : buildScanTargets(subnet, iface.ip, maxHosts);
+    if (targets.length === 0) {
+      return finish('scan-error', {
+        message: customTargets ? `No target hosts found in ${rawAddresses}` : `No target hosts found in subnet ${subnet}`
+      });
+    }
 
     const network = new Map<string, NetworkHost>();
     for (const host of networkFor(subnet, this.scenario.platform)) if (host.awake) network.set(host.ip, host);
 
     const profile = options.port_profile;
+    const depthPorts = portsForProfile(profile);
+    const profilePorts = customPortList
+      ? [...new Set([...depthPorts, ...customPortList])].sort((a, b) => a - b)
+      : depthPorts;
+    const sweepPorts =
+      customPortList && customPortList.length <= 16
+        ? [...new Set([...DISCOVERY_PORTS, ...customPortList])]
+        : DISCOVERY_PORTS;
     const seenAt = () => new Date(this.deps.now()).toISOString();
     const found = new Map<string, NetworkHost>();
     const answered = new Set<string>();
     // The ports probed on each found host so far: the discovery ports
     // after the sweep, none for a host found through ARP or ping, the
-    // profile once the port phase reached it. After a Stop, the last scan
-    // fills in what wasn't probed, as in the backend.
+    // profile once the port phase reached it. After a Stop, scan-complete
+    // reports only what was probed, as the backend does.
     const probedOn = new Map<string, readonly number[]>();
     const foundQuietly = (host: NetworkHost): Host => ({
       ...reportedHost(host, profile, 'discovery', seenAt()),
@@ -1067,7 +1301,7 @@ export class MockBackend {
         if (!host || host.via !== 'sweep') continue;
         found.set(ip, host);
         answered.add(ip);
-        probedOn.set(ip, DISCOVERY_PORTS);
+        probedOn.set(ip, sweepPorts);
         this.deps.emit('host-found', reportedHost(host, profile, 'discovery', seenAt()));
       }
 
@@ -1147,7 +1381,6 @@ export class MockBackend {
     if (!cancelled() && live.length > 0) {
       const liveTotal = live.length;
       const portStep = Math.max(1, Math.ceil(liveTotal / 25));
-      const profilePorts = portsForProfile(profile);
       this.progress('scan-progress', { phase: 'ports', scanned: 0, total: liveTotal, found: liveTotal, running: true, current_ip: null });
 
       let probed = 0;
@@ -1157,7 +1390,7 @@ export class MockBackend {
         for (const host of live.slice(probed, next)) {
           probedOn.set(host.ip, profilePorts);
           const probedPorts = answered.has(host.ip)
-            ? profilePorts.filter((port) => !DISCOVERY_PORTS.includes(port))
+            ? profilePorts.filter((port) => !sweepPorts.includes(port))
             : profilePorts;
           if (host.ports.some((spec) => probedPorts.includes(spec.port))) {
             this.deps.emit('host-found', reportedHost(host, profile, 'ports', seenAt()));
@@ -1201,20 +1434,49 @@ export class MockBackend {
         ...reportedHost(host, profile, 'complete', completedAt),
         open_ports: openPorts(host, probedOn.get(host.ip) ?? [])
       })),
-      options: { ...options, subnet }
+      options: {
+        ...options,
+        subnet: rawAddresses ? iface.subnet : subnet,
+        custom_addresses: rawAddresses || null,
+        custom_ports: rawPorts || null
+      },
+      target_ips: targets
     };
     const previous = this.stored;
-    this.stored =
-      wasCancelled && previous !== null && previous !== 'never'
-        ? addStoppedScan(previous, result, (ip) => probedOn.get(ip)?.length === portsForProfile(profile).length)
-        : result;
-    finish('scan-complete', this.stored);
+    const targetsSet = new Set(targets);
+    if (previous && previous !== 'never' && previous.options.interface_name === result.options.interface_name
+        && previous.options.subnet === result.options.subnet && (wasCancelled || rawAddresses)) {
+      const known = new Map(previous.hosts.map(h => [h.ip, h]));
+      if (wasCancelled) {
+        result.hosts = result.hosts.map(host => {
+          const before = known.get(host.ip);
+          if (!before || probedOn.get(host.ip)?.length === profilePorts.length) return host;
+          const mac = normalizeMac(host.fingerprint?.mac_address);
+          const oldMac = normalizeMac(before.fingerprint?.mac_address);
+          if (mac && oldMac && mac !== oldMac) return host;
+          const unchecked = before.open_ports.filter(p => !host.open_ports.some(o => o.port === p.port));
+          return {
+            ...host,
+            ...(!host.name && { name: before.name, name_source: before.name_source, dns_name: before.dns_name }),
+            open_ports: [...host.open_ports, ...unchecked].sort((a, b) => a.port - b.port),
+            fingerprint: mac && !oldMac ? host.fingerprint : before.fingerprint ?? host.fingerprint
+          };
+        });
+      }
+      const kept = keepCustomScanHosts(previous.hosts, result.hosts, wasCancelled ? new Set() : targetsSet, new Set());
+      result.hosts = [...result.hosts, ...kept].sort((a, b) => ipToNumber(a.ip) - ipToNumber(b.ip));
+    }
+    this.stored = result;
+    finish('scan-complete', rawAddresses
+      ? { ...result, hosts: result.hosts.filter(host => targetsSet.has(host.ip)) }
+      : result);
   }
 
   // -------------------------------------------------------------------
   // Scripted deep scan (commands.rs scan_host_ports)
 
   private async scanHostPorts(ip: string, profile: PortProfile): Promise<Host> {
+    if (this.scanRunning || this.hostScanRunning) throw 'A scan is already running';
     if (!isIpv4(ip)) throw `Invalid IPv4 address '${ip}'`;
 
     const known = [
@@ -1237,70 +1499,69 @@ export class MockBackend {
         current_ip: ip
       });
 
-    emitProgress(0);
-    const step = Math.max(12, Math.ceil(total / 50));
-    let scanned = 0;
-    while (scanned < total) {
-      await this.sleep(TICK_MS);
-      scanned = this.nextStop('deep', scanned, step, total);
-      emitProgress(scanned);
-      await this.checkpoint('deep', scanned, total);
-    }
+    this.hostScanRunning = true;
+    this.hostScanCancelRequested = false;
+    try {
+      emitProgress(0);
+      const step = Math.max(12, Math.ceil(total / 50));
+      let scanned = 0;
+      while (scanned < total) {
+        await this.sleep(TICK_MS);
+        if (this.hostScanCancelRequested) {
+          this.progress('host-scan-progress', {
+            phase: 'ports',
+            scanned,
+            total,
+            found: open.filter((i) => i < scanned).length,
+            running: false,
+            current_ip: ip
+          });
+          return {
+            ip,
+            name: null,
+            reachable: false,
+            open_ports: [],
+            last_seen: new Date(this.deps.now()).toISOString(),
+            fingerprint: null
+          };
+        }
+        scanned = this.nextStop('deep', scanned, step, total);
+        emitProgress(scanned);
+        await this.checkpoint('deep', scanned, total);
+      }
 
-    if (this.scenario.fail.has('deep')) {
-      this.progress('host-scan-progress', { phase: 'ports', scanned: 0, total: 1, found: 0, running: false, current_ip: ip });
-      throw 'Too many open files (os error 24)';
-    }
+      if (this.scenario.fail.has('deep')) {
+        this.progress('host-scan-progress', { phase: 'ports', scanned, total, found: 0, running: false, current_ip: ip });
+        throw 'Too many open files (os error 24)';
+      }
 
-    await this.sleep(300);
-    const seen = new Date(this.deps.now()).toISOString();
-    // The backend stamps last_seen even for a host that didn't answer; the
-    // store keeps the older one.
-    const result: Host = host
-      ? reportedHost(host, profile, 'complete', seen)
-      : known
-        ? { ...reportedHost(known, profile, 'complete', seen), reachable: false, open_ports: [] }
-        : { ip, name: null, reachable: false, open_ports: [], last_seen: seen, fingerprint: null };
-    this.progress('host-scan-progress', {
-      phase: 'ports',
-      scanned: 1,
-      total: 1,
-      found: result.open_ports.length,
-      running: false,
-      current_ip: ip
-    });
-    if (result.reachable && this.stored && this.stored !== 'never') {
-      const others = this.stored.hosts.filter((item) => item.ip !== ip);
-      const hosts = [...others, result].sort((a, b) => ipToNumber(a.ip) - ipToNumber(b.ip));
-      this.stored = { ...this.stored, hosts };
+      await this.sleep(300);
+      const seen = new Date(this.deps.now()).toISOString();
+      // The backend stamps last_seen even for a host that didn't answer
+      // so the store keeps its previous timestamp.
+      const result: Host = host
+        ? reportedHost(host, profile, 'complete', seen)
+        : known
+          ? { ...reportedHost(known, profile, 'complete', seen), reachable: false, open_ports: [] }
+          : { ip, name: null, reachable: false, open_ports: [], last_seen: seen, fingerprint: null };
+      this.progress('host-scan-progress', {
+        phase: 'ports',
+        scanned: total,
+        total,
+        found: result.open_ports.length,
+        running: false,
+        current_ip: ip
+      });
+      if (result.reachable && !this.hostScanCancelRequested && this.stored && this.stored !== 'never') {
+        const others = this.stored.hosts.filter((item) => item.ip !== ip);
+        const hosts = [...others, result].sort((a, b) => ipToNumber(a.ip) - ipToNumber(b.ip));
+        this.stored = { ...this.stored, hosts };
+      }
+      return result;
+    } finally {
+      this.hostScanRunning = false;
     }
-    return result;
   }
-}
-
-/** Completes a stopped scan with the previous one of the same network
- * (storage.rs add_stopped_scan). */
-function addStoppedScan(previous: ScanResult, stopped: ScanResult, allPortsChecked: (ip: string) => boolean): ScanResult {
-  if (previous.options.interface_name !== stopped.options.interface_name || previous.options.subnet !== stopped.options.subnet) {
-    return stopped;
-  }
-
-  const known = new Map(previous.hosts.map((host) => [host.ip, host]));
-  const seen = stopped.hosts.map((host) => {
-    const before = known.get(host.ip);
-    known.delete(host.ip);
-    if (!before || allPortsChecked(host.ip)) return host;
-
-    const unchecked = before.open_ports.filter((port) => !host.open_ports.some((open) => open.port === port.port));
-    return {
-      ...host,
-      name: host.name ?? before.name,
-      open_ports: [...host.open_ports, ...unchecked].sort((a, b) => a.port - b.port),
-      fingerprint: before.fingerprint ?? host.fingerprint
-    };
-  });
-
-  return { ...stopped, hosts: [...seen, ...known.values()].sort((a, b) => ipToNumber(a.ip) - ipToNumber(b.ip)) };
 }
 
 function vmNetwork(platform: Platform): readonly NetworkHost[] {
@@ -1456,6 +1717,8 @@ export interface MockHandle {
   emit(event: string, payload: unknown): void;
   /** URLs open_external_url and open_release_url were asked to open. */
   readonly opened: readonly string[];
+  /** HTML of reports save_network_report received. */
+  readonly reports: readonly string[];
   /** The scan store and its progress, once the mock has loaded them
    * (null before). */
   state(): { store: unknown; progress: unknown } | null;
@@ -1555,6 +1818,7 @@ export function installMockBackend(scenario: Scenario): MockHandle {
     resume: () => backend.resume(),
     emit: (event, payload) => void emit(event, wire(payload)),
     opened: backend.opened,
+    reports: backend.reports,
     state: () => (stores ? { store: get(stores.store), progress: get(stores.progress) } : null)
   };
   window.__lantennaMock = handle;

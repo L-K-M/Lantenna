@@ -4,7 +4,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/svelte';
 import { tick } from 'svelte';
+import { NARROW_WINDOW_QUERY } from '#lib/app/layout.ts';
 import { formatLongDate } from '#lib/util/format.ts';
+import { makePorts } from '../../test/hosts';
 import { fingerprint, host, hostRow } from './hostRow.fixture';
 import InfoGeneral from './InfoGeneral.svelte';
 
@@ -58,8 +60,31 @@ describe('values', () => {
     expect(value('MAC Address')).toBe('30:05:5C:12:34:56');
     expect(value('Vendor')).toBe('Brother Industries, Ltd.');
     expect(value('Detected Name')).toBe('BRN30055C123456.local');
+    expect(value('DNS Name')).toBe('None');
     expect(value('Reachable')).toBe('Yes');
     expect(value('Last Seen')).toBe(formatLongDate('2026-09-27T13:42:00Z'));
+  });
+
+  it('shows the DNS name kept when an announced name won', () => {
+    render(InfoGeneral, {
+      props: {
+        row: hostRow(
+          host({ name: 'Office Laser Printer', name_source: 'mdns', dns_name: 'printer.home.arpa' })
+        )
+      }
+    });
+
+    expect(value('Detected Name')).toBe('Office Laser Printer');
+    expect(value('DNS Name')).toBe('printer.home.arpa');
+  });
+
+  it('shows a hostile detected name as text, never as markup', () => {
+    const { container } = render(InfoGeneral, {
+      props: { row: hostRow(host({ name: '<img src=x onerror=alert(1)>', name_source: 'mdns' })) }
+    });
+
+    expect(value('Detected Name')).toBe('<img src=x onerror=alert(1)>');
+    expect(container.querySelector('img')).toBeNull();
   });
 
   it('fills in what is unknown', () => {
@@ -72,6 +97,7 @@ describe('values', () => {
     expect(value('MAC Address')).toBe('Unknown');
     expect(value('Vendor')).toBe('Unknown');
     expect(value('Detected Name')).toBe('None');
+    expect(value('DNS Name')).toBe('None');
     expect(value('Reachable')).toBe('No');
     expect(value('Last Seen')).toBe('--');
   });
@@ -88,6 +114,109 @@ describe('values', () => {
   it('says a stale favorite was not found in the last scan', () => {
     render(InfoGeneral, { props: { row: hostRow(host(), { stale: true, favorite: true }) } });
     expect(value('Reachable')).toBe('No (not found in the last scan)');
+  });
+
+  it('says why the host is listed in the Reachable row', async () => {
+    const tcp = host({ discovered_via: { method: 'tcp', port: 443 } });
+    const { rerender } = render(InfoGeneral, { props: { row: hostRow(tcp) } });
+    expect(value('Reachable')).toBe('Yes (port 80)');
+
+    await rerender({ row: hostRow(host({ open_ports: [], discovered_via: { method: 'arp' } })) });
+    expect(value('Reachable')).toBe('Yes (no port answered)');
+
+    await rerender({ row: hostRow(host({ open_ports: [], discovered_via: { method: 'ping' } })) });
+    expect(value('Reachable')).toBe('Yes (answered a ping)');
+  });
+
+  it('lists the services worth a look, and nothing for a quiet host', () => {
+    const { unmount } = render(InfoGeneral, { props: { row: hostRow(host()) } });
+    expect(screen.queryByText(/Worth a look/)).toBeNull();
+    unmount();
+
+    const telnet = host({ open_ports: makePorts([23, 'telnet'], [80, 'http']) });
+    render(InfoGeneral, { props: { row: hostRow(telnet) } });
+    expect(screen.getByText('Worth a look (1):')).toBeTruthy();
+    expect(screen.getByText('Telnet sends passwords in the clear.')).toBeTruthy();
+  });
+
+  it('counts all hints and keeps every one reachable when eight apply', () => {
+    const many = host({
+      open_ports: makePorts(
+        [21, 'ftp'],
+        [23, 'telnet'],
+        [2375, 'docker'],
+        [3389, 'rdp'],
+        [5900, 'vnc'],
+        [6379, 'redis'],
+        [9200, 'elasticsearch'],
+        [27017, 'mongodb']
+      )
+    });
+    const { container } = render(InfoGeneral, { props: { row: hostRow(many) } });
+    expect(screen.getByText('Worth a look (8):')).toBeTruthy();
+    expect(container.querySelectorAll('.lan-caution-line')).toHaveLength(8);
+    expect(container.querySelector('.lan-cautions-scroll')!.getAttribute('tabindex')).toBe('0');
+  });
+});
+
+describe('narrow inspector', () => {
+  it('drops the current year only at the shared breakpoint', async () => {
+    const listeners = new Set<(e: MediaQueryListEvent) => void>();
+    const mql = {
+      matches: false,
+      addEventListener: (_type: string, fn: (e: MediaQueryListEvent) => void) => listeners.add(fn),
+      removeEventListener: (_type: string, fn: (e: MediaQueryListEvent) => void) => listeners.delete(fn)
+    };
+    const original = window.matchMedia;
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      writable: true,
+      value: (query: string) => {
+        expect(query).toBe(NARROW_WINDOW_QUERY);
+        return mql as unknown as MediaQueryList;
+      }
+    });
+
+    try {
+      const now = new Date();
+      const seen = new Date(now.getFullYear(), 11, 30, 9, 37).toISOString();
+      const row = hostRow(host({ last_seen: seen }));
+      const { unmount } = render(InfoGeneral, { props: { row } });
+
+      expect(value('Last Seen')).toBe(formatLongDate(seen));
+      expect(value('Last Seen')).toContain(String(now.getFullYear()));
+
+      mql.matches = true;
+      for (const fn of [...listeners]) fn({ matches: true } as MediaQueryListEvent);
+      await tick();
+      expect(value('Last Seen')).toBe(formatLongDate(seen, { omitCurrentYear: true }));
+      expect(value('Last Seen')).not.toContain(String(now.getFullYear()));
+
+      mql.matches = false;
+      for (const fn of [...listeners]) fn({ matches: false } as MediaQueryListEvent);
+      await tick();
+      expect(value('Last Seen')).toBe(formatLongDate(seen));
+      expect(value('Last Seen')).toContain(String(now.getFullYear()));
+
+      unmount();
+      expect(listeners.size).toBe(0);
+    } finally {
+      Object.defineProperty(window, 'matchMedia', { configurable: true, writable: true, value: original });
+    }
+  });
+
+  it('shortens the note about a favorite that was not found', async () => {
+    const original = window.matchMedia;
+    const media = { matches: true, addEventListener: () => {}, removeEventListener: () => {} };
+    Object.defineProperty(window, 'matchMedia', { configurable: true, writable: true, value: () => media });
+
+    try {
+      render(InfoGeneral, { props: { row: hostRow(host(), { stale: true, favorite: true }) } });
+      await tick();
+      expect(value('Reachable')).toBe('No (not in last scan)');
+    } finally {
+      Object.defineProperty(window, 'matchMedia', { configurable: true, writable: true, value: original });
+    }
   });
 });
 

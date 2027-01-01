@@ -7,6 +7,7 @@ import { getAppearance, setAppearance } from 'osmium-ui';
 import { flushSync } from 'svelte';
 import { get } from 'svelte/store';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { WINDOW_BALLOONS } from '#lib/app/balloonTexts.ts';
 import { ui } from '#lib/app/ui.ts';
 import { activeView, type HostViewApi } from '#lib/app/views.ts';
 import type { SystemColors } from '#lib/types.ts';
@@ -43,6 +44,10 @@ const native = vi.hoisted(() => {
       native.position = { x: at.x, y: at.y };
     }),
     startResizeDragging: vi.fn(async () => {}),
+    show: vi.fn(async () => {}),
+    setFocus: vi.fn(async () => {}),
+    onMoved: vi.fn(async () => () => {}),
+    onResized: vi.fn(async () => () => {}),
     /** get_system_colors: Linux reports no accent. */
     colors: null as SystemColors | null,
     /** A 1440 x 900 screen with a 25 px menu bar. */
@@ -71,9 +76,14 @@ vi.mock('@tauri-apps/api/window', async (importOriginal) => ({
     setPosition: native.setPosition,
     startResizeDragging: native.startResizeDragging,
     scaleFactor: async () => 1,
-    outerPosition: async () => native.position
+    outerPosition: async () => native.position,
+    show: native.show,
+    setFocus: native.setFocus,
+    onMoved: native.onMoved,
+    onResized: native.onResized
   }),
-  currentMonitor: async () => native.monitor
+  currentMonitor: async () => native.monitor,
+  availableMonitors: async () => [native.monitor]
 }));
 
 vi.mock('@tauri-apps/api/event', () => ({ listen: native.listen }));
@@ -93,8 +103,11 @@ beforeEach(() => {
   expect(native.listeners.size).toBe(0);
 
   vi.restoreAllMocks();
+  localStorage.removeItem('lantenna.windowFrame');
   native.startDragging.mockClear();
   native.close.mockClear();
+  native.show.mockClear();
+  native.setFocus.mockClear();
   native.active = true;
 
   // The window as Tauri opens it. The window manager is shared by all
@@ -132,6 +145,38 @@ it('hosts an Osmium window around the regions', async () => {
     expect(content.querySelector(region), region).not.toBeNull();
   }
   expect(content.querySelector('.lan-view .lan-list')).not.toBeNull();
+});
+
+it('gives the window boxes and title bar Balloon Help descriptions', async () => {
+  const { container } = render(Page);
+  const win = mountedWindow(container);
+  await waitFor(() => expect(native.listeners.has('window-activity-changed')).toBe(true));
+
+  for (const [selector, text] of WINDOW_BALLOONS) {
+    const target = win.querySelector<HTMLElement>(selector);
+    expect(target, selector).not.toBeNull();
+    const id = target!.getAttribute('aria-describedby');
+    expect(id, selector).toBeTruthy();
+    const balloon = document.getElementById(id!);
+    expect(balloon, selector).not.toBeNull();
+    expect(balloon!.getAttribute('role')).toBe('tooltip');
+    expect(balloon!.textContent).toContain(text.split('\n\n')[0]);
+  }
+});
+
+it('restores the saved window frame and shows the window at startup', async () => {
+  localStorage.setItem('lantenna.windowFrame', JSON.stringify({ x: 120, y: 90, w: 1000, h: 700 }));
+  try {
+    render(Page);
+    await waitFor(() => expect(native.show).toHaveBeenCalledOnce());
+    expect(native.setSize).toHaveBeenCalledWith(new LogicalSize(1000, 700));
+    expect(native.setPosition).toHaveBeenCalledWith(new LogicalPosition(120, 90));
+    expect(native.setFocus).toHaveBeenCalledOnce();
+    expect(native.onMoved).toHaveBeenCalledOnce();
+    expect(native.onResized).toHaveBeenCalledOnce();
+  } finally {
+    localStorage.removeItem('lantenna.windowFrame');
+  }
 });
 
 it('keeps the window active during a native Linux drag', async () => {
@@ -280,6 +325,17 @@ function loseFocusOnRemoval(): () => void {
     Element.prototype.remove = remove;
   };
 }
+
+it('shows the subnet map when View > as Map is chosen', async () => {
+  ui.setViewMode('map');
+  const { container } = render(Page);
+  const win = mountedWindow(container);
+  await waitFor(() => expect(win.querySelector('.lan-view .lan-map')).not.toBeNull());
+  expect(win.querySelector('.lan-view .lan-map-none')).not.toBeNull();
+  expect(win.querySelector('.lan-view .lan-list')).toBeNull();
+  expect(win.querySelector('.lan-view .lan-icons')).toBeNull();
+  ui.setViewMode('list');
+});
 
 it('switches from icons back to the list while the icon grid has the keyboard', async () => {
   ui.setViewMode('icons');

@@ -29,3 +29,11 @@ it('names hosts as the list, the icons and the menus do', () => {
   expect(knownName(detected, null)).toBe('BRN30055C123456.local');
   expect(knownName(unnamed, null)).toBeNull();
 });
+
+it('always lets a name the user gave win over a detected name', () => {
+  const detected = { ...host('Office Laser Printer'), name_source: 'mdns' };
+
+  expect(listName(detected, 'Printer')).toBe('Printer');
+  expect(iconName(detected, 'Printer')).toBe('Printer');
+  expect(knownName(detected, 'Printer')).toBe('Printer');
+});
