@@ -638,59 +638,43 @@ function createScanStore() {
     currentState = state;
   });
 
-  let listenersAttached = false;
-  let attaching: Promise<void> | null = null;
   let sessionGeneration = 0;
-  const unlisteners: UnlistenFn[] = [];
+  let listenersReady: Promise<void> | null = null;
+  let unlisteners: UnlistenFn[] = [];
 
-  async function attachListeners(): Promise<void> {
-    if (listenersAttached) {
-      return;
-    }
-    if (attaching) {
-      return attaching;
-    }
-
-    const generation = sessionGeneration;
-    const task = attachForGeneration(generation);
-    attaching = task;
-    try {
-      await task;
-    } finally {
-      if (attaching === task) {
-        attaching = null;
-      }
-    }
+  function detachListeners(): void {
+    listenersReady = null;
+    const previous = unlisteners;
+    unlisteners = [];
+    for (const unlisten of previous) unlisten();
   }
 
-  async function attachForGeneration(generation: number): Promise<void> {
-    const registered: UnlistenFn[] = [];
+  /** Concurrent inits share one registration attempt until destroy or failure. */
+  function attachListeners(): Promise<void> {
+    const batch = unlisteners;
+    listenersReady ??= attachBatch(batch).catch((error) => {
+      // A late rejection must not detach a newer session's listeners.
+      if (batch === unlisteners) detachListeners();
+      throw error;
+    });
+    return listenersReady;
+  }
 
-    /** Takes back only the listeners this attempt still owns. */
-    function cleanupRegistered(): void {
-      while (registered.length > 0) {
-        const unlisten = registered.pop()!;
-        const index = unlisteners.indexOf(unlisten);
-        if (index >= 0) {
-          unlisteners.splice(index, 1);
-          unlisten();
-        }
-      }
-    }
-
-    /** Registers one listener unless destroy() ran while we awaited it. */
+  async function attachBatch(batch: UnlistenFn[]): Promise<void> {
     async function register<T>(event: string, handler: (event: { payload: T }) => void): Promise<boolean> {
-      const unlisten = await listen<T>(event, handler);
-      if (generation !== sessionGeneration) {
+      if (batch !== unlisteners) return false;
+      const unlisten = await listen<T>(event, (message) => {
+        // A queued event can outlive a failed attempt or a destroyed session.
+        if (batch === unlisteners) handler(message);
+      });
+      if (batch !== unlisteners) {
         unlisten();
         return false;
       }
-      unlisteners.push(unlisten);
-      registered.push(unlisten);
+      batch.push(unlisten);
       return true;
     }
 
-    try {
     if (
       !(await register<Host>('host-found', (event) => {
         update((state) => {
@@ -716,7 +700,6 @@ function createScanStore() {
         });
       }))
     ) {
-      cleanupRegistered();
       return;
     }
 
@@ -731,7 +714,6 @@ function createScanStore() {
         }
       }))
     ) {
-      cleanupRegistered();
       return;
     }
 
@@ -740,7 +722,6 @@ function createScanStore() {
         scanProgress.update((value) => ({ ...value, hostScanProgress: event.payload }));
       }))
     ) {
-      cleanupRegistered();
       return;
     }
 
@@ -824,7 +805,6 @@ function createScanStore() {
         });
       }))
     ) {
-      cleanupRegistered();
       return;
     }
 
@@ -848,17 +828,7 @@ function createScanStore() {
         scanEvents.emit({ type: 'scan-error', message: event.payload.message });
       }))
     ) {
-      cleanupRegistered();
       return;
-    }
-
-    if (generation === sessionGeneration) {
-      listenersAttached = true;
-    }
-    } catch (error) {
-      cleanupRegistered();
-      listenersAttached = false;
-      throw error;
     }
   }
 
@@ -869,7 +839,9 @@ function createScanStore() {
       update((state) => ({ ...state, loading: true, error: null }));
 
       try {
+        if (generation !== sessionGeneration) return;
         await attachListeners();
+        if (generation !== sessionGeneration) return;
 
         const [interfaces, previous] = await Promise.all([
           TauriService.getNetworkInterfaces(),
@@ -938,14 +910,7 @@ function createScanStore() {
     },
     destroy: () => {
       sessionGeneration += 1;
-      attaching = null;
-      while (unlisteners.length > 0) {
-        const unlisten = unlisteners.pop();
-        if (unlisten) {
-          unlisten();
-        }
-      }
-      listenersAttached = false;
+      detachListeners();
     },
     setInterface: (selectedInterface: string) => {
       saveSelectedInterfaceKey(selectedInterface);

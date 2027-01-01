@@ -373,6 +373,24 @@ describe('keyboard', () => {
     expect(get(scanStore).favoriteIps).not.toContain('10.0.0.2');
   });
 
+  it.each(['arrow', 'click'])('lets Space toggle a favorite after selecting by %s', async (selection) => {
+    const { container } = render(HostIconView);
+    const grid = gridOf(container);
+    await fireEvent.keyDown(grid, { key: 'p' });
+    expect(get(scanStore).selectedHostIp).toBe('10.0.0.2');
+
+    const router = tileOf(container, '10.0.0.1');
+    if (selection === 'arrow') await fireEvent.keyDown(grid, { key: 'ArrowLeft' });
+    else await fireEvent.pointerDown(router, { button: 0 });
+    expect(get(scanStore).selectedHostIp).toBe('10.0.0.1');
+
+    await fireEvent.keyDown(router, { key: ' ' });
+    expect(get(scanStore).favoriteIps).toContain('10.0.0.1');
+    await nextFrame();
+    await fireEvent.keyDown(router, { key: ' ' });
+    expect(get(scanStore).favoriteIps).not.toContain('10.0.0.1');
+  });
+
   it('selects a tile the keyboard reaches by Tab', async () => {
     const { container } = render(HostIconView);
     tileOf(container, '10.0.0.3').focus();

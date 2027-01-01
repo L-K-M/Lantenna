@@ -517,10 +517,45 @@ it('unlistens a late listener and ignores init after destroy', async () => {
 
     expect(unlisten).toHaveBeenCalledOnce();
     expect(native.listen).toHaveBeenCalledTimes(1);
+    expect(native.invoke).not.toHaveBeenCalled();
     expect(get(scanStore).loading).toBe(true);
   } finally {
     restoreListenMock();
   }
+});
+
+it('ignores events delivered by a previous session after remount', async () => {
+  const { scanStore, events } = await freshStore();
+  await scanStore.init();
+  const oldError = native.handlers.get('scan-error')!;
+  scanStore.destroy();
+  await scanStore.init();
+
+  oldError({ payload: { message: 'stale' } });
+  expect(get(scanStore).error).toBeNull();
+  expect(events).toEqual([]);
+  emit('scan-error', { message: 'current' });
+  expect(get(scanStore).error).toBe('current');
+  scanStore.destroy();
+});
+
+it('keeps the new listeners when an old registration fails after remount', async () => {
+  let rejectOld!: (error: Error) => void;
+  native.listen.mockImplementationOnce(() => new Promise((_, reject) => {
+    rejectOld = reject;
+  }));
+  const { scanStore, events } = await freshStore();
+  const oldInit = scanStore.init();
+  scanStore.destroy();
+  await scanStore.init();
+
+  rejectOld(new Error('late failure'));
+  await oldInit;
+  await scanStore.init();
+
+  expect(events).toEqual([]);
+  expect(native.listen).toHaveBeenCalledTimes(6); // one stale registration, five current
+  scanStore.destroy();
 });
 
 it('attaches only one copy of the listeners when init runs twice', async () => {
@@ -577,6 +612,7 @@ it('takes back partly attached listeners when one listen call fails', async () =
     expect(unlistens[0]).toHaveBeenCalledOnce();
     expect(unlistens[1]).toHaveBeenCalledOnce();
     expect(get(scanStore)).toMatchObject({ loading: false, error: 'event plugin unavailable' });
+    const oldFound = native.handlers.get('host-found')!;
 
     // The next init starts over and ends with one copy of all five listeners.
     await scanStore.init();
@@ -585,6 +621,8 @@ it('takes back partly attached listeners when one listen call fails', async () =
     const active = unlistens.filter((fn) => fn.mock.calls.length === 0);
     expect(active).toHaveLength(5);
     expect(get(scanStore)).toMatchObject({ loading: false, error: null });
+    oldFound({ payload: host('192.168.1.44') });
+    expect(get(scanStore).hosts).toEqual([]);
     scanStore.destroy();
     expect(unlistens.every((fn) => fn.mock.calls.length === 1)).toBe(true);
   } finally {
