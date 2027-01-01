@@ -20,6 +20,7 @@ import {
   isIdentityKey,
   isIpv4,
   migrateLegacyRecords,
+  normalizeMac,
   reconcileRecords,
   sanitizeHostSnapshot,
   type DeviceRecords,
@@ -1226,10 +1227,22 @@ function createScanStore() {
           return;
         }
         update((state) => {
-          // A deep scan that receives no answer has no discovery evidence of
-          // its own; don't erase the evidence of the scan that listed the host.
-          const previousEvidence = state.hosts.find((item) => item.ip === host.ip)?.discovered_via;
-          const mergedHost = host.discovered_via ? host : { ...host, discovered_via: previousEvidence };
+          const known = state.hosts.find((item) => item.ip === host.ip);
+          const mac = normalizeMac(host.fingerprint?.mac_address);
+          if (!host.reachable && !mac && state.staleFavoriteIps.includes(host.ip)) return state;
+
+          const otherDevice = mac && mac !== normalizeMac(known?.fingerprint?.mac_address);
+          const mergedHost = !host.reachable && known && !otherDevice
+            ? {
+                ...host,
+                name: known.name,
+                name_source: known.name_source,
+                dns_name: known.dns_name,
+                last_seen: known.last_seen,
+                fingerprint: known.fingerprint ?? host.fingerprint,
+                discovered_via: known.discovered_via
+              }
+            : host;
           const presentHosts = upsertHost(presentHostsOf(state), mergedHost);
           return applyRecords(state, records, presentHosts, {}, false);
         });

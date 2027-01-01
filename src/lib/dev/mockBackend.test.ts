@@ -52,6 +52,13 @@ function balanced(platform: Platform = 'mac'): ScanOptions {
   };
 }
 
+/** Splits the hosts of a stopped scan into those it saw and those it
+ * kept from the scan before. */
+function seenAndKept(result: ScanResult): [Host[], Host[]] {
+  const seen = (host: Host) => host.last_seen >= result.started_at;
+  return [result.hosts.filter(seen), result.hosts.filter((host) => !seen(host))];
+}
+
 async function scanUntilDone(sent: Sent[]): Promise<void> {
   await vi.waitFor(() => expect(sent.some((item) => item.event === 'scan-complete' || item.event === 'scan-error')).toBe(true));
 }
@@ -577,15 +584,28 @@ describe('scripted network scan', () => {
     ]);
     const [result] = of<ScanResult>('scan-complete');
     expect(result.cancelled).toBe(true);
-    expect(result.hosts.length).toBeGreaterThan(0);
-    expect(result.hosts.every((host) => Number(host.ip.split('.')[3]) <= 130)).toBe(true);
-    // The port phase never ran: the sweep's ports only, fingerprinted.
-    expect(result.hosts.every((host) => host.open_ports.every((port) => DISCOVERY_PORTS.includes(port.port)))).toBe(true);
-    expect(result.hosts.find((host) => host.ip === '192.168.1.10')?.open_ports.map((port) => port.port)).toEqual([22, 80, 443, 445]);
+    const [seen, kept] = seenAndKept(result);
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every((host) => Number(host.ip.split('.')[3]) <= 130)).toBe(true);
     expect(result.hosts.every((host) => host.fingerprint !== null)).toBe(true);
+
+    // The hosts that the scan didn't get to stay in the list.
+    const lastScan = HOME_HOSTS.filter((host) => host.inLastScan);
+    expect(kept.some((host) => Number(host.ip.split('.')[3]) > 130)).toBe(true);
+    expect(result.hosts.map((host) => host.ip)).toEqual(expect.arrayContaining(lastScan.map((host) => host.ip)));
+    await expect(backend.handle('get_scan_results')).resolves.toEqual(result);
+
+    // The port phase never ran. A new host has the sweep's ports only, the
+    // others keep the ports of the last scan.
+    const known = new Set(lastScan.map((host) => host.ip));
+    const found = seen.filter((host) => !known.has(host.ip));
+    expect(found.every((host) => host.open_ports.every((port) => DISCOVERY_PORTS.includes(port.port)))).toBe(true);
+    expect(result.hosts.find((host) => host.ip === '192.168.1.10')?.open_ports.map((port) => port.port)).toEqual(
+      expect.arrayContaining([22, 80, 111, 139, 443, 445])
+    );
   });
 
-  it('reports after a Stop in the port phase only the ports it probed', async () => {
+  it('keeps after a Stop in the port phase the ports it did not get to', async () => {
     const { backend, sent, of } = setup('?scenario=stopping&speed=0');
 
     await backend.handle('start_scan', { options: balanced() });
@@ -594,28 +614,33 @@ describe('scripted network scan', () => {
     backend.resume();
     await scanUntilDone(sent);
 
-    const probed = of<ScanProgress>('scan-progress').filter((item) => item.phase === 'ports').at(-1)!;
-    expect(probed).toMatchObject({ running: false });
+    expect(of<ScanProgress>('scan-progress').filter((item) => item.phase === 'ports').at(-1)).toMatchObject({ running: false });
     const [result] = of<ScanResult>('scan-complete');
     expect(result.cancelled).toBe(true);
     const ports = (ip: string) => result.hosts.find((host) => host.ip === ip)?.open_ports.map((port) => port.port);
-    const reached = result.hosts.slice(0, probed.scanned).map((host) => host.ip);
-    const rest = result.hosts.slice(probed.scanned);
 
     // Reached: the whole profile (111 and 139 are no discovery ports).
-    expect(reached).toContain('192.168.1.10');
     expect(ports('192.168.1.10')).toEqual(expect.arrayContaining([22, 111, 139]));
-    // Not reached: the sweep's ports, or none for ARP and ping finds.
-    const via = new Map(HOME_HOSTS.map((host) => [host.ip, host.via]));
-    for (const host of rest) {
-      const allowed = via.get(host.ip) === 'sweep' ? DISCOVERY_PORTS : [];
-      expect(host.open_ports.every((port) => allowed.includes(port.port))).toBe(true);
-    }
-    // The Apple TV (ARP, AirPlay on 7000) and the Docker host (sweep) had
-    // more ports for the profile to find.
-    expect(rest.map((host) => host.ip)).toEqual(expect.arrayContaining(['192.168.1.64', '192.168.1.91']));
-    expect(ports('192.168.1.64')).toEqual([]);
-    expect(ports('192.168.1.91')).toEqual([22, 80, 443]);
+    // Not reached: the Apple TV (ARP, AirPlay on 7000) and the Docker host
+    // (sweep) keep the ports of the last scan.
+    expect(ports('192.168.1.64')).toEqual([7000]);
+    expect(ports('192.168.1.91')).toEqual(expect.arrayContaining([22, 80, 443, 2375, 3000]));
+    // The phone is new, so there is only what the sweep found.
+    expect(ports('192.168.1.80')).toEqual([62078]);
+  });
+
+  it('reports only what it probed when the first scan is stopped', async () => {
+    const { backend, sent, of } = setup('?scenario=first-run&speed=0');
+
+    await backend.handle('start_scan', { options: balanced() });
+    await backend.handle('cancel_scan');
+    await scanUntilDone(sent);
+
+    const [result] = of<ScanResult>('scan-complete');
+    expect(result.cancelled).toBe(true);
+    expect(result.hosts[0].open_ports.map((port) => port.port)).toEqual([22, 80, 443]);
+    expect(result.hosts.every((host) => host.open_ports.every((port) => DISCOVERY_PORTS.includes(port.port)))).toBe(true);
+    await expect(backend.handle('get_scan_results')).resolves.toEqual(result);
   });
 
   it('holds at "Probing ports: 4 of" for the stopping scenario', async () => {
@@ -703,6 +728,18 @@ describe('scripted deep scan', () => {
     await backend.holdPoint();
 
     expect(of<ScanProgress>('host-scan-progress').at(-1)).toMatchObject({ scanned: 412, total: 2087, found: 1, running: true });
+  });
+
+  it('keeps what it found in the stored scan', async () => {
+    const { backend } = setup('?speed=0');
+    const stored = async (ip: string) => ((await backend.handle('get_scan_results')) as ScanResult).hosts.find((host) => host.ip === ip);
+    const deep = await backend.handle('scan_host_ports', { ip: '192.168.1.80', profile: 'deep' });
+    expect(await stored('192.168.1.80')).toEqual(deep);
+
+    // .160 is asleep: the last scan knows more about it.
+    const before = await stored('192.168.1.160');
+    await backend.handle('scan_host_ports', { ip: '192.168.1.160', profile: 'deep' });
+    expect(await stored('192.168.1.160')).toEqual(before);
   });
 
   it('finds nothing on a sleeping host but keeps what ARP knows', async () => {

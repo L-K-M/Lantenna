@@ -197,27 +197,7 @@ pub async fn start_scan(
 
         match outcome {
             Ok(Ok(scan_result)) => {
-                let to_store = if scan_result.options.custom_addresses.is_some() {
-                    let previous = match storage.get_latest_scan() {
-                        Ok(previous) => previous,
-                        Err(error) => {
-                            log::warn!("Failed to read previous scan result: {}", error);
-                            None
-                        }
-                    };
-                    let mut stored = scan_result.clone();
-                    stored.hosts = custom_scan::merge_hosts_with_previous_scan(
-                        &scan_result.hosts,
-                        previous
-                            .as_ref()
-                            .filter(|old| old.options.same_network(&scan_result.options)),
-                        &scan_result.target_ips,
-                    );
-                    stored
-                } else {
-                    scan_result.clone()
-                };
-                storage.store_scan_result(to_store);
+                let scan_result = storage.store_scan_result(scan_result);
                 let _ = app.emit_to("main", "scan-complete", scan_result);
                 save_in_background(storage.clone(), "scan result");
             }
@@ -363,6 +343,11 @@ pub async fn scan_host_ports(
     } else {
         scanner::enrich_host_with_cache(host, state.storage.clone(), online_lookups).await
     };
+    // A stop may arrive during enrichment, after the last progress event.
+    let cancelled = cancelled || cancel_flag.load(Ordering::SeqCst);
+    if host.reachable && !cancelled {
+        state.storage.store_host(&host);
+    }
     let (scanned, total) = if cancelled {
         (last_scanned, last_total)
     } else {

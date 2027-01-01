@@ -950,6 +950,7 @@ where
             }
 
             if let Some(host) = hosts.get_mut(&ipv4_to_u32(ip)) {
+                host.all_ports_checked = !is_cancelled();
                 let has_new_ports = !open_ports.is_empty();
                 if has_new_ports {
                     merge_open_ports(&mut host.open_ports, open_ports);
@@ -1329,7 +1330,7 @@ impl ProgressThrottle {
 
 /// Adds newly found open ports to a host's list, keeping it sorted and free of
 /// duplicates.
-fn merge_open_ports(existing: &mut Vec<PortInfo>, found: Vec<PortInfo>) {
+pub(crate) fn merge_open_ports(existing: &mut Vec<PortInfo>, found: Vec<PortInfo>) {
     for port in found {
         if !existing.iter().any(|known| known.port == port.port) {
             existing.push(port);
@@ -1411,6 +1412,7 @@ where
         open_ports,
         last_seen: Utc::now().to_rfc3339(),
         fingerprint: None,
+        all_ports_checked: true,
         discovered_via: answered_port.map(DiscoveryEvidence::tcp),
     })
 }
@@ -1432,6 +1434,7 @@ fn discovered_host(
         open_ports,
         last_seen: Utc::now().to_rfc3339(),
         fingerprint: None,
+        all_ports_checked: false,
         discovered_via: Some(evidence),
     }
 }
@@ -4347,6 +4350,7 @@ mod tests {
                 .collect(),
             last_seen: Utc::now().to_rfc3339(),
             fingerprint: None,
+            all_ports_checked: true,
             discovered_via: None,
         }
     }

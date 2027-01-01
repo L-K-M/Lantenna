@@ -32,6 +32,7 @@ import tauriConf from '../../../src-tauri/tauri.conf.json';
 import { platform as pagePlatform, type Platform } from '#lib/app/platform.ts';
 import { ui, type InfoTab } from '#lib/app/ui.ts';
 import { hostedWindow } from '#lib/app/views.ts';
+import { keepCustomScanHosts, normalizeMac } from '#lib/util/customScanHosts.ts';
 import type {
   CustomScanInput,
   Host,
@@ -1212,7 +1213,7 @@ export class MockBackend {
 
   private async startScan(options: ScanOptions): Promise<null> {
     if (this.scenario.name === 'error' && this.scenario.error === 'start') throw 'A scan is already running';
-    if (this.scanRunning) throw 'A scan is already running';
+    if (this.scanRunning || this.hostScanRunning) throw 'A scan is already running';
 
     this.scanRunning = true;
     this.cancelRequested = false;
@@ -1441,14 +1442,41 @@ export class MockBackend {
       },
       target_ips: targets
     };
+    const previous = this.stored;
+    const targetsSet = new Set(targets);
+    if (previous && previous !== 'never' && previous.options.interface_name === result.options.interface_name
+        && previous.options.subnet === result.options.subnet && (wasCancelled || rawAddresses)) {
+      const known = new Map(previous.hosts.map(h => [h.ip, h]));
+      if (wasCancelled) {
+        result.hosts = result.hosts.map(host => {
+          const before = known.get(host.ip);
+          if (!before || probedOn.get(host.ip)?.length === profilePorts.length) return host;
+          const mac = normalizeMac(host.fingerprint?.mac_address);
+          const oldMac = normalizeMac(before.fingerprint?.mac_address);
+          if (mac && oldMac && mac !== oldMac) return host;
+          const unchecked = before.open_ports.filter(p => !host.open_ports.some(o => o.port === p.port));
+          return {
+            ...host,
+            ...(!host.name && { name: before.name, name_source: before.name_source, dns_name: before.dns_name }),
+            open_ports: [...host.open_ports, ...unchecked].sort((a, b) => a.port - b.port),
+            fingerprint: mac && !oldMac ? host.fingerprint : before.fingerprint ?? host.fingerprint
+          };
+        });
+      }
+      const kept = keepCustomScanHosts(previous.hosts, result.hosts, wasCancelled ? new Set() : targetsSet, new Set());
+      result.hosts = [...result.hosts, ...kept].sort((a, b) => ipToNumber(a.ip) - ipToNumber(b.ip));
+    }
     this.stored = result;
-    finish('scan-complete', result);
+    finish('scan-complete', rawAddresses
+      ? { ...result, hosts: result.hosts.filter(host => targetsSet.has(host.ip)) }
+      : result);
   }
 
   // -------------------------------------------------------------------
   // Scripted deep scan (commands.rs scan_host_ports)
 
   private async scanHostPorts(ip: string, profile: PortProfile): Promise<Host> {
+    if (this.scanRunning || this.hostScanRunning) throw 'A scan is already running';
     if (!isIpv4(ip)) throw `Invalid IPv4 address '${ip}'`;
 
     const known = [
@@ -1510,7 +1538,7 @@ export class MockBackend {
       await this.sleep(300);
       const seen = new Date(this.deps.now()).toISOString();
       // The backend stamps last_seen even for a host that didn't answer
-      // (ANALYSIS BUG-3).
+      // so the store keeps its previous timestamp.
       const result: Host = host
         ? reportedHost(host, profile, 'complete', seen)
         : known
@@ -1524,6 +1552,11 @@ export class MockBackend {
         running: false,
         current_ip: ip
       });
+      if (result.reachable && !this.hostScanCancelRequested && this.stored && this.stored !== 'never') {
+        const others = this.stored.hosts.filter((item) => item.ip !== ip);
+        const hosts = [...others, result].sort((a, b) => ipToNumber(a.ip) - ipToNumber(b.ip));
+        this.stored = { ...this.stored, hosts };
+      }
       return result;
     } finally {
       this.hostScanRunning = false;

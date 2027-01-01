@@ -78,42 +78,6 @@ To measure frontend cost, deliver each event in its own task (for example via
 
 ### Bugs
 
-**BUG-1: A cancelled scan overwrites the last complete scan (S).**
-`start_scan` in `commands.rs` persists every `ScanResult` as `latest_scan`,
-including cancelled ones. Cancel after 3 hosts and the next launch shows 3
-hosts. Fix: when `cancelled`, merge the partial hosts into the previous result
-(or skip persisting). Verify with a unit test on `Storage` using a cancelled
-result.
-
-Draft #71: adds a stopped scan to the scan before it when interface and subnet
-match, keeps hosts it did not reach and carries earlier data for partly
-scanned hosts. It is not part of this review.
-
-**BUG-2: Deep Scan results aren't persisted (S).** `scan_host_ports` returns
-the refreshed host to the UI but never updates `latest_scan`, so a restart
-loses it. Fix: upsert the host into the stored latest scan. Note the frontend
-also keeps favorite snapshots in `localStorage`.
-
-Draft #71: saves a deep scan with the last scan when the host answered, and
-keeps the host otherwise. It is not part of this review.
-
-**BUG-3: Deep Scan of an offline host sets `last_seen = now` (S).**
-`scan_single_host_with_progress` stamps `last_seen` even when
-`reachable == false`. Keep the previous value (it needs to be passed in) or
-leave it empty.
-
-Draft #71: keeps the name, MAC address, type and `last_seen` of a host that
-does not answer a deep scan. It is not part of this review.
-
-Draft #111: after a deep scan of a host that did not answer at all, the
-General tab says "no answer" instead of "no open ports".
-
-Still open, on main and with #71: a favorite marked "Not seen" that gives no
-sign of life at all loses that mark after a deep scan, and its row looks like
-that of a device that is there. In `refreshHostPorts` (`scanStore.ts`) the
-list should stay as it is when the address is in `staleFavoriteIps` and the
-result has neither an answer (`reachable`) nor a MAC address.
-
 **BUG-4: Large subnets are sampled, not scanned "first 4096" (M).**
 `build_scan_targets` spreads `max_hosts` evenly across the subnet, but the UI
 says "Scanning first 4096 hosts" (`scanStore.ts`, `startScan`). On a /16 that

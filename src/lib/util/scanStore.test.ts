@@ -317,6 +317,43 @@ it('emits the deep scan’s outcome', async () => {
   scanStore.destroy();
 });
 
+it('keeps what it knows about a host that does not answer its deep scan', async () => {
+  const pc = {
+    ...host('192.168.1.45', 'AA:BB:CC:00:11:22'),
+    name: 'Office PC', name_source: 'mDNS', dns_name: 'office-pc.local',
+    last_seen: '2026-09-20T08:00:00Z'
+  };
+  const silent = { ...host(pc.ip), reachable: false, last_seen: '2026-09-27T13:42:00Z' };
+  answers = { get_network_interfaces: [EN0], get_scan_results: result({ hosts: [pc] }), scan_host_ports: silent };
+  const { scanStore } = await freshStore();
+  await scanStore.init();
+  await scanStore.refreshHostPorts(pc.ip);
+  expect(get(scanStore).hosts[0]).toMatchObject({ ...pc, reachable: false });
+  const other = { ...host(pc.ip, 'DE:EE:FF:00:11:22'), reachable: false };
+  answers.scan_host_ports = other;
+  await scanStore.refreshHostPorts(pc.ip);
+  expect(get(scanStore).hosts[0]).toMatchObject({ name: null, fingerprint: other.fingerprint });
+  scanStore.destroy();
+});
+
+it('leaves an unanswered stale favorite marked Not seen', async () => {
+  const pc = { ...host('192.168.1.45', 'AA:BB:CC:00:11:22'), name: 'PC', last_seen: '2026-09-20T08:00:00Z' };
+  localStorage.setItem('lantenna.favoriteIps', JSON.stringify([pc.ip]));
+  localStorage.setItem('lantenna.favoriteHosts', JSON.stringify({ [pc.ip]: pc }));
+  answers = {
+    get_network_interfaces: [EN0], get_scan_results: result(),
+    scan_host_ports: { ...host(pc.ip), reachable: false }
+  };
+  const { scanStore } = await freshStore();
+  await scanStore.init();
+  const before = get(scanStore).hosts.find(h => h.ip === pc.ip);
+  expect(get(scanStore).staleFavoriteIps).toContain(pc.ip);
+  await scanStore.refreshHostPorts(pc.ip);
+  expect(get(scanStore).staleFavoriteIps).toContain(pc.ip);
+  expect(get(scanStore).hosts.find(h => h.ip === pc.ip)).toEqual(before);
+  scanStore.destroy();
+});
+
 it('stops a deep scan without overwriting the host with partial results', async () => {
   const original = host('192.168.1.31');
   let finish!: (h: Host) => void;

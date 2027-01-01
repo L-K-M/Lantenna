@@ -591,6 +591,7 @@ mod tests {
             last_seen: String::new(),
             fingerprint: None,
             discovered_via: None,
+            all_ports_checked: true,
         }
     }
 
