@@ -138,12 +138,6 @@ fn default_discovery_mode() -> DiscoveryMode {
     DiscoveryMode::Hybrid
 }
 
-/// Stored scan results from version 1.1.0 have no `online_lookups` field;
-/// they were made when online lookups were always on.
-fn default_online_lookups() -> bool {
-    true
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScanOptions {
     pub interface_name: String,
@@ -152,7 +146,7 @@ pub struct ScanOptions {
     #[serde(default = "default_discovery_mode")]
     pub discovery_mode: DiscoveryMode,
     /// Whether maclookup.app and Fingerbank may be contacted for this scan.
-    #[serde(default = "default_online_lookups")]
+    #[serde(default)]
     pub online_lookups: bool,
     pub timeout_ms: Option<u64>,
     pub max_hosts: Option<usize>,
@@ -164,6 +158,12 @@ pub struct ScanOptions {
     /// chosen depth's port profile. Empty or missing means none.
     #[serde(default)]
     pub custom_ports: Option<String>,
+}
+
+impl ScanOptions {
+    pub(crate) fn same_network(&self, other: &Self) -> bool {
+        self.interface_name == other.interface_name && self.subnet == other.subnet
+    }
 }
 
 /// Stage of a scan. For a network scan, `scanned`/`total` in [`ScanProgress`]
@@ -224,7 +224,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn scan_options_from_version_1_1_0_default_online_lookups_on() {
+    fn scan_options_from_version_1_1_0_default_online_lookups_off() {
         let legacy = r#"{
             "interface_name":"en0",
             "subnet":"192.168.1.0/24",
@@ -234,7 +234,15 @@ mod tests {
             "max_hosts":254
         }"#;
         let options: ScanOptions = serde_json::from_str(legacy).expect("legacy options parse");
-        assert!(options.online_lookups);
+        assert!(!options.online_lookups);
+        let mut other = options.clone();
+        other.custom_addresses = Some("192.168.1.4".into());
+        assert!(options.same_network(&other));
+        other.interface_name = "en7".into();
+        assert!(!options.same_network(&other));
+        other.interface_name.clone_from(&options.interface_name);
+        other.subnet = Some("10.0.0.0/24".into());
+        assert!(!options.same_network(&other));
     }
 
     #[test]

@@ -21,16 +21,23 @@ async function fresh() {
   return await import('./privacySettings');
 }
 
-it('defaults both choices to on, including missing or unknown values', async () => {
+it('requires explicit maker consent and defaults updates to on only for a missing key', async () => {
   const settings = await fresh();
-  expect(get(settings.lookUpMakersOnline)).toBe(true);
+  expect(get(settings.lookUpMakersOnline)).toBe(false);
   expect(get(settings.checkUpdatesAutomatically)).toBe(true);
 
   localStorage.setItem('lantenna.lookUpMakersOnline', 'garbage');
   localStorage.setItem('lantenna.checkUpdatesAutomatically', '');
   const again = await fresh();
-  expect(get(again.lookUpMakersOnline)).toBe(true);
-  expect(get(again.checkUpdatesAutomatically)).toBe(true);
+  expect(get(again.lookUpMakersOnline)).toBe(false);
+  expect(get(again.checkUpdatesAutomatically)).toBe(false);
+});
+
+it('does not contact either service if saved choices are unreadable', async () => {
+  restoreStorage = refuseStorage({ getItem: new DOMException('denied', 'SecurityError') });
+  const settings = await fresh();
+  expect(get(settings.lookUpMakersOnline)).toBe(false);
+  expect(get(settings.checkUpdatesAutomatically)).toBe(false);
 });
 
 it('remembers an off choice across module reloads', async () => {
@@ -53,7 +60,7 @@ it('turns back on and warns but does not throw when storage is full', async () =
 
   const quota = new DOMException('full', 'QuotaExceededError');
   restoreStorage = refuseStorage({ setItem: quota });
-  expect(() => settings.setLookUpMakersOnline(false)).not.toThrow();
+  expect(settings.setLookUpMakersOnline(false)).toBe(false);
   expect(get(settings.lookUpMakersOnline)).toBe(false);
   expect(warn).toHaveBeenCalledWith('Lantenna couldn’t save lantenna.lookUpMakersOnline:', quota);
 });

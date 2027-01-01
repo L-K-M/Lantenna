@@ -71,6 +71,13 @@ import {
 } from '#lib/util/privacySettings.ts';
 import { FIND_FIELD_ID, hostedWindow } from './views';
 
+function privacySaveFailed(): void {
+  void stopAlert(
+    'Lantenna couldn’t save this setting.',
+    'Your choice applies until you quit. Check this setting again when you reopen Lantenna.'
+  );
+}
+
 export type CommandId =
   | 'app.about'
   | 'app.checkUpdates'
@@ -289,7 +296,7 @@ function describeIgnoringModal(ref: CommandRef, ctx: CommandContext, place: Comm
     case 'file.close':
       return { title: 'Close Window', enabled: true, key: 'W' };
     case 'file.saveReport':
-      return { title: 'Save Network Survey', enabled: ctx.model.rows.length > 0, key: 'S' };
+      return { title: 'Save Network Survey…', enabled: !store.scanning && ctx.model.rows.length > 0, key: 'S' };
 
     case 'edit.undo':
       return { title: 'Undo', enabled: ctx.focus === 'text', key: 'Z' };
@@ -359,7 +366,7 @@ function describeIgnoringModal(ref: CommandRef, ctx: CommandContext, place: Comm
       return { title, enabled: !store.scanning, checked: store.scanApproach === ref.arg };
     }
     case 'scan.custom':
-      return { title: 'Custom Scan…', enabled: !store.scanning && !store.loading };
+      return { title: 'Custom Scan…', enabled: !store.scanning && !store.loading && !ctx.progress.hostScanProgress?.running };
     case 'scan.lookUpMakers':
       return {
         title: 'Look Up Makers Online',
@@ -382,7 +389,7 @@ function describeIgnoringModal(ref: CommandRef, ctx: CommandContext, place: Comm
     case 'host.toggleHidden':
       return { title: row?.hidden ? 'Show Host' : 'Hide Host', enabled: row !== null };
     case 'host.deepScan':
-      return { title: 'Deep Scan', enabled: row !== null && !ctx.progress.hostScanProgress?.running, key: 'D' };
+      return { title: 'Deep Scan', enabled: row !== null && !store.scanning && !ctx.progress.hostScanProgress?.running, key: 'D' };
     case 'host.wake':
       return {
         title: 'Wake',
@@ -455,7 +462,7 @@ export function run(ref: CommandRef): void {
       void checkForUpdatesNow();
       return;
     case 'app.checkUpdatesAutomatically':
-      setCheckUpdatesAutomatically(!ctx.checkUpdatesAutomatically);
+      if (!setCheckUpdatesAutomatically(!ctx.checkUpdatesAutomatically)) privacySaveFailed();
       return;
     case 'app.quit':
     case 'file.close':
@@ -528,7 +535,7 @@ export function run(ref: CommandRef): void {
       openCustomScanDialog();
       return;
     case 'scan.lookUpMakers':
-      setLookUpMakersOnline(!ctx.lookUpMakersOnline);
+      if (!setLookUpMakersOnline(!ctx.lookUpMakersOnline)) privacySaveFailed();
       return;
     case 'scan.sound':
       ui.setSound(!ctx.ui.sound);

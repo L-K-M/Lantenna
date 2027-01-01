@@ -15,7 +15,7 @@ use std::panic::AssertUnwindSafe;
 use std::str::FromStr;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc,
+    Arc, Mutex,
 };
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, State};
@@ -25,106 +25,55 @@ pub struct AppState {
     pub scan_manager: Arc<ScanManager>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScanKind {
+    Network,
+    Host,
+}
+
+// Both commands update the same result. Keep the kind and cancellation
+// token together so a late stop cannot cancel the next scan.
 pub struct ScanManager {
-    running: AtomicBool,
-    cancel_flag: Arc<AtomicBool>,
-    host_running: AtomicBool,
-    host_cancel_flag: Arc<AtomicBool>,
+    active: Mutex<Option<(ScanKind, Arc<AtomicBool>)>>,
 }
 
 impl ScanManager {
     pub fn new() -> Self {
         Self {
-            running: AtomicBool::new(false),
-            cancel_flag: Arc::new(AtomicBool::new(false)),
-            host_running: AtomicBool::new(false),
-            host_cancel_flag: Arc::new(AtomicBool::new(false)),
+            active: Mutex::new(None),
         }
     }
 
-    pub fn start(&self) -> bool {
-        if self
-            .running
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_ok()
-        {
-            self.cancel_flag.store(false, Ordering::SeqCst);
-            true
-        } else {
-            false
+    fn start(self: &Arc<Self>, kind: ScanKind) -> Option<ScanRunGuard> {
+        let mut active = self.active.lock().unwrap();
+        if active.is_some() {
+            return None;
         }
+        let token = Arc::new(AtomicBool::new(false));
+        *active = Some((kind, token.clone()));
+        Some(ScanRunGuard {
+            manager: self.clone(),
+            token,
+        })
     }
 
-    pub fn finish(&self) {
-        self.running.store(false, Ordering::SeqCst);
-        self.cancel_flag.store(false, Ordering::SeqCst);
-    }
-
-    pub fn cancel(&self) {
-        self.cancel_flag.store(true, Ordering::SeqCst);
-    }
-
-    pub fn is_running(&self) -> bool {
-        self.running.load(Ordering::SeqCst)
-    }
-
-    pub fn cancel_token(&self) -> Arc<AtomicBool> {
-        self.cancel_flag.clone()
-    }
-
-    /// Starts a single-host scan and returns its cancel flag, or `None` if a
-    /// single-host scan is already running.
-    pub fn start_host_scan(&self) -> Option<Arc<AtomicBool>> {
-        self.host_running
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .ok()?;
-        self.host_cancel_flag.store(false, Ordering::SeqCst);
-        Some(self.host_cancel_flag.clone())
-    }
-
-    pub fn finish_host_scan(&self) {
-        // Clear the flag before releasing the slot, so a scan that starts in
-        // between cannot have its stop flag cleared by the finishing scan.
-        self.host_cancel_flag.store(false, Ordering::SeqCst);
-        self.host_running.store(false, Ordering::SeqCst);
-    }
-
-    pub fn cancel_host_scan(&self) {
-        if self.host_running.load(Ordering::SeqCst) {
-            self.host_cancel_flag.store(true, Ordering::SeqCst);
+    fn cancel(&self, kind: ScanKind) {
+        if let Some((running, token)) = &*self.active.lock().unwrap() {
+            if *running == kind {
+                token.store(true, Ordering::SeqCst);
+            }
         }
     }
 }
 
-/// Marks the scan manager idle when dropped, so a scan task that ends in any
-/// way, including a panic, never leaves "A scan is already running" stuck.
-struct ScanRunGuard(Arc<ScanManager>);
-
-impl ScanRunGuard {
-    fn new(manager: Arc<ScanManager>) -> Self {
-        Self(manager)
-    }
+struct ScanRunGuard {
+    manager: Arc<ScanManager>,
+    token: Arc<AtomicBool>,
 }
 
 impl Drop for ScanRunGuard {
     fn drop(&mut self) {
-        self.0.finish();
-    }
-}
-
-/// Marks the single-host scan idle when dropped, including on panic or
-/// cancellation.
-struct HostScanGuard(Arc<ScanManager>);
-
-impl HostScanGuard {
-    fn new(manager: Arc<ScanManager>) -> Self {
-        Self(manager)
-    }
-}
-
-impl Drop for HostScanGuard {
-    fn drop(&mut self) {
-        self.0.finish_host_scan();
+        *self.manager.active.lock().unwrap() = None;
     }
 }
 
@@ -231,19 +180,15 @@ pub async fn start_scan(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    if !state.scan_manager.start() {
+    let Some(running) = state.scan_manager.start(ScanKind::Network) else {
         return Err("A scan is already running".to_string());
-    }
-
+    };
     let storage = state.storage.clone();
-    let scan_manager = state.scan_manager.clone();
 
     tauri::async_runtime::spawn(async move {
-        let _running = ScanRunGuard::new(scan_manager.clone());
-
         let outcome = AssertUnwindSafe(scan_and_enrich(
             options,
-            scan_manager.cancel_token(),
+            running.token.clone(),
             &app,
             storage.clone(),
         ))
@@ -263,7 +208,9 @@ pub async fn start_scan(
                     let mut stored = scan_result.clone();
                     stored.hosts = custom_scan::merge_hosts_with_previous_scan(
                         &scan_result.hosts,
-                        previous.as_ref(),
+                        previous
+                            .as_ref()
+                            .filter(|old| old.options.same_network(&scan_result.options)),
                         &scan_result.target_ips,
                     );
                     stored
@@ -296,15 +243,13 @@ pub async fn start_scan(
 
 #[tauri::command]
 pub async fn cancel_scan(state: State<'_, AppState>) -> Result<(), String> {
-    if state.scan_manager.is_running() {
-        state.scan_manager.cancel();
-    }
+    state.scan_manager.cancel(ScanKind::Network);
     Ok(())
 }
 
 #[tauri::command]
 pub async fn cancel_host_scan(state: State<'_, AppState>) -> Result<(), String> {
-    state.scan_manager.cancel_host_scan();
+    state.scan_manager.cancel(ScanKind::Host);
     Ok(())
 }
 
@@ -324,12 +269,12 @@ pub async fn scan_host_ports(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Host, String> {
-    let Some(cancel_flag) = state.scan_manager.start_host_scan() else {
-        return Err("A deep scan is already running".to_string());
+    let Some(running) = state.scan_manager.start(ScanKind::Host) else {
+        return Err("A scan is already running".to_string());
     };
-    let _running = HostScanGuard::new(state.scan_manager.clone());
+    let cancel_flag = running.token.clone();
 
-    let online_lookups = online_lookups.unwrap_or(true);
+    let online_lookups = online_lookups.unwrap_or(false);
     let timeout_ms = match profile {
         PortProfile::Quick => 220,
         PortProfile::Standard => 280,
@@ -342,7 +287,7 @@ pub async fn scan_host_ports(
     let mut last_emitted_scanned = 0usize;
     let mut last_emit_at = Instant::now() - Duration::from_millis(250);
     let mut last_scanned = 0usize;
-    let mut last_total = 0usize;
+    let mut last_total = scanner::ports_for_profile(&profile).len();
     let mut last_found = 0usize;
 
     let outcome = scanner::scan_single_host_with_cancel(
@@ -396,7 +341,7 @@ pub async fn scan_host_ports(
                 ScanProgress {
                     phase: ScanPhase::Ports,
                     scanned: last_scanned,
-                    total: last_total.max(1),
+                    total: last_total,
                     found: last_found,
                     running: false,
                     current_ip: Some(target_ip),
@@ -419,9 +364,9 @@ pub async fn scan_host_ports(
         scanner::enrich_host_with_cache(host, state.storage.clone(), online_lookups).await
     };
     let (scanned, total) = if cancelled {
-        (last_scanned, last_total.max(1))
+        (last_scanned, last_total)
     } else {
-        let total = last_total.max(1);
+        let total = last_total;
         (total, total)
     };
 
@@ -443,7 +388,7 @@ pub async fn scan_host_ports(
 }
 
 #[tauri::command]
-pub async fn save_network_report(html: String) -> Result<String, String> {
+pub async fn save_network_report(html: String) -> Result<Option<String>, String> {
     tauri::async_runtime::spawn_blocking(move || crate::report::save_report(&html))
         .await
         .map_err(|error| error.to_string())?
@@ -551,46 +496,33 @@ mod tests {
     }
 
     #[test]
-    fn scan_run_guard_releases_manager_when_scan_panics() {
+    fn network_and_deep_scans_share_one_slot() {
         let manager = Arc::new(ScanManager::new());
-        assert!(manager.start());
-
-        let guarded = manager.clone();
-        let outcome = catch_unwind(AssertUnwindSafe(move || {
-            let _running = ScanRunGuard::new(guarded);
-            panic!("simulated scanner crash");
-        }));
-
-        assert!(outcome.is_err());
-        assert!(!manager.is_running());
-        assert!(
-            manager.start(),
-            "a new scan must be able to start after a crash"
-        );
+        let network = manager.start(ScanKind::Network).unwrap();
+        assert!(manager.start(ScanKind::Host).is_none());
+        drop(network);
+        let host = manager.start(ScanKind::Host).unwrap();
+        assert!(manager.start(ScanKind::Network).is_none());
+        manager.cancel(ScanKind::Network);
+        assert!(!host.token.load(Ordering::SeqCst));
+        drop(host);
+        assert!(manager.start(ScanKind::Network).is_some());
     }
 
     #[test]
-    fn host_scan_guard_releases_the_slot_and_cancel_is_per_host_scan() {
-        let manager = Arc::new(ScanManager::new());
-
-        let first = manager.start_host_scan().expect("first host scan starts");
-        assert!(manager.start_host_scan().is_none());
-        manager.cancel_host_scan();
-        assert!(first.load(Ordering::SeqCst));
-
-        let guarded = manager.clone();
-        let outcome = catch_unwind(AssertUnwindSafe(move || {
-            let _running = HostScanGuard::new(guarded);
-            panic!("simulated deep scan crash");
-        }));
-        assert!(outcome.is_err());
-
-        let second = manager
-            .start_host_scan()
-            .expect("slot released after crash");
-        assert!(
-            !second.load(Ordering::SeqCst),
-            "a new host scan starts fresh"
-        );
+    fn scan_run_guard_releases_manager_when_scan_panics() {
+        for kind in [ScanKind::Network, ScanKind::Host] {
+            let manager = Arc::new(ScanManager::new());
+            let outcome = catch_unwind(AssertUnwindSafe(|| {
+                let guard = manager.start(kind).unwrap();
+                assert!(manager.start(kind).is_none());
+                manager.cancel(kind);
+                assert!(guard.token.load(Ordering::SeqCst));
+                panic!("simulated scanner crash");
+            }));
+            assert!(outcome.is_err());
+            let next = manager.start(kind).expect("slot released after crash");
+            assert!(!next.token.load(Ordering::SeqCst));
+        }
     }
 }

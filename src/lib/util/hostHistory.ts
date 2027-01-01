@@ -12,6 +12,7 @@
 import { get, writable } from 'svelte/store';
 import type { Host, PortProfile } from '#lib/types.ts';
 import { formatCount, formatLongDate } from './format.ts';
+import { ipIdentity, isIdentityKey, isIpv4, macIdentityForHost } from './deviceIdentity';
 import { scanStore } from './scanStore.ts';
 import { readJson, writeJson } from './storage.ts';
 
@@ -50,58 +51,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function isIpv4(value: unknown): value is string {
-  if (typeof value !== 'string') return false;
-  const parts = value.split('.');
-  return (
-    parts.length === 4 &&
-    parts.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255)
-  );
-}
-
-/** Uppercase colon-separated unicast MAC, or null. Locally administered
- * (randomised) addresses are valid identities. */
-function normalizeMac(mac: unknown): string | null {
-  if (typeof mac !== 'string') return null;
-  const parts = mac.trim().split(/[:-]/);
-  if (parts.length !== 6) return null;
-
-  const octets: number[] = [];
-  for (const part of parts) {
-    if (!/^[0-9a-f]{1,2}$/i.test(part)) return null;
-    octets.push(Number.parseInt(part, 16));
-  }
-  if (octets.every((octet) => octet === 0)) return null;
-  if ((octets[0] & 0x01) !== 0) return null;
-  return octets.map((octet) => octet.toString(16).toUpperCase().padStart(2, '0')).join(':');
-}
-
-function macIdentityForHost(host: Host | null | undefined): string | null {
-  const mac = normalizeMac(host?.fingerprint?.mac_address);
-  return mac ? `mac:${mac}` : null;
-}
-
-function isMacIdentity(value: unknown): value is string {
-  return typeof value === 'string' && value.startsWith('mac:') && normalizeMac(value.slice(4)) === value.slice(4);
-}
-
-function isIdentityKey(value: unknown): value is string {
-  if (typeof value !== 'string') return false;
-  if (value.startsWith('mac:')) return isMacIdentity(value);
-  if (value.startsWith('ip:')) return isIpv4(value.slice(3));
-  return false;
-}
-
-/** The address-only identity key. */
-export function ipIdentity(ip: string): string {
-  return `ip:${ip}`;
-}
+export { ipIdentity };
 
 export function historyIdentity(host: Host | null | undefined, fallbackIp = ''): string {
-  const mac = normalizeMac(host?.fingerprint?.mac_address);
-  if (mac) return `mac:${mac}`;
-  const ip = host?.ip || fallbackIp;
-  return `ip:${ip}`;
+  return macIdentityForHost(host) ?? ipIdentity(host?.ip || fallbackIp);
 }
 
 function portList(value: unknown): number[] {
@@ -197,7 +150,7 @@ export function parseHistoryDocument(value: unknown): HostHistoryDocument {
   const sharedMacs: string[] = [];
   if (Array.isArray(value.sharedMacs)) {
     for (const id of value.sharedMacs) {
-      if (isMacIdentity(id) && !sharedMacs.includes(id)) sharedMacs.push(id);
+      if (isIdentityKey(id) && id.startsWith('mac:') && !sharedMacs.includes(id)) sharedMacs.push(id);
     }
   }
   sharedMacs.sort();

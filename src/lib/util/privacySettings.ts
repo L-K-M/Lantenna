@@ -1,35 +1,21 @@
-// User choices for what leaves the computer: online maker lookups and the
-// automatic update check. Both default to on as before; turning one off
-// stops its network requests. Choices live in localStorage through
-// storage.ts, which never throws, so an unavailable or full store falls
-// back to the default and an older version simply ignores the keys.
-
 import { writable } from 'svelte/store';
 import { readString, writeString } from './storage';
 
 export const LOOK_UP_MAKERS_ONLINE_KEY = 'lantenna.lookUpMakersOnline';
 export const CHECK_UPDATES_AUTOMATICALLY_KEY = 'lantenna.checkUpdatesAutomatically';
 
-function readChoice(key: string): boolean {
-  // Absent, unreadable or unknown values mean the historical default: on.
-  return readString(key) !== 'off';
-}
+// Only a missing update setting opts in. An unreadable or corrupt preference
+// might mask an opt-out, so keep both services offline in that case.
+export const lookUpMakersOnline = writable(readString(LOOK_UP_MAKERS_ONLINE_KEY) === 'on');
+const updates = readString(CHECK_UPDATES_AUTOMATICALLY_KEY, 'off');
+export const checkUpdatesAutomatically = writable(updates === null || updates === 'on');
 
-function writeChoice(key: string, enabled: boolean): void {
-  writeString(key, enabled ? 'on' : 'off');
-}
-
-export const lookUpMakersOnline = writable<boolean>(readChoice(LOOK_UP_MAKERS_ONLINE_KEY));
-export const checkUpdatesAutomatically = writable<boolean>(
-  readChoice(CHECK_UPDATES_AUTOMATICALLY_KEY)
-);
-
-export function setLookUpMakersOnline(enabled: boolean): void {
-  writeChoice(LOOK_UP_MAKERS_ONLINE_KEY, enabled);
+export function setLookUpMakersOnline(enabled: boolean): boolean {
   lookUpMakersOnline.set(enabled);
+  return writeString(LOOK_UP_MAKERS_ONLINE_KEY, enabled ? 'on' : 'off');
 }
 
-export function setCheckUpdatesAutomatically(enabled: boolean): void {
-  writeChoice(CHECK_UPDATES_AUTOMATICALLY_KEY, enabled);
+export function setCheckUpdatesAutomatically(enabled: boolean): boolean {
   checkUpdatesAutomatically.set(enabled);
+  return writeString(CHECK_UPDATES_AUTOMATICALLY_KEY, enabled ? 'on' : 'off');
 }

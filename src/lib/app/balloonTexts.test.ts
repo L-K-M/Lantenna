@@ -32,7 +32,6 @@ it('describes every column header', () => {
   for (const id of COLUMN_IDS) expect(columnBalloon(id)).toMatch(/ column\n\nClick here to /);
   expect(columnBalloon('ip')).toContain('sort the list by IP address.');
   expect(columnBalloon('favorite')).toMatch(/^Favorites column/);
-  expect(columnBalloon('vendor')).toContain('looked up at maclookup.app, which gets the first half of the hardware address');
-  expect(columnBalloon('vendor')).toContain('Look Up Makers Online turns this off');
+  expect(columnBalloon('vendor')).toContain('maclookup.app identify unknown makers using the first half of the hardware address');
+  expect(columnBalloon('vendor')).toContain('Look Up Makers Online');
 });
-

@@ -127,6 +127,28 @@ it('reads as loading from launch until init settles', async () => {
   scanStore.destroy();
 });
 
+it('drops the last scan when destroyed while init is still loading', async () => {
+  let release: (value: ScanResult) => void = () => {};
+  answers = {
+    get_network_interfaces: [EN0],
+    get_scan_results: () =>
+      new Promise<ScanResult>((resolve) => {
+        release = resolve;
+      })
+  };
+  const { scanStore, events } = await freshStore();
+  const init = scanStore.init();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  scanStore.destroy();
+  release(result());
+  await init;
+
+  expect(get(scanStore).loading).toBe(true);
+  expect(localStorage.getItem('lantenna.selectedInterface')).toBeNull();
+  expect(events).toEqual([]);
+});
+
 it('reports a listener that fails to attach as an init failure', async () => {
   native.listen.mockRejectedValueOnce(new Error('event plugin unavailable'));
   const { scanStore, events } = await freshStore();
@@ -1113,7 +1135,7 @@ it('passes the online maker lookup choice to scans and deep scans', async () => 
 
   await scanStore.startScan();
   expect(native.invoke).toHaveBeenCalledWith('start_scan', {
-    options: expect.objectContaining({ online_lookups: true })
+    options: expect.objectContaining({ online_lookups: false })
   });
   emit('scan-complete', result());
 
@@ -1143,6 +1165,38 @@ it('passes the online maker lookup choice to scans and deep scans', async () => 
   });
   scanStore.destroy();
 });
+
+it('does not replace deep progress or launch a second scan in either direction', async () => {
+  answers = { get_network_interfaces: [EN0], get_scan_results: result() };
+  const { scanStore, scanProgress } = await freshStore();
+  await scanStore.init();
+  const deep = { phase: 'ports', scanned: 2, total: 8, found: 0, running: true, current_ip: '192.168.1.1' };
+  emit('host-scan-progress', deep);
+  await scanStore.startScan();
+  expect(get(scanProgress).hostScanProgress).toEqual(deep);
+  expect(get(scanStore).scanning).toBe(false);
+  emit('host-scan-progress', { ...deep, running: false });
+  await scanStore.startScan();
+  await scanStore.refreshHostPorts('192.168.1.1');
+  expect(native.invoke.mock.calls.filter(([cmd]) => cmd === 'start_scan')).toHaveLength(1);
+  expect(native.invoke.mock.calls.some(([cmd]) => cmd === 'scan_host_ports')).toBe(false);
+  scanStore.destroy();
+});
+
+it.each([{ interface_name: 'en7' }, { subnet: '10.0.0.0/24' }])(
+  'keeps no rows from a different network during a custom scan of %o', async (change) => {
+    answers = { get_network_interfaces: [EN0], get_scan_results: result() };
+    const { scanStore } = await freshStore();
+    await scanStore.init();
+    emit('scan-complete', result({
+      options: { ...result().options, ...change, custom_addresses: '10.0.0.2' },
+      hosts: [host('10.0.0.2')],
+      target_ips: ['10.0.0.2']
+    }));
+    expect(get(scanStore).hosts.map(h => h.ip)).toEqual(['10.0.0.2']);
+    scanStore.destroy();
+  }
+);
 
 it('sends custom scan text, remembers it, and restores it at launch', async () => {
   answers = { get_network_interfaces: [EN0], get_scan_results: null, start_scan: null };

@@ -29,8 +29,8 @@ page, file server, remote login or screen sharing.
   hides or shows it.
 - Click a star to make a host a favorite; the Favorites menu jumps to it.
 - Edit > Copy Host List copies the listed hosts as tab-separated text, CSV or
-  JSON. File > Save Network Survey (⌘S) writes a printable HTML report to
-  your Downloads folder.
+  JSON. File > Save Network Survey… (⌘S) lets you choose where to save a
+  printable HTML report.
 - Scan > Sound Effects plays a short ping when a new host appears during a
   scan and a chime when the scan finishes (off by default).
 - Help > Show Balloons explains every control.
@@ -58,8 +58,8 @@ Lantenna keeps its data on this computer only:
 
 ## What leaves your computer
 
-Two actions can contact the internet. Both are on by default and can be
-switched off in the menus.
+Online maker lookups are off by default. Automatic update checks are on.
+You can change both settings in the menus.
 
 - **Scan > Look Up Makers Online**: when a device's maker is not already in
   the built-in list or a cached answer, sends the first three octets (the
@@ -180,8 +180,8 @@ commands are also in its contextual menu.
 - **Lantenna** (on Linux the antenna at the left): About Lantenna…, and Check
   for Updates…, which asks GitHub for the latest release now. Check for
   Updates Automatically does that at every start.
-- **File**: Close Window (⌘W), and Save Network Survey (⌘S), which writes a
-  printable page to Downloads.
+- **File**: Close Window (⌘W), and Save Network Survey… (⌘S), which asks
+  where to save the printable page.
 - **Edit**: Undo, Cut, Copy, Paste and Select All in text fields. With the
   list focused, Copy (⌘C) copies the selected host's IP address. Copy IP
   Address, Copy Host Name, Copy Detected Name and Copy MAC Address copy that

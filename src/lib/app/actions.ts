@@ -23,7 +23,7 @@ import { errorMessage } from '#lib/util/errors.ts';
 import { formatClock } from '#lib/util/format.ts';
 import { hostMatchesQuery } from '#lib/util/hostSearch.ts';
 import { primaryPortTarget } from '#lib/util/portTargets.ts';
-import { findInterfaceByKey, scanStore } from '#lib/util/scanStore.ts';
+import { scanStore } from '#lib/util/scanStore.ts';
 import { explainError } from './errorText';
 import { hostListCsv, hostListJson, hostListTsv, networkSurveyHtml, type SurveyMeta } from './export';
 import { clearHostNote, noteAlert, setHostNote, stopAlert } from './feedback';
@@ -176,27 +176,29 @@ export async function copyHostListJson(): Promise<void> {
   await copyText(hostListJson(rows, Date.now()));
 }
 
-function surveyMeta(): SurveyMeta {
+function surveyMeta(rows: readonly HostRow[]): SurveyMeta {
   const store = get(scanStore);
-  const interfaces = Array.isArray(store.interfaces) ? store.interfaces : [];
-  const iface = findInterfaceByKey(interfaces, store.selectedInterface ?? null);
+  const network = store.lastScanNetwork;
+  const seen = new Set(store.lastScanHostIps ?? []);
   return {
     generatedAt: new Date().toISOString(),
-    interfaceName: iface?.name ?? null,
-    subnet: iface?.subnet ?? null,
+    interfaceName: network?.interfaceName ?? null,
+    subnet: network?.subnet ?? null,
+    addresses: network?.addresses,
+    retained: rows.some(row => !seen.has(row.ip)),
     lastScanAt: store.lastScanAt ?? null,
     cancelled: Boolean(store.lastScanCancelled)
   };
 }
 
-/** File > Save Network Survey: writes a printable HTML report to the
- * Downloads folder and tells the reader where it went. */
+/** File > Save Network Survey… */
 export async function saveNetworkSurvey(): Promise<void> {
   const rows = exportRows();
   if (rows.length === 0) return;
 
   try {
-    const path = await TauriService.saveNetworkReport(networkSurveyHtml(rows, surveyMeta()));
+    const path = await TauriService.saveNetworkReport(networkSurveyHtml(rows, surveyMeta(rows)));
+    if (path === null) return;
     void noteAlert({
       message: 'Network survey saved.',
       explanation: `Saved to ${path}.\nOpen the file in a web browser to print it.`

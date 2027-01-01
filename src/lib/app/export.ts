@@ -116,6 +116,8 @@ export interface SurveyMeta {
   /** ISO 8601 time the report was made. */
   readonly generatedAt: string;
   readonly interfaceName: string | null;
+  readonly addresses?: string;
+  readonly retained?: boolean;
   readonly subnet: string | null;
   /** When the displayed scan finished, or null if none is recorded. */
   readonly lastScanAt: string | null;
@@ -165,7 +167,7 @@ export function networkSurveyHtml(rows: readonly HostRow[], meta: SurveyMeta): s
   const interfaceLine =
     meta.interfaceName !== null && meta.subnet !== null
       ? `${meta.interfaceName} (${meta.subnet})`
-      : meta.subnet ?? '--';
+      : meta.interfaceName ?? meta.subnet ?? '--';
   const generated = htmlDate(meta.generatedAt);
   const lastScan = meta.lastScanAt ? `${htmlDate(meta.lastScanAt)}${meta.cancelled ? ' (stopped early)' : ''}` : '--';
 
@@ -285,6 +287,8 @@ export function networkSurveyHtml(rows: readonly HostRow[], meta: SurveyMeta): s
   <div class="rule">${RULE}</div>
   <div class="meta">
     <div>Network: ${htmlCell(interfaceLine)}</div>
+    ${meta.addresses ? `<div>Addresses: ${htmlCell(meta.addresses)}</div>` : ''}
+    ${meta.retained ? '<div>Includes hosts from earlier scans.</div>' : ''}
     <div>Generated: ${generated}</div>
     <div>Last scan: ${lastScan}</div>
     <div>Hosts: ${rows.length}</div>

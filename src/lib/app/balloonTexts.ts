@@ -89,7 +89,7 @@ export function columnBalloon(column: ColumnId): string {
       : '';
   const online =
     column === 'vendor'
-      ? ' Makers that are not in the built-in list are looked up at maclookup.app, which gets the first half of the hardware address. Scan > Look Up Makers Online turns this off.'
+      ? ' Scan > Look Up Makers Online lets maclookup.app identify unknown makers using the first half of the hardware address.'
       : '';
   return `${title} column\n\nClick here to sort the list by ${words}.${extra} To reverse the order, click the sort order button above the scroll bar.${online}`;
 }
@@ -169,4 +169,3 @@ export function openBalloon(dimmedFor: 'noTarget' | null): string {
     dimmedFor === 'noTarget' ? 'Not available because this host offers no service Lantenna can open.' : null
   );
 }
-

@@ -58,6 +58,8 @@ export interface ScanStoreState {
   lastScanProfile?: PortProfile | null;
   /** Custom addresses/ports set in the dialog; absent means defaults. */
   customScan?: CustomScanState | null;
+  /** Scope of the rows, independent of the controls for the next scan. */
+  lastScanNetwork?: { interfaceName: string; subnet: string | null; addresses: string } | null;
   /** Target key of the last completed scan, for the custom-scan header. */
   lastScanTarget?: string | null;
   /** Addresses that last scan found (not the rows kept from outside its range). */
@@ -453,6 +455,14 @@ function uniqueSortedIps(ips: string[]): string[] {
   return sortIps(Array.from(new Set(ips)));
 }
 
+function scanNetwork({ options }: ScanResult) {
+  return {
+    interfaceName: options.interface_name,
+    subnet: options.subnet ?? null,
+    addresses: options.custom_addresses?.trim() ?? ''
+  };
+}
+
 export function scanTargetKey(
   interfaceName: string,
   subnet?: string | null,
@@ -747,8 +757,10 @@ function createScanStore() {
             ? completedHostIps.filter((ip) => !activeBaselineIps.has(ip))
             : [];
 
-          const custom = (event.payload.options.custom_addresses ?? '').trim() !== '';
-          const keptHosts = custom
+          const network = scanNetwork(event.payload);
+          const sameNetwork = state.lastScanNetwork?.interfaceName === network.interfaceName
+            && state.lastScanNetwork.subnet === network.subnet;
+          const keptHosts = network.addresses && sameNetwork
             ? keepCustomScanHosts(
                 state.hosts,
                 scannedHosts,
@@ -769,6 +781,7 @@ function createScanStore() {
               lastScanAt: event.payload.completed_at,
               lastScanCancelled: wasCancelled,
               lastScanProfile: event.payload.options.port_profile,
+              lastScanNetwork: network,
               lastScanTarget: completedTarget,
               lastScanHostIps: completedHostIps,
               lastScanExtraPorts: (event.payload.options.custom_ports ?? '').trim(),
@@ -898,6 +911,7 @@ function createScanStore() {
               lastScanAt: previous?.completed_at || state.lastScanAt,
               lastScanCancelled: previous?.completed_at ? previous.cancelled : state.lastScanCancelled,
               lastScanProfile: previous?.options.port_profile ?? state.lastScanProfile ?? null,
+              lastScanNetwork: previous ? scanNetwork(previous) : null,
               lastScanTarget: latestScanTarget,
               lastScanHostIps: previousScanHostIps ?? state.lastScanHostIps ?? null,
               lastScanExtraPorts: (previous?.options.custom_ports ?? '').trim(),
@@ -1047,6 +1061,7 @@ function createScanStore() {
       update((state) => ({ ...state, error: null }));
     },
     startScan: async () => {
+      if (currentState.scanning || currentProgress.hostScanProgress?.running) return;
       const selectedInterface = findInterfaceByKey(currentState.interfaces, currentState.selectedInterface);
 
       if (!selectedInterface) {
@@ -1165,7 +1180,7 @@ function createScanStore() {
       }
     },
     refreshHostPorts: async (ip: string, profile: PortProfile = 'deep') => {
-      if (currentProgress.hostScanProgress?.running) {
+      if (currentState.scanning || currentProgress.hostScanProgress?.running) {
         scanEvents.emit({ type: 'deep-scan-busy', ip });
         return;
       }

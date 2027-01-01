@@ -359,7 +359,11 @@ describe('copying', () => {
   it('saves the printable network survey and reports its path', async () => {
     (hostModel as Writable<Partial<HostModel>>).set({ rows: exportRows() });
     const en0 = { name: 'en0', ip: '192.168.1.23', cidr: 24, subnet: '192.168.1.0/24', host_count: 254, is_default_route: true };
-    setStore({ interfaces: [en0], selectedInterface: 'en0|192.168.1.23' });
+    setStore({
+      interfaces: [en0], selectedInterface: 'en0|192.168.1.23',
+      lastScanNetwork: { interfaceName: 'en7', subnet: '10.0.0.0/24', addresses: '10.0.0.1-4' },
+      lastScanHostIps: ['10.0.0.1']
+    });
     native.invoke.mockResolvedValueOnce('/Users/example/Downloads/Lantenna Network Survey.html');
 
     await actions.saveNetworkSurvey();
@@ -368,13 +372,23 @@ describe('copying', () => {
     expect(command).toBe('save_network_report');
     const html = (args as { html: string }).html;
     expect(html).toContain('<!doctype html>');
-    expect(html).toContain('en0 (192.168.1.0/24)');
+    expect(html).toContain('en7 (10.0.0.0/24)');
+    expect(html).toContain('10.0.0.1-4');
+    expect(html).toContain('earlier scans');
     expect(html).toContain('studio mac');
     expect(feedback.noteAlert).toHaveBeenCalledWith({
       message: 'Network survey saved.',
       explanation:
         'Saved to /Users/example/Downloads/Lantenna Network Survey.html.\nOpen the file in a web browser to print it.'
     });
+  });
+
+  it('stays quiet when the save panel is cancelled', async () => {
+    (hostModel as Writable<Partial<HostModel>>).set({ rows: exportRows() });
+    native.invoke.mockResolvedValueOnce(null);
+    await actions.saveNetworkSurvey();
+    expect(feedback.noteAlert).not.toHaveBeenCalled();
+    expect(feedback.stopAlert).not.toHaveBeenCalled();
   });
 
   it('reports a failed save in a stop alert', async () => {
