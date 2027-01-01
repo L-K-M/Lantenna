@@ -67,7 +67,9 @@ const NORMAL_ORDER: Readonly<Record<ColumnId, Compare>> = {
   // Most first, as the Finder's Size column puts the largest first.
   ports: (a, b) => b.portCount - a.portCount,
   // Newest first, as the Finder's date columns; unknown dates (0) last.
-  lastSeen: (a, b) => b.lastSeenMs - a.lastSeenMs
+  lastSeen: (a, b) => b.lastSeenMs - a.lastSeenMs,
+  // Hosts with hints worth a look first.
+  caution: (a, b) => b.cautions.length - a.cautions.length
 };
 
 const COLUMNS: readonly string[] = COLUMN_IDS;

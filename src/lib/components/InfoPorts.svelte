@@ -63,6 +63,25 @@
     return sort.order === 'reversed' ? sorted.reverse() : sorted;
   }
 
+  /** The port list's columns: the full widths at the normal inspector
+   * width, and widths that fit the 252px inspector at narrow widths
+   * (the page's 1000px breakpoint). */
+  export function portColumns(narrow: boolean): readonly ListViewColumn[] {
+    return narrow
+      ? [
+          { id: 'port', title: 'Port', width: 38, align: 'right', sort: 'ascending' },
+          { id: 'service', title: 'Service', width: 64, sort: 'ascending' },
+          { id: 'opens', title: 'Opens', width: 40 },
+          { id: 'banner', title: 'Banner', width: 43, grow: 1 }
+        ]
+      : [
+          { id: 'port', title: 'Port', width: 44, align: 'right', sort: 'ascending' },
+          { id: 'service', title: 'Service', width: 80, sort: 'ascending' },
+          { id: 'opens', title: 'Opens', width: 50 },
+          { id: 'banner', title: 'Banner', width: 60, grow: 1 }
+        ];
+  }
+
   /** The caption's three lines (2.7), or the prompt without a port. */
   export function portCaption(p: PortRow | null): readonly string[] {
     if (!p) return ['Select a port to see its banner.'];
@@ -82,19 +101,16 @@
   import { PORTS_BALLOON } from '#lib/app/balloonTexts.ts';
   import { AREA_TIP, pressOnceOnReturn } from '#lib/osm/actions.ts';
   import type { HostRow } from '#lib/app/hostModel.ts';
+  import { NARROW_WINDOW_QUERY } from '#lib/app/layout.ts';
   import { scanProgress } from '#lib/util/scanStore.ts';
 
   let { row }: { row: HostRow | null } = $props();
 
-  const COLUMNS: readonly ListViewColumn[] = [
-    { id: 'port', title: 'Port', width: 44, align: 'right', sort: 'ascending' },
-    { id: 'service', title: 'Service', width: 80, sort: 'ascending' },
-    { id: 'opens', title: 'Opens', width: 50 },
-    { id: 'banner', title: 'Banner', width: 60, grow: 1 }
-  ];
-
   let listHost: HTMLDivElement;
   let list: OsmiumListView<PortRow> | null = null;
+  let help: ReturnType<typeof attachBalloon> | null = null;
+  let media: MediaQueryList | null = null;
+  let narrow = false;
   /** The sort the reader picked; kept from host to host. */
   let sort: ListViewSort = { column: 'port', order: 'normal' };
   /** Whose ports the list shows, so a new host starts unselected. */
@@ -143,10 +159,12 @@
     list.setLoading(loading && next.length === 0 ? 'loading' : 'loaded');
   }
 
-  onMount(() => {
+  /** Mount (or remount after a breakpoint change) the Osmium list in
+   * the same host, keeping the chosen sort and selected port. */
+  function mountList(): void {
     list = mountListView<PortRow>(listHost, {
       label: 'Open ports',
-      columns: COLUMNS,
+      columns: portColumns(narrow),
       key: (p) => p.key,
       cell,
       highlight: 'row',
@@ -164,16 +182,37 @@
 
     const grid = listHost.querySelector<HTMLElement>('.osm-lv-grid');
     // The list's tip is a large area's (osm/actions.ts, AREA_TIP).
-    const help = grid ? attachBalloon(grid, { content: PORTS_BALLOON, trigger: 'balloon-help', ...AREA_TIP }) : null;
+    help = grid ? attachBalloon(grid, { content: PORTS_BALLOON, trigger: 'balloon-help', ...AREA_TIP }) : null;
     const sortButton = listHost.querySelector<HTMLElement>('.osm-lv-sortdir');
     if (sortButton) pressOnceOnReturn(sortButton);
 
     show(rows, row?.ip ?? null, scanning);
+    if (selectedKey !== null && rows.some((p) => p.key === selectedKey)) list.select(selectedKey, 'silent');
+  }
+
+  function destroyList(): void {
+    help?.detach();
+    help = null;
+    list?.destroy();
+    list = null;
+  }
+
+  function onBreakpoint(e: MediaQueryListEvent): void {
+    if (!list || e.matches === narrow) return;
+    narrow = e.matches;
+    destroyList();
+    mountList();
+  }
+
+  onMount(() => {
+    media = typeof window.matchMedia === 'function' ? window.matchMedia(NARROW_WINDOW_QUERY) : null;
+    narrow = media?.matches ?? false;
+    mountList();
+    media?.addEventListener('change', onBreakpoint);
 
     return () => {
-      help?.detach();
-      list?.destroy();
-      list = null;
+      media?.removeEventListener('change', onBreakpoint);
+      destroyList();
     };
   });
 

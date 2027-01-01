@@ -335,10 +335,21 @@
       return;
     }
 
+    if (e.key === ' ') {
+      // Space on its own is not a name's start (it would scroll the
+      // grid): it toggles the selected host's star, as in the list.
+      if (!typing()) {
+        e.preventDefault();
+        const ip = get(scanStore).selectedHostIp;
+        if (!e.repeat && ip !== null && rows.some((row) => row.ip === ip)) {
+          scanStore.toggleFavorite(ip);
+        }
+        return;
+      }
+    }
+
     if (e.key.length !== 1) return;
-    // Space on its own is not a name's start (it would scroll the grid).
     e.preventDefault();
-    if (e.key === ' ' && !typing()) return;
 
     typed = (typing() ? typed : '') + e.key.toLowerCase();
     typedAt = Date.now();

@@ -4,6 +4,7 @@
 import type { Host, NetworkInterface } from '#lib/types.ts';
 import type { ScanProgressState, ScanStoreState } from '#lib/util/scanStore.ts';
 import { getPortTarget, primaryPortTarget } from '#lib/util/portTargets.ts';
+import { hostCautions } from '#lib/util/hostSecurity.ts';
 import type { CommandContext } from './commands';
 import type { FocusKind } from './focus';
 import type { HostModel, HostRow } from './hostModel';
@@ -85,6 +86,7 @@ export function row(h: Host, over: Partial<HostRow> = {}): HostRow {
     stale: false,
     pending: false,
     isNew: false,
+    cautions: hostCautions(h),
     targets,
     primaryTarget: primaryPortTarget(h),
     ...over
@@ -121,6 +123,7 @@ export const IDLE_UI: UiState = {
   listSort: { column: 'favorite', order: 'normal' },
   columnWidths: null,
   balloons: 'hidden',
+  sound: false,
   active: true,
   shaded: false
 };
@@ -133,19 +136,24 @@ export const EMPTY_MODEL: HostModel = {
   selected: null,
   loading: false,
   loadingText: '',
-  emptyText: ''
+  emptyText: '',
+  welcome: false
 };
 
 export interface ContextParts {
   store?: Partial<ScanStoreState>;
+  lookUpMakersOnline?: boolean;
+  checkUpdatesAutomatically?: boolean;
   progress?: Partial<ScanProgressState>;
   ui?: Partial<UiState>;
   model?: Partial<HostModel>;
   focus?: FocusKind;
   modal?: boolean;
+  customScanOpen?: boolean;
   wakingIp?: string | null;
   textSelected?: boolean;
   platform?: Platform;
+  hasHostHistory?: boolean;
 }
 
 /** An idle Linux context with one interface and nothing selected, with
@@ -154,15 +162,19 @@ export function context(parts: ContextParts = {}): CommandContext {
   const ui = { ...IDLE_UI, ...parts.ui };
   return {
     store: { ...IDLE_STORE, ...parts.store },
+    lookUpMakersOnline: parts.lookUpMakersOnline ?? true,
+    checkUpdatesAutomatically: parts.checkUpdatesAutomatically ?? true,
     progress: { progress: null, hostScanProgress: null, ...parts.progress },
     ui,
     model: { ...EMPTY_MODEL, ...parts.model },
     focus: parts.focus ?? 'other',
     modal: parts.modal ?? false,
+    customScanOpen: parts.customScanOpen ?? false,
     wakingIp: parts.wakingIp ?? null,
     textSelected: parts.textSelected ?? false,
     shaded: ui.shaded,
-    platform: parts.platform ?? 'linux'
+    platform: parts.platform ?? 'linux',
+    hasHostHistory: parts.hasHostHistory ?? false
   };
 }
 

@@ -1,7 +1,8 @@
 // Owner: unit D (spec 8.4). The scaffold's cases for the shared wording
-// helpers; the locale-dependent parts are checked for shape only.
+// helpers; the long-date option is checked against en-US and de-CH.
 import { expect, it } from 'vitest';
 import {
+  reachableText,
   formatClock,
   formatCount,
   formatLongDate,
@@ -58,4 +59,58 @@ it('marks unknown dates with --', () => {
   const long = formatLongDate(new Date(2026, 8, 27, 15, 42).toISOString());
   expect(long).toContain('2026');
   expect(long).not.toMatch(ODD_SPACES);
+  expect(formatLongDate('garbage', { omitCurrentYear: true, now: new Date(2026, 0, 1), locale: 'en-US' })).toBe('--');
+});
+
+it('drops the current year for the narrow Last Seen, in the locale order', () => {
+  const iso = new Date(2026, 11, 30, 9, 37).toISOString();
+  const sameYear = new Date(2026, 5, 1, 12);
+
+  expect(formatLongDate(iso, { omitCurrentYear: true, now: sameYear, locale: 'en-US' })).toBe('Dec 30, 9:37 AM');
+  expect(formatLongDate(iso, { omitCurrentYear: true, now: sameYear, locale: 'de-CH' })).toBe('30.12., 09:37');
+  expect(formatLongDate(iso, { omitCurrentYear: false, now: sameYear, locale: 'en-US' })).toBe(
+    'Dec 30, 2026, 9:37 AM'
+  );
+  expect(formatLongDate(iso, { now: sameYear, locale: 'de-CH' })).toBe('30.12.2026, 09:37');
+});
+
+it('keeps the full date in another year even when omitting the current year', () => {
+  const iso = new Date(2026, 11, 30, 9, 37).toISOString();
+  const otherYear = new Date(2025, 11, 30, 9, 37);
+
+  expect(formatLongDate(iso, { omitCurrentYear: true, now: otherYear, locale: 'en-US' })).toBe(
+    'Dec 30, 2026, 9:37 AM'
+  );
+  expect(formatLongDate(iso, { omitCurrentYear: true, now: otherYear, locale: 'de-CH' })).toBe(
+    '30.12.2026, 09:37'
+  );
+  expect(formatLongDate(iso, { omitCurrentYear: true, now: new Date(2026, 0, 1), locale: 'en-US' })).toBe(
+    'Dec 30, 9:37 AM'
+  );
+});
+
+it('words reachability and its evidence without overstating it', () => {
+  const openPort = (port: number) => ({ port, state: 'open' as const, service: null, banner: null });
+  const base = { reachable: true, open_ports: [] };
+
+  expect(reachableText({ ...base, open_ports: [openPort(443)], discovered_via: { method: 'tcp', port: 443 } }, false)).toBe(
+    'Yes (port 443)'
+  );
+  expect(reachableText({ ...base, open_ports: [openPort(62078)], discovered_via: { method: 'tcp', port: 22 } }, false)).toBe(
+    'Yes (port 62078)'
+  );
+  expect(reachableText({ ...base, open_ports: [openPort(62078), openPort(80)], discovered_via: { method: 'arp' } }, false)).toBe(
+    'Yes (port 80)'
+  );
+  expect(reachableText({ ...base, discovered_via: { method: 'tcp', port: 21 } }, false)).toBe(
+    'Yes (no open port)'
+  );
+  expect(reachableText({ ...base, discovered_via: { method: 'tcp' } }, false)).toBe('Yes (no open port)');
+  expect(reachableText({ ...base, discovered_via: { method: 'ping' } }, false)).toBe('Yes (answered a ping)');
+  expect(reachableText({ ...base, discovered_via: { method: 'arp' } }, false)).toBe('Yes (no port answered)');
+  expect(reachableText({ ...base, open_ports: [openPort(80)] }, false)).toBe('Yes');
+  expect(reachableText({ ...base, reachable: false, discovered_via: { method: 'arp' } }, false)).toBe('No');
+  expect(reachableText({ ...base, reachable: false, discovered_via: { method: 'arp' } }, true)).toBe(
+    'No (not found in the last scan)'
+  );
 });

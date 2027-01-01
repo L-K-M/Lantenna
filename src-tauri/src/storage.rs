@@ -12,6 +12,10 @@ const FINGERBANK_CACHE_TTL_DAYS: i64 = 90;
 const FINGERBANK_NO_MATCH_TTL_DAYS: i64 = 7;
 const MAX_FINGERBANK_CACHE_ENTRIES: usize = 5000;
 const MAX_OUI_VENDOR_CACHE_ENTRIES: usize = 4096;
+/// Maclookup answers "unknown OUI" for most randomised and private blocks.
+/// Remember that for a week so those addresses are not looked up every scan.
+const OUI_VENDOR_MISS_TTL_DAYS: i64 = 7;
+const MAX_OUI_VENDOR_MISS_ENTRIES: usize = 4096;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -22,11 +26,19 @@ struct StoredData {
     // whole fingerprints froze heuristics that should follow the latest scan.
     fingerbank_cache: HashMap<String, FingerbankResult>,
     oui_vendor_cache: HashMap<String, String>,
+    // Timestamps live in separate maps so `oui_vendor_cache` keeps its plain
+    // string values: an older Lantenna opening this file still reads it.
+    oui_vendor_cache_seen: HashMap<String, String>,
+    oui_vendor_misses: HashMap<String, String>,
 }
 
 pub struct Storage {
     file_path: Option<PathBuf>,
     data: Mutex<StoredData>,
+}
+
+fn staging_path(path: &std::path::Path) -> PathBuf {
+    path.with_extension(format!("json.{}.tmp", std::process::id()))
 }
 
 impl Storage {
@@ -62,18 +74,31 @@ impl Storage {
         })
     }
 
-    fn save(&self) -> Result<()> {
+    pub fn save(&self) -> Result<()> {
         let Some(file_path) = &self.file_path else {
             return Ok(());
         };
 
-        let mut data = self.lock_data();
-        prune_stored_data(&mut data);
-        let json = serde_json::to_string_pretty(&*data).context("Failed to serialize scan data")?;
+        // Serialize snapshots within this process. Other processes use their
+        // own staging files, so the last rename always publishes a complete file.
+        static SAVE_LOCK: Mutex<()> = Mutex::new(());
+        let _write_guard = SAVE_LOCK.lock().unwrap_or_else(|poisoned| {
+            log::warn!("Storage save lock poisoned; continuing with inner value");
+            poisoned.into_inner()
+        });
 
-        let temp_path = file_path.with_extension("json.tmp");
-        fs::write(&temp_path, json).context("Failed to write temp scan file")?;
-        fs::rename(&temp_path, file_path).context("Failed to rename temp scan file")?;
+        let json = {
+            let mut data = self.lock_data();
+            prune_stored_data(&mut data);
+            serde_json::to_vec(&*data).context("Failed to serialize scan data")?
+        };
+
+        let temp_path = staging_path(file_path);
+        if let Err(error) = write_atomic(file_path, &temp_path, &json) {
+            // A partial temp file must not linger next to the real one.
+            let _ = fs::remove_file(&temp_path);
+            return Err(error);
+        }
 
         Ok(())
     }
@@ -83,11 +108,10 @@ impl Storage {
         Ok(data.latest_scan.clone())
     }
 
-    pub fn save_scan_result(&self, result: ScanResult) -> Result<()> {
+    /// Stores a completed scan in memory without touching the disk.
+    pub fn store_scan_result(&self, result: ScanResult) {
         let mut data = self.lock_data();
         data.latest_scan = Some(result);
-        drop(data);
-        self.save()
     }
 
     /// Returns the cached Fingerbank answer for a MAC address, if any.
@@ -106,29 +130,88 @@ impl Storage {
             data.fingerbank_cache.insert(mac, result);
         }
         prune_fingerbank_cache(&mut data.fingerbank_cache);
-        drop(data);
-
-        self.save()
+        Ok(())
     }
 
     pub fn get_cached_vendor(&self, oui: &str) -> Result<Option<String>> {
-        let data = self.lock_data();
-        Ok(data.oui_vendor_cache.get(oui).cloned())
+        let mut data = self.lock_data();
+        let vendor = data.oui_vendor_cache.get(oui).cloned();
+        if vendor.is_some() {
+            // Record the use in memory; the next save writes it with the rest.
+            data.oui_vendor_cache_seen
+                .insert(oui.to_string(), Utc::now().to_rfc3339());
+        }
+        Ok(vendor)
     }
 
-    pub fn cache_vendors(&self, entries: Vec<(String, String)>) -> Result<()> {
-        if entries.is_empty() {
+    /// True when maclookup recently answered that it does not know `oui`, so
+    /// the network lookup can be skipped until the entry expires.
+    pub fn is_known_unknown_vendor(&self, oui: &str) -> Result<bool> {
+        let mut data = self.lock_data();
+        let Some(fetched_at) = data.oui_vendor_misses.get(oui) else {
+            return Ok(false);
+        };
+        let fresh = parse_timestamp(fetched_at).is_some_and(|timestamp| {
+            timestamp >= Utc::now() - ChronoDuration::days(OUI_VENDOR_MISS_TTL_DAYS)
+        });
+        if !fresh {
+            data.oui_vendor_misses.remove(oui);
+        }
+        Ok(fresh)
+    }
+
+    /// Remembers positive maclookup answers and definitive "not found" answers
+    /// until the next save. A found vendor removes any remembered miss for that
+    /// OUI.
+    pub fn record_vendor_lookups(
+        &self,
+        found: Vec<(String, String)>,
+        misses: Vec<String>,
+    ) -> Result<()> {
+        if found.is_empty() && misses.is_empty() {
             return Ok(());
         }
 
+        let now = Utc::now().to_rfc3339();
         let mut data = self.lock_data();
-        for (oui, vendor) in entries {
-            data.oui_vendor_cache.insert(oui, vendor);
+        for (oui, vendor) in found {
+            data.oui_vendor_cache.insert(oui.clone(), vendor);
+            data.oui_vendor_cache_seen.insert(oui.clone(), now.clone());
+            data.oui_vendor_misses.remove(&oui);
         }
-        prune_oui_vendor_cache(&mut data.oui_vendor_cache);
-        drop(data);
-        self.save()
+        for oui in misses {
+            if !data.oui_vendor_cache.contains_key(&oui) {
+                data.oui_vendor_misses.insert(oui, now.clone());
+            }
+        }
+        prune_stored_data(&mut data);
+        Ok(())
     }
+}
+
+fn write_atomic(file_path: &PathBuf, temp_path: &PathBuf, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+
+    let mut file = fs::File::create(temp_path).context("Failed to create temp scan file")?;
+    file.write_all(bytes)
+        .context("Failed to write temp scan file")?;
+    file.sync_all().context("Failed to sync temp scan file")?;
+    drop(file);
+
+    fs::rename(temp_path, file_path).context("Failed to rename temp scan file")?;
+
+    if let Some(parent) = file_path.parent() {
+        match fs::File::open(parent) {
+            Ok(directory) => {
+                if let Err(error) = directory.sync_all() {
+                    log::warn!("Failed to sync scan data directory: {}", error);
+                }
+            }
+            Err(error) => log::warn!("Failed to open scan data directory for sync: {}", error),
+        }
+    }
+
+    Ok(())
 }
 
 fn load_stored_data(file_path: &PathBuf) -> StoredData {
@@ -181,9 +264,16 @@ fn quarantine_corrupt_scan_file(file_path: &PathBuf) -> Result<()> {
     }
 }
 
+fn parse_timestamp(value: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(value)
+        .ok()
+        .map(|timestamp| timestamp.with_timezone(&Utc))
+}
+
 fn prune_stored_data(data: &mut StoredData) {
     prune_fingerbank_cache(&mut data.fingerbank_cache);
-    prune_oui_vendor_cache(&mut data.oui_vendor_cache);
+    prune_oui_vendor_cache(&mut data.oui_vendor_cache, &mut data.oui_vendor_cache_seen);
+    prune_oui_vendor_misses(&mut data.oui_vendor_misses);
 }
 
 fn prune_fingerbank_cache(cache: &mut HashMap<String, FingerbankResult>) {
@@ -228,28 +318,73 @@ fn prune_fingerbank_cache(cache: &mut HashMap<String, FingerbankResult>) {
 }
 
 fn parse_fetched_at(result: &FingerbankResult) -> Option<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(&result.fetched_at)
-        .ok()
-        .map(|timestamp| timestamp.with_timezone(&Utc))
+    parse_timestamp(&result.fetched_at)
 }
 
-fn prune_oui_vendor_cache(cache: &mut HashMap<String, String>) {
+/// Drops the least recently inserted or used OUI vendors first. Entries from
+/// an older file without a timestamp count as oldest.
+fn prune_oui_vendor_cache(cache: &mut HashMap<String, String>, seen: &mut HashMap<String, String>) {
+    seen.retain(|key, _| cache.contains_key(key));
+
     if cache.len() <= MAX_OUI_VENDOR_CACHE_ENTRIES {
         return;
     }
 
     let overflow = cache.len().saturating_sub(MAX_OUI_VENDOR_CACHE_ENTRIES);
-    let mut keys = cache.keys().cloned().collect::<Vec<String>>();
-    keys.sort();
+    let mut ranked_keys = cache
+        .keys()
+        .map(|key| {
+            let rank = seen
+                .get(key)
+                .and_then(|value| parse_timestamp(value))
+                .map(|timestamp| timestamp.timestamp())
+                .unwrap_or(i64::MIN);
+            (key.clone(), rank)
+        })
+        .collect::<Vec<(String, i64)>>();
+    ranked_keys.sort_by(|(key_a, rank_a), (key_b, rank_b)| {
+        rank_a.cmp(rank_b).then_with(|| key_a.cmp(key_b))
+    });
 
-    for key in keys.into_iter().take(overflow) {
+    for (key, _) in ranked_keys.into_iter().take(overflow) {
         cache.remove(&key);
+        seen.remove(&key);
+    }
+}
+
+fn prune_oui_vendor_misses(misses: &mut HashMap<String, String>) {
+    let cutoff = Utc::now() - ChronoDuration::days(OUI_VENDOR_MISS_TTL_DAYS);
+    misses.retain(|_, fetched_at| {
+        parse_timestamp(fetched_at).is_some_and(|timestamp| timestamp >= cutoff)
+    });
+
+    if misses.len() <= MAX_OUI_VENDOR_MISS_ENTRIES {
+        return;
+    }
+
+    let overflow = misses.len().saturating_sub(MAX_OUI_VENDOR_MISS_ENTRIES);
+    let mut ranked_keys = misses
+        .iter()
+        .map(|(key, fetched_at)| {
+            let rank = parse_timestamp(fetched_at)
+                .map(|timestamp| timestamp.timestamp())
+                .unwrap_or(0);
+            (key.clone(), rank)
+        })
+        .collect::<Vec<(String, i64)>>();
+    ranked_keys.sort_by(|(key_a, rank_a), (key_b, rank_b)| {
+        rank_a.cmp(rank_b).then_with(|| key_a.cmp(key_b))
+    });
+
+    for (key, _) in ranked_keys.into_iter().take(overflow) {
+        misses.remove(&key);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::{DiscoveryEvidence, DiscoveryMethod};
 
     fn fingerbank_result_at(timestamp: DateTime<Utc>) -> FingerbankResult {
         FingerbankResult {
@@ -260,6 +395,228 @@ mod tests {
             confidence: None,
             fetched_at: timestamp.to_rfc3339(),
         }
+    }
+
+    fn scan_result(interface_name: &str) -> ScanResult {
+        serde_json::from_str(&format!(
+            r#"{{"started_at":"2026-09-27T13:00:00Z","completed_at":null,"cancelled":false,"hosts":[],"options":{{"interface_name":"{}","subnet":null,"port_profile":"quick","discovery_mode":"tcp","timeout_ms":null,"max_hosts":null}}}}"#,
+            interface_name
+        ))
+        .expect("fixture scan result")
+    }
+
+    fn save_scan(storage: &Storage, result: ScanResult) -> Result<()> {
+        storage.store_scan_result(result);
+        storage.save()
+    }
+
+    fn temp_path(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "lantenna-test-{}-{}-{}.json",
+            name,
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ))
+    }
+
+    #[test]
+    fn save_writes_compact_json_and_round_trips() {
+        let path = temp_path("roundtrip");
+        let storage = Storage {
+            file_path: Some(path.clone()),
+            data: Mutex::new(StoredData::default()),
+        };
+
+        save_scan(&storage, scan_result("en0")).expect("saves scan");
+
+        let text = fs::read_to_string(&path).expect("reads saved file");
+        assert!(!text.contains('\n'), "saved data is compact JSON");
+        assert!(!staging_path(&path).exists());
+
+        let loaded = Storage {
+            file_path: Some(path.clone()),
+            data: Mutex::new(load_stored_data(&path)),
+        };
+        let scan = loaded
+            .get_latest_scan()
+            .expect("reads storage")
+            .expect("has latest scan");
+        assert_eq!(scan.options.interface_name, "en0");
+
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn saving_does_not_replace_another_writers_staged_file() {
+        let path = temp_path("concurrent");
+        let other = path.with_extension("json.tmp");
+        fs::write(&other, b"other writer").unwrap();
+        let storage = Storage {
+            file_path: Some(path.clone()),
+            ..Storage::in_memory()
+        };
+        storage.save().unwrap();
+        let staged = fs::read(&other);
+        let _ = fs::remove_file(&other);
+        let _ = fs::remove_file(path);
+        assert_eq!(staged.unwrap(), b"other writer");
+    }
+
+    #[test]
+    fn a_failed_save_keeps_the_previous_file_and_cleans_the_temp_file() {
+        let path = temp_path("atomic");
+        let storage = Storage {
+            file_path: Some(path.clone()),
+            data: Mutex::new(StoredData::default()),
+        };
+        save_scan(&storage, scan_result("en0")).expect("initial save");
+
+        // A directory where the temp file belongs makes creating it fail.
+        let temp = staging_path(&path);
+        fs::create_dir(&temp).expect("blocks the temp file");
+        let error = save_scan(&storage, scan_result("eth0"));
+        assert!(error.is_err());
+
+        let loaded = load_stored_data(&path);
+        assert_eq!(
+            loaded
+                .latest_scan
+                .expect("old scan survives")
+                .options
+                .interface_name,
+            "en0"
+        );
+
+        let _ = fs::remove_dir(&temp);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn caching_entries_leaves_the_file_untouched_until_the_next_save() {
+        let path = temp_path("cache-memory");
+        let storage = Storage {
+            file_path: Some(path.clone()),
+            data: Mutex::new(StoredData::default()),
+        };
+        save_scan(&storage, scan_result("en0")).expect("initial save");
+        let before = fs::read_to_string(&path).expect("reads saved file");
+        let now = Utc::now();
+
+        storage
+            .record_vendor_lookups(
+                vec![("AA:BB:CC".to_string(), "Acme".to_string())],
+                Vec::new(),
+            )
+            .expect("caches vendors");
+        storage
+            .cache_fingerbank_results(vec![(
+                "AA:BB:CC:DD:EE:01".to_string(),
+                fingerbank_result_at(now),
+            )])
+            .expect("caches Fingerbank");
+        assert_eq!(fs::read_to_string(&path).expect("reads saved file"), before);
+        assert_eq!(
+            storage
+                .get_cached_vendor("AA:BB:CC")
+                .expect("reads vendor cache")
+                .as_deref(),
+            Some("Acme")
+        );
+        assert!(storage
+            .get_cached_fingerbank("AA:BB:CC:DD:EE:01")
+            .expect("reads Fingerbank cache")
+            .is_some());
+
+        storage.save().expect("writes the next snapshot");
+        let loaded = load_stored_data(&path);
+        assert_eq!(
+            loaded.oui_vendor_cache.get("AA:BB:CC").map(String::as_str),
+            Some("Acme")
+        );
+        assert!(loaded.fingerbank_cache.contains_key("AA:BB:CC:DD:EE:01"));
+
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn one_save_contains_scan_vendors_and_fingerbank_answers() {
+        let path = temp_path("batched");
+        let storage = Storage {
+            file_path: Some(path.clone()),
+            data: Mutex::new(StoredData::default()),
+        };
+        let now = Utc::now();
+
+        storage
+            .record_vendor_lookups(
+                vec![("AA:BB:CC".to_string(), "Acme".to_string())],
+                Vec::new(),
+            )
+            .expect("caches vendors");
+        storage
+            .cache_fingerbank_results(vec![(
+                "AA:BB:CC:DD:EE:02".to_string(),
+                fingerbank_result_at(now),
+            )])
+            .expect("caches Fingerbank");
+        assert!(!path.exists(), "cache updates do not create the file yet");
+        save_scan(&storage, scan_result("en0")).expect("saves scan");
+
+        let loaded = load_stored_data(&path);
+        assert_eq!(
+            loaded
+                .latest_scan
+                .expect("has latest scan")
+                .options
+                .interface_name,
+            "en0"
+        );
+        assert_eq!(
+            loaded.oui_vendor_cache.get("AA:BB:CC").map(String::as_str),
+            Some("Acme")
+        );
+        assert!(loaded.fingerbank_cache.contains_key("AA:BB:CC:DD:EE:02"));
+
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn storing_a_scan_is_visible_before_the_file_is_written() {
+        let path = temp_path("store-first");
+        let storage = Storage {
+            file_path: Some(path.clone()),
+            data: Mutex::new(StoredData::default()),
+        };
+        save_scan(&storage, scan_result("en0")).expect("initial save");
+
+        storage.store_scan_result(scan_result("eth0"));
+        let latest = storage
+            .get_latest_scan()
+            .expect("reads storage")
+            .expect("has scan");
+        assert_eq!(latest.options.interface_name, "eth0");
+        let on_disk = load_stored_data(&path);
+        assert_eq!(
+            on_disk
+                .latest_scan
+                .expect("previous scan still on disk")
+                .options
+                .interface_name,
+            "en0"
+        );
+
+        storage.save().expect("writes the stored scan");
+        let loaded = load_stored_data(&path);
+        assert_eq!(
+            loaded
+                .latest_scan
+                .expect("writes latest scan")
+                .options
+                .interface_name,
+            "eth0"
+        );
+
+        let _ = fs::remove_file(path);
     }
 
     #[test]
@@ -308,17 +665,234 @@ mod tests {
             data.oui_vendor_cache.get("AA:BB:CC").map(String::as_str),
             Some("Acme")
         );
+        assert!(data.oui_vendor_cache_seen.is_empty());
+        assert!(data.oui_vendor_misses.is_empty());
+    }
+
+    #[test]
+    fn older_versions_can_still_read_saved_vendor_cache() {
+        #[derive(Deserialize)]
+        struct LegacyStored {
+            oui_vendor_cache: HashMap<String, String>,
+        }
+
+        let mut data = StoredData::default();
+        data.oui_vendor_cache
+            .insert("AA:BB:CC".to_string(), "Acme".to_string());
+        data.oui_vendor_cache_seen
+            .insert("AA:BB:CC".to_string(), Utc::now().to_rfc3339());
+        data.oui_vendor_misses
+            .insert("11:22:33".to_string(), Utc::now().to_rfc3339());
+
+        let json = serde_json::to_string(&data).expect("serializes");
+        let legacy: LegacyStored = serde_json::from_str(&json).expect("legacy shape parses");
+
+        assert_eq!(
+            legacy.oui_vendor_cache.get("AA:BB:CC").map(String::as_str),
+            Some("Acme")
+        );
+    }
+
+    #[test]
+    fn scan_stored_by_version_1_1_0_loads_without_name_source() {
+        let legacy = r#"{"latest_scan":{"started_at":"2026-09-27T12:00:00Z","completed_at":null,"cancelled":false,"hosts":[{"ip":"192.168.1.31","name":"printer.local","reachable":true,"open_ports":[],"last_seen":"2026-09-27T12:00:00Z","fingerprint":null}],"options":{"interface_name":"en0","subnet":null,"port_profile":"quick","timeout_ms":null,"max_hosts":null}},"fingerbank_cache":{},"oui_vendor_cache":{}}"#;
+
+        let data: StoredData = serde_json::from_str(legacy).expect("1.1.0 scan loads");
+        let scan = data.latest_scan.expect("stored scan");
+        assert_eq!(scan.hosts[0].name.as_deref(), Some("printer.local"));
+        assert_eq!(scan.hosts[0].name_source, None);
+        assert_eq!(scan.hosts[0].dns_name, None);
+    }
+
+    #[test]
+    fn version_1_1_0_readers_ignore_new_host_name_fields() {
+        #[derive(Deserialize)]
+        struct Version110Host {
+            ip: String,
+            name: Option<String>,
+            reachable: bool,
+            open_ports: Vec<crate::models::PortInfo>,
+            last_seen: String,
+            fingerprint: Option<crate::models::DeviceFingerprint>,
+        }
+
+        let host = crate::models::Host {
+            ip: "192.168.1.12".to_string(),
+            name: Some("Studio Mac".to_string()),
+            name_source: Some("mdns".to_string()),
+            dns_name: Some("studio-mac.home.arpa".to_string()),
+            reachable: true,
+            open_ports: Vec::new(),
+            last_seen: "2026-09-27T12:00:00Z".to_string(),
+            fingerprint: None,
+            discovered_via: None,
+        };
+        let json = serde_json::to_string(&host).expect("serializes");
+        let old: Version110Host =
+            serde_json::from_str(&json).expect("1.1.0 reader ignores extra field");
+        assert_eq!(old.ip, "192.168.1.12");
+        assert_eq!(old.name.as_deref(), Some("Studio Mac"));
+        assert!(old.reachable);
+        assert!(old.open_ports.is_empty());
+        assert_eq!(old.last_seen, "2026-09-27T12:00:00Z");
+        assert!(old.fingerprint.is_none());
+    }
+
+    #[test]
+    fn scan_files_written_before_discovery_evidence_still_load() {
+        let legacy = r#"{
+            "latest_scan": {
+                "started_at": "2026-09-27T13:40:00Z",
+                "completed_at": "2026-09-27T13:41:00Z",
+                "cancelled": false,
+                "hosts": [{
+                    "ip": "192.168.1.31",
+                    "name": "printer.local",
+                    "reachable": true,
+                    "open_ports": [],
+                    "last_seen": "2026-09-27T13:41:00Z",
+                    "fingerprint": null
+                }],
+                "options": {
+                    "interface_name": "en0",
+                    "subnet": "192.168.1.0/24",
+                    "port_profile": "standard",
+                    "discovery_mode": "hybrid",
+                    "timeout_ms": 280,
+                    "max_hosts": 254
+                }
+            },
+            "fingerbank_cache": {},
+            "oui_vendor_cache": {}
+        }"#;
+
+        let mut data: StoredData = serde_json::from_str(legacy).expect("1.1 scan file parses");
+        let host = &mut data.latest_scan.as_mut().expect("scan").hosts[0];
+        assert_eq!(host.discovered_via, None);
+
+        host.discovered_via = Some(DiscoveryEvidence {
+            method: DiscoveryMethod::Tcp,
+            port: Some(443),
+        });
+        let json = serde_json::to_value(&data).expect("scan serializes");
+        assert_eq!(
+            json["latest_scan"]["hosts"][0]["discovered_via"],
+            serde_json::json!({ "method": "tcp", "port": 443 })
+        );
     }
 
     #[test]
     fn oui_cache_prune_enforces_max_entries() {
         let mut cache = HashMap::new();
+        let mut seen = HashMap::new();
         for index in 0..(MAX_OUI_VENDOR_CACHE_ENTRIES + 10) {
-            cache.insert(format!("{:06X}", index), format!("vendor-{}", index));
+            let oui = format!("{:06X}", index);
+            cache.insert(oui.clone(), format!("vendor-{}", index));
+            seen.insert(
+                oui,
+                (Utc::now() - ChronoDuration::seconds(index as i64)).to_rfc3339(),
+            );
         }
 
-        prune_oui_vendor_cache(&mut cache);
+        prune_oui_vendor_cache(&mut cache, &mut seen);
 
         assert_eq!(cache.len(), MAX_OUI_VENDOR_CACHE_ENTRIES);
+    }
+
+    #[test]
+    fn oui_cache_evicts_the_oldest_entry_not_the_first_alphabetically() {
+        let now = Utc::now();
+        let mut cache = HashMap::new();
+        let mut seen = HashMap::new();
+        // Fill to the limit, then add one more whose OUI sorts first
+        // alphabetically but is newest. The oldest key (ZZ...ZZ) must go.
+        for index in 0..MAX_OUI_VENDOR_CACHE_ENTRIES {
+            let oui = format!("M{:05}", index);
+            cache.insert(oui.clone(), "vendor".to_string());
+            seen.insert(
+                oui,
+                (now - ChronoDuration::minutes(10 + index as i64)).to_rfc3339(),
+            );
+        }
+        let oldest = cache
+            .keys()
+            .min_by_key(|key| seen.get(*key).cloned())
+            .unwrap()
+            .clone();
+        assert_eq!(oldest, format!("M{:05}", MAX_OUI_VENDOR_CACHE_ENTRIES - 1));
+        cache.insert("AAAAAA".to_string(), "newest".to_string());
+        seen.insert("AAAAAA".to_string(), now.to_rfc3339());
+
+        prune_oui_vendor_cache(&mut cache, &mut seen);
+
+        assert_eq!(cache.len(), MAX_OUI_VENDOR_CACHE_ENTRIES);
+        assert!(cache.contains_key("AAAAAA"));
+        assert!(!cache.contains_key(&oldest));
+    }
+
+    #[test]
+    fn oui_cache_keeps_entries_without_timestamps_when_under_limit() {
+        let legacy = r#"{"oui_vendor_cache":{"AA:BB:CC":"Acme"}}"#;
+        let mut data: StoredData = serde_json::from_str(legacy).expect("legacy file parses");
+
+        prune_stored_data(&mut data);
+
+        assert_eq!(
+            data.oui_vendor_cache.get("AA:BB:CC").map(String::as_str),
+            Some("Acme")
+        );
+    }
+
+    #[test]
+    fn vendor_misses_expire_and_found_vendors_replace_them() {
+        let storage = Storage::in_memory();
+        storage
+            .record_vendor_lookups(Vec::new(), vec!["11:22:33".to_string()])
+            .expect("records miss");
+        assert!(storage
+            .is_known_unknown_vendor("11:22:33")
+            .expect("looks up miss"));
+
+        storage
+            .record_vendor_lookups(
+                vec![("11:22:33".to_string(), "Acme".to_string())],
+                Vec::new(),
+            )
+            .expect("records vendor");
+        assert!(!storage
+            .is_known_unknown_vendor("11:22:33")
+            .expect("miss cleared"));
+        assert_eq!(
+            storage
+                .get_cached_vendor("11:22:33")
+                .expect("reads vendor")
+                .as_deref(),
+            Some("Acme")
+        );
+
+        let mut misses = HashMap::new();
+        misses.insert(
+            "AA:BB:CC".to_string(),
+            (Utc::now() - ChronoDuration::days(OUI_VENDOR_MISS_TTL_DAYS + 1)).to_rfc3339(),
+        );
+        misses.insert("AA:BB:CD".to_string(), Utc::now().to_rfc3339());
+        prune_oui_vendor_misses(&mut misses);
+        assert!(!misses.contains_key("AA:BB:CC"));
+        assert!(misses.contains_key("AA:BB:CD"));
+    }
+
+    #[test]
+    fn vendor_miss_cache_enforces_max_entries() {
+        let mut misses = HashMap::new();
+        for index in 0..(MAX_OUI_VENDOR_MISS_ENTRIES + 10) {
+            misses.insert(
+                format!("{:06X}", index),
+                (Utc::now() - ChronoDuration::seconds(index as i64)).to_rfc3339(),
+            );
+        }
+
+        prune_oui_vendor_misses(&mut misses);
+
+        assert_eq!(misses.len(), MAX_OUI_VENDOR_MISS_ENTRIES);
     }
 }

@@ -30,7 +30,7 @@ export const DEPTH_BALLOON =
   'Depth pop-up menu\n\nChooses how thoroughly to scan. Fast checks common ports and finds hosts over TCP only. Balanced (recommended) checks more ports and also pings quiet addresses. Thorough also checks every port from 1 to 2048 and takes longest.\n\nSubnets with more than 4,096 addresses are sampled evenly.';
 
 /** The Scan/Stop button: "idle" also covers dimmed while loading. */
-export type ScanButtonState = 'idle' | 'noInterface' | 'stop' | 'stopping';
+export type ScanButtonState = 'idle' | 'noInterface' | 'stop' | 'stopDeep' | 'stopping';
 
 export function scanBalloon(state: ScanButtonState): string {
   switch (state) {
@@ -40,6 +40,8 @@ export function scanBalloon(state: ScanButtonState): string {
       return 'Scan button\n\nNot available because no network interface was found.';
     case 'stop':
       return `Stop button\n\nStops the scan. Hosts found so far are kept and identified. Keyboard: ${cmdName}-period.`;
+    case 'stopDeep':
+      return `Stop button\n\nStops the deep scan. The ports from the last scan stay. Keyboard: ${cmdName}-period.`;
     case 'stopping':
       return 'Stop button\n\nLantenna is finishing the current step and identifying the hosts it found.';
   }
@@ -56,7 +58,7 @@ export function showHiddenBalloon(dimmedFor: 'noneHidden' | null): string {
 }
 
 export const FIND_BALLOON =
-  'Find field\n\nShows only the hosts that match what you type: a name, IP address, vendor, kind, MAC address, port number or service. Separate words to match all of them. To clear the field, press Escape.';
+  'Find field\n\nShows only the hosts that match what you type: a name, IP address, vendor, kind, MAC address, port number or service (announced by the device or named on an open port). Separate words to match all of them. Use port:22, vendor:apple, kind:printer or service:airplay to search one field. To clear the field, press Escape.';
 
 export const HEADER_BALLOON = 'Window header\n\nShows how many hosts the list holds and what the scan is doing.';
 
@@ -70,7 +72,8 @@ const SORT_WORDS: Readonly<Record<Exclude<ColumnId, 'favorite'>, readonly [strin
   kind: ['Kind', 'kind'],
   vendor: ['Vendor', 'vendor'],
   ports: ['Ports', 'ports'],
-  lastSeen: ['Last Seen', 'last seen']
+  lastSeen: ['Last Seen', 'last seen'],
+  caution: ['Caution', 'worth a look']
 };
 
 /** A list column header's balloon; the star column's has its own text. */
@@ -80,14 +83,25 @@ export function columnBalloon(column: ColumnId): string {
   }
 
   const [title, words] = SORT_WORDS[column];
-  return `${title} column\n\nClick here to sort the list by ${words}. To reverse the order, click the sort order button above the scroll bar.`;
+  const extra =
+    column === 'caution'
+      ? ' A mark means an open service is worth a look; select the host and open its General tab for the reason.'
+      : '';
+  const online =
+    column === 'vendor'
+      ? ' Scan > Look Up Makers Online lets maclookup.app identify unknown makers using the first half of the hardware address.'
+      : '';
+  return `${title} column\n\nClick here to sort the list by ${words}.${extra} To reverse the order, click the sort order button above the scroll bar.${online}`;
 }
 
 export const SORT_ORDER_BALLOON = 'Sort order button\n\nReverses the order of the list.';
 
 /** The list's grid and the icon grid. */
 export const HOST_LIST_BALLOON =
-  'Host list\n\nThe computers and devices Lantenna found. To open a host, double-click it. For more commands, Control-click it.';
+  'Host list\n\nThe computers and devices Lantenna found. To open a host, double-click it, or select it and press Return. Press Space to toggle the selected host’s favorite. For more commands, Control-click it.';
+
+export const SUBNET_MAP_BALLOON =
+  'Subnet map\n\nOne cell for every address in the local /24. Hosts Lantenna found show their icon; this computer is marked too. Click a host to select it. Use the arrow keys to move between hosts, Return to open one, Space to make it a favorite, and the menu key for its menu.';
 
 export const TAB_BALLOON: Readonly<Record<InfoTab, string>> = {
   general: 'General tab\n\nShows the host’s name, addresses and state.',
@@ -107,10 +121,33 @@ export const HIDDEN_BALLOON =
 export const PORTS_BALLOON =
   'Port list\n\nThe open ports Lantenna found on this host. To open a service, double-click it.';
 
+export const CAUTION_BALLOON =
+  'Worth a look\n\nOpen services that are commonly left without a password or encryption. These are hints, not alarms: a service may be fine on a trusted network, but it is worth checking.';
+
 export const NOTES_BALLOON =
   'Sources and notes\n\nWhere each fingerprint clue came from, and what Lantenna concluded.';
 
 export const STATUS_BALLOON = 'Status\n\nThe result of the last Wake or Deep Scan for this host.';
+
+/** The window's own chrome: title bar, close, zoom, collapse and size
+ * boxes. Attached by +page.svelte to the elements Osmium's hostWindow
+ * draws. */
+export const WINDOW_BALLOONS: readonly (readonly [selector: string, content: string])[] = [
+  ['.osm-titlebar', 'Title bar\n\nDrag to move the window.'],
+  [
+    '.osm-close',
+    `Close box\n\nCloses the Lantenna window. Keyboard: ${cmdName}-W.`
+  ],
+  [
+    '.osm-zoom',
+    'Zoom box\n\nSizes the window to show every host and the whole list, or restores its size and place. Also in the View menu as Zoom Window.'
+  ],
+  [
+    '.osm-collapse',
+    'Collapse box\n\nFolds the window to its title bar, or unfolds it again. Also in the View menu as Collapse Window.'
+  ],
+  ['.osm-grow', 'Size box\n\nDrag to resize the window.']
+];
 
 export function wakeBalloon(dimmedFor: 'noMac' | null): string {
   return withNote(

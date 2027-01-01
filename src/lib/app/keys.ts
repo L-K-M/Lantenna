@@ -1,8 +1,9 @@
 // Owner: unit E (spec 8.4). Spec: 3.2, 4.2 (Page key handling).
 //
 // Page-handled keys while the list or the icon grid has the keyboard,
-// with preventDefault: Command-Delete (Hide Host / Show Host; Control-
-// Backspace on Linux) on both platforms, since Osmium menu keys are one
+// with preventDefault: Escape clears a non-empty Find query, Command-
+// Delete (Hide Host / Show Host; Control-Backspace on Linux) on both
+// platforms, since Osmium menu keys are one
 // character and can't carry it, and Command-C (copy the IP) on macOS
 // only, where the native Edit > Copy is a predefined item that copies
 // text, not hosts. On Linux, Control-C belongs to the Osmium menu bar's
@@ -60,6 +61,7 @@ function pageKey(e: KeyboardEvent): PageKey | null {
   }
   if (where !== 'list' && where !== 'icons') return null;
 
+  if (e.key === 'Escape') return { run: { id: 'edit.clearQuery' } };
   if (commandKey(e, 'backspace')) return { run: { id: 'host.toggleHidden' } };
   // Selected pane text copies as text (the native Copy does that).
   if (isMac && commandKey(e, 'c') && !hasTextSelection()) return { run: { id: 'edit.copyIp' } };

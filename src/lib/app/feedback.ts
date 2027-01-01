@@ -196,6 +196,12 @@ function openPortsText(n: number): string {
   return n === 0 ? 'no open ports' : plural(n, 'open port');
 }
 
+/** A scan with no answer is not proof that the host is absent: a firewall
+ * may drop every probe. It is still different from a host that answered. */
+function deepScanOutcomeText(openPorts: number, reachable: boolean): string {
+  return openPorts === 0 && !reachable ? 'no answer' : openPortsText(openPorts);
+}
+
 function onScanEvent(e: ScanEvent): void {
   switch (e.type) {
     case 'init-failed':
@@ -223,7 +229,10 @@ function onScanEvent(e: ScanEvent): void {
       setHostNote(e.ip, 'A deep scan is already running.');
       return;
     case 'deep-scan-done':
-      setHostNote(e.ip, `Deep scan finished at ${formatClock(new Date())}: ${openPortsText(e.openPorts)}.`);
+      setHostNote(e.ip, `Deep scan finished at ${formatClock(new Date())}: ${deepScanOutcomeText(e.openPorts, e.reachable)}.`);
+      return;
+    case 'deep-scan-cancelled':
+      setHostNote(e.ip, 'Deep scan stopped.');
       return;
     case 'deep-scan-failed':
       // Failures are alerts, never status lines: drop the host's older

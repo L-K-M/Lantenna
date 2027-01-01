@@ -20,11 +20,12 @@ import { get, writable, type Readable } from 'svelte/store';
 import { TauriService } from '#lib/tauri.ts';
 import type { Host } from '#lib/types.ts';
 import { errorMessage } from '#lib/util/errors.ts';
-import { formatClock, formatRelativeTime } from '#lib/util/format.ts';
+import { formatClock } from '#lib/util/format.ts';
 import { hostMatchesQuery } from '#lib/util/hostSearch.ts';
 import { primaryPortTarget } from '#lib/util/portTargets.ts';
 import { scanStore } from '#lib/util/scanStore.ts';
 import { explainError } from './errorText';
+import { hostListCsv, hostListJson, hostListTsv, networkSurveyHtml, type SurveyMeta } from './export';
 import { clearHostNote, noteAlert, setHostNote, stopAlert } from './feedback';
 import { hostModel, type HostRow } from './hostModel';
 import { customNameFor, knownName } from './hostNames';
@@ -40,9 +41,6 @@ const NO_TARGET_EXPLANATION =
   'Lantenna opens web pages (HTTP and HTTPS), file servers (SMB), remote logins (SSH) and screen sharing (VNC). To see this host’s open ports, choose Show Host Information from the View menu.';
 
 const WAKE_ADVICE = 'Check that this computer is connected to the network, then try again.';
-
-/** Edit > Copy Host List's header line (3.1, 1.19). */
-const HOST_LIST_HEADER = ['Name', 'IP Address', 'Status', 'Kind', 'Vendor', 'Ports', 'Last Seen'];
 
 function findHost(ip: string): Host | null {
   return get(scanStore).hosts.find((host) => host.ip === ip) ?? null;
@@ -96,8 +94,8 @@ export async function openUrl(url: string): Promise<void> {
 const waking = writable<string | null>(null);
 
 /** Send a Wake-on-LAN packet to the host's MAC (a stale favorite's is
- * its snapshot's). One wake at a time; without a MAC nothing happens
- * (the command is dimmed). */
+ * its snapshot's), onto the network the host's address is on. One wake at
+ * a time; without a MAC nothing happens (the command is dimmed). */
 export async function wakeHost(ip: string): Promise<void> {
   if (get(waking) !== null) return;
 
@@ -106,7 +104,7 @@ export async function wakeHost(ip: string): Promise<void> {
 
   waking.set(ip);
   try {
-    await TauriService.wakeHost(mac);
+    await TauriService.wakeHost(mac, ip);
     setHostNote(ip, `Wake-up packet sent to ${mac} at ${formatClock(new Date())}.`);
   } catch (error) {
     // Failures are alerts, never status lines (5.3): drop the host's
@@ -149,34 +147,69 @@ export async function copyValue(what: 'ip' | 'name' | 'detectedName' | 'mac', ip
   await copyText(value);
 }
 
-/** Tabs and line breaks inside a value would break the TSV's shape. */
-function cellText(text: string): string {
-  return text.replace(/[\t\r\n]+/g, ' ');
-}
-
-function hostListLine(row: HostRow, now: number): string {
-  return [
-    row.listName,
-    row.ip,
-    row.status,
-    row.kind,
-    row.vendor,
-    row.portsText,
-    formatRelativeTime(row.host.last_seen, now)
-  ]
-    .map(cellText)
-    .join('\t');
+function exportRows(): readonly HostRow[] {
+  return get(hostModel).rows;
 }
 
 /** Edit > Copy Host List: the listed rows in display order as
- * tab-separated text, the cells as the list shows them. */
+ * tab-separated text, with every open port. */
 export async function copyHostList(): Promise<void> {
-  const rows = get(hostModel).rows;
+  const rows = exportRows();
   if (rows.length === 0) return;
 
-  const now = Date.now();
-  const lines = [HOST_LIST_HEADER.join('\t'), ...rows.map((row) => hostListLine(row, now))];
-  await copyText(lines.join('\n'));
+  await copyText(hostListTsv(rows, Date.now()));
+}
+
+/** Edit > Copy Host List as CSV. */
+export async function copyHostListCsv(): Promise<void> {
+  const rows = exportRows();
+  if (rows.length === 0) return;
+
+  await copyText(hostListCsv(rows));
+}
+
+/** Edit > Copy Host List as JSON. */
+export async function copyHostListJson(): Promise<void> {
+  const rows = exportRows();
+  if (rows.length === 0) return;
+
+  await copyText(hostListJson(rows, Date.now()));
+}
+
+function surveyMeta(rows: readonly HostRow[]): SurveyMeta {
+  const store = get(scanStore);
+  const network = store.lastScanNetwork;
+  const seen = new Set(store.lastScanHostIps ?? []);
+  return {
+    generatedAt: new Date().toISOString(),
+    interfaceName: network?.interfaceName ?? null,
+    subnet: network?.subnet ?? null,
+    addresses: network?.addresses,
+    retained: rows.some(row => !seen.has(row.ip)),
+    lastScanAt: store.lastScanAt ?? null,
+    cancelled: Boolean(store.lastScanCancelled)
+  };
+}
+
+/** File > Save Network Survey… */
+export async function saveNetworkSurvey(): Promise<void> {
+  const rows = exportRows();
+  if (rows.length === 0) return;
+
+  try {
+    const path = await TauriService.saveNetworkReport(networkSurveyHtml(rows, surveyMeta(rows)));
+    if (path === null) return;
+    void noteAlert({
+      message: 'Network survey saved.',
+      explanation: `Saved to ${path}.\nOpen the file in a web browser to print it.`
+    });
+  } catch (error) {
+    console.warn('Lantenna couldn’t save the network survey:', error);
+    void stopAlert(
+      'Lantenna couldn’t save the network survey.',
+      explainError(errorMessage(error, 'Failed to save the survey'))
+    );
+  }
 }
 
 async function copyText(value: string): Promise<void> {

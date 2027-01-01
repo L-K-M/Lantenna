@@ -29,6 +29,11 @@ Based on the references above and additional port-signature research, fingerprin
   - Plex Media Server: `32400`
   - DVR/NVR families (Dahua/Amcrest-style): `37777`, `37778`
   - Camera/streaming and NAS admin signals: `554`, `5001`
+
+  Every depth probes `62078`, `554`, `5001` and `32400`. Balanced and Thorough
+  scans also probe the MikroTik and DVR ports, so a Fast scan cannot
+  recognise a MikroTik router by its ports.
+
 - Added richer heuristic inference combining:
   - open-port signatures
   - reverse-DNS/hostname text hints
@@ -45,53 +50,86 @@ Based on the references above and additional port-signature research, fingerprin
 ### Phase 2: Enhanced Fingerprinting (Implemented)
 
 #### Service Banner Grabbing
-Automatically extracts version and OS information from service banners:
+`read_banner()` in `scanner.rs` reads the banner on the probe's own connection, so an open port costs one connection:
 - **SSH (port 22)**: Parses `SSH-2.0-OpenSSH_8.9p1 Ubuntu-3` style banners to detect:
   - SSH software and version
   - Operating system (Ubuntu, Debian, CentOS, FreeBSD, OpenBSD)
-- **HTTP (ports 80, 443, 8080, 8443, 8000, 3000, 5000, 9000)**: Sends HEAD request, parses `Server:` header for:
+- **HTTP (ports 80, 631, 3000, 5000, 8000, 8008, 8080, 8081, 8123, 8888, 9000)**: Sends HEAD request, parses `Server:` header for:
   - Web server software (nginx, Apache, IIS, etc.)
   - Operating system hints
-- **FTP (port 21)**: Captures welcome banner for FTP server identification
+- **FTP and SMTP (ports 21, 25, 587)**: Reads the greeting line the server sends first. TLS ports such as 443 and 8443 are not read: a plain request there only waits out the timeout.
 
 Banners are stored in `PortInfo.banner` field and used for OS fingerprinting.
 
 #### mDNS/Bonjour Service Discovery
-Queries mDNS multicast address to discover device services:
-- Sends DNS-SD queries to `224.0.0.251:5353`
-- Discovers services including:
-  - `_airplay._tcp` / `_raop._tcp` - AirPlay devices (Apple TV, speakers)
-  - `_googlecast._tcp` - Google Cast devices (Chromecast, speakers)
-  - `_hap._tcp` / `_homekit._tcp` - Apple HomeKit devices
-  - `_ipp._tcp` / `_printer._tcp` / `_pdl-datastream._tcp` - Network printers
-  - `_spotify-connect._tcp` - Spotify Connect speakers
-  - `_smb._tcp` / `_afpovertcp._tcp` - File servers
-  - `_companion-link._tcp` - Apple Mac/iOS devices
-  - `_daap._tcp` / `_dacp._tcp` - Apple media sharing
+During a scan a background listener starts before the port phase and sends a
+DNS-SD multicast query (transaction id 0, PTR questions, RFC 6762 section 18.1)
+to `224.0.0.251:5353` immediately and again at 1 and 3 seconds if still
+listening. It binds to the interface address whose
+subnet holds the scanned hosts with `IP_MULTICAST_IF` (falling back to the
+system default for routed networks), and groups each reply by the address that
+sent it. It listens until the port phase ends (at least 1.3 s, the time an SSDP answer may take) and remembers at most 1,024 senders. Without a matching
+interface the sweep sends the query twice after the scan instead. The parser skips
+the repeated question section, reads PTR, SRV, TXT and A records from the
+answer and additional sections, and bounds record counts, names and TXT
+values. Services discovered include:
+- `_airplay._tcp` / `_raop._tcp` - AirPlay devices (Apple TV, speakers)
+- `_googlecast._tcp` - Google Cast devices (Chromecast, speakers)
+- `_hap._tcp` / `_homekit._tcp` - Apple HomeKit devices
+- `_ipp._tcp` / `_printer._tcp` / `_pdl-datastream._tcp` - Network printers
+- `_spotify-connect._tcp` - Spotify Connect speakers
+- `_smb._tcp` / `_afpovertcp._tcp` - File servers
+- `_companion-link._tcp` - Apple Mac/iOS devices
+- `_daap._tcp` / `_dacp._tcp` - Apple media sharing
 
-Discovered services stored in `DeviceFingerprint.discovered_services` and used to infer device type.
+PTR instance names become device name candidates (the `fn` TXT value for
+Google Cast), TXT `model=` on `_device-info._tcp` and `_airplay._tcp` is mapped
+from Apple model identifiers to friendly names, and `ty=`/`md=` supply model
+names for printers and Cast devices. Services are stored in
+`DeviceFingerprint.discovered_services` and used to infer device type.
 
 #### SSDP/UPnP Discovery
-Multicast SSDP discovery for device information:
-- Sends M-SEARCH to `239.255.255.250:1900`
-- Parses responses for:
-  - Device search target (ST/NT)
-  - Server identification
-  - Location URL for device description XML
-  - USN (unique service name)
+M-SEARCH requests to `239.255.255.250:1900` at 0 and 1 s during the scan
+(two over about 1.3 s when the sweep runs after the scan) from the same selected
+interface address. Responses are
+grouped by source address and the `LOCATION` is fetched only when it is plain
+HTTP on the responder's own IPv4 address (no redirects, 64 KiB and 900 ms
+limits). The XML gives
+`friendlyName`, `manufacturer` and `modelName`, which supply a name, model and
+kind hint for routers, speakers, NAS boxes and TVs.
 
-Useful for discovering: Smart TVs, media renderers, routers, NAS devices, IoT devices.
+#### NetBIOS and HTTP titles
+- For hosts with SMB/RPC ports and no better announced name, a NetBIOS node
+  status query (UDP 137, two attempts over 600 ms) yields the Windows/Samba
+  workstation name.
+- Hosts still without a name and with a plain HTTP port open get one bounded
+  GET (32 KiB, 1 s); its `<title>` is used if it is not a generic placeholder.
+
+#### Detected name precedence
+Names that devices announce beat names returned by DNS. The first available
+source wins and `Host.name_source` records which one (the Fingerprint notes
+show it). When an announced name wins, the reverse DNS name is kept in
+`Host.dns_name` and shown as DNS Name in the General tab. A name the user typed
+in the Name field always wins over all of them:
+
+1. mDNS instance name or Google Cast `fn` (`mdns`)
+2. UPnP `friendlyName` (`upnp`)
+3. NetBIOS workstation name (`netbios`)
+4. Reverse DNS hostname (`reverse-dns`)
+5. HTTP page title (`http-title`)
+
+All names, model names, titles and UPnP fields pass through one sanitizer:
+control, zero-width and bidirectional override characters and angle brackets
+are removed, whitespace is collapsed and the text is capped at 80 characters.
+
+#### TLS certificate peek
+Not implemented. It would need a TLS and X.509 parsing crate, which is a
+dependency and licence decision rather than something added by default.
 
 #### Enhanced Fingerbank Integration
-Extended Fingerbank API to support all parameters:
-- `mac` - MAC address (existing)
-- `hostname` - Device hostname (existing)
-- `dhcp_fingerprint` - Ordered DHCP options (infrastructure added)
-- `dhcp_vendor` - DHCP vendor class identifier (infrastructure added)
-- `user_agents` - Array of HTTP User-Agent strings (infrastructure added)
-- `fqdn` - Fully qualified domain name (infrastructure added)
-
-The `FingerbankQueryParams` struct enables future integration with DHCP fingerprinting.
+Fingerbank requests send `key`, `mac` and (when known) `hostname`. The
+`FingerbankQueryParams` struct has fields for `dhcp_fingerprint`, `dhcp_vendor`,
+`user_agents` and `fqdn` for future work, but no code fills them yet.
 
 #### Freshness and privacy
 
@@ -99,11 +137,20 @@ The `FingerbankQueryParams` struct enables future integration with DHCP fingerpr
   OS guess and notes follow the current open ports. Only network lookups are
   cached: OUI vendors per OUI, and Fingerbank answers per MAC for 90 days (7
   days for "no match" answers, so newly catalogued devices are picked up).
-- Vendor lookups on maclookup.app send only the OUI (first three octets), never
-  the full MAC.
+- Scan > Look Up Makers Online (on by default) controls both online
+  services. When it is off, no request goes to maclookup.app or Fingerbank
+  from a normal or a deep scan; the built-in OUI list and cached answers are
+  still used.
+- Vendor lookups on maclookup.app send only the OUI (first half of the
+  hardware address: the first three octets), never the full MAC. Addresses
+  already in the built-in list or cache are not requested.
+- Fingerbank is only queried when `FINGERBANK_API_KEY` is set; it receives
+  the full MAC address and the device hostname when one is known. The
+  Look Up Makers Online setting adds no key and stores none.
 - Locally administered MACs (bit `0x02` of the first octet: randomized
   "private" Wi-Fi addresses, VMs, containers) are never sent to maclookup.app
-  or Fingerbank. The UI shows their vendor as "Private address".
+  or Fingerbank, even when online lookups are on. The UI shows their vendor
+  as "Private address".
 
 ---
 
@@ -116,9 +163,11 @@ The `FingerbankQueryParams` struct enables future integration with DHCP fingerpr
 | Heuristic device inference | ✅ Phase 1 | High |
 | Fingerbank API (basic) | ✅ Phase 1 | High |
 | Service banner grabbing | ✅ Phase 2 | High |
-| mDNS service discovery | ✅ Phase 2 | High |
-| SSDP/UPnP discovery | ✅ Phase 2 | Medium |
-| Enhanced Fingerbank params | ✅ Phase 2 (infra) | Medium |
+| mDNS service discovery and names | ✅ Implemented | High |
+| SSDP/UPnP discovery and description fetch | ✅ Implemented | Medium |
+| NetBIOS and HTTP-title names | ✅ Implemented | Medium |
+| TLS certificate name peek | ❌ Not implemented (needs a crate) | Low |
+| Fingerbank DHCP/UA/FQDN parameters | ❌ Not filled (MAC and hostname only) | Low |
 | DHCP fingerprint capture | ❌ Not implemented | High |
 | LLDP capture | ❌ Not implemented | High |
 | SNMP probing | ❌ Not implemented | Medium |
@@ -186,9 +235,10 @@ For Windows host identification:
 |-----------|------|-------------|
 | Port profiles | `scanner.rs` | `ports_for_profile()` function |
 | Heuristic inference | `scanner.rs` | `infer_device_profile()` function |
-| Banner grabbing | `scanner.rs` | `grab_banner_for_port()`, `grab_ssh_banner()`, etc. |
-| mDNS discovery | `scanner.rs` | `query_mdns_services()`, `parse_mdns_response()` |
-| SSDP discovery | `scanner.rs` | `discover_ssdp_devices()`, `parse_ssdp_response()` |
+| Banner grabbing | `scanner.rs` | `read_banner()`, `read_until()`, `parse_ssh_banner()`, `parse_http_server_banner()` |
+| mDNS parsing and name precedence | `announce.rs` | `parse_mdns_response()`, `mdns_display_name()`, `mdns_model()`, `sanitize_device_name()` |
+| NetBIOS, UPnP and HTTP title | `announce.rs` | `query_netbios_name()`, `fetch_upnp_description()`, `fetch_http_title()` |
+| mDNS sweep | `scanner.rs` | `sweep_mdns_services()`, `build_mdns_query()` |
 | Fingerbank query | `scanner.rs` | `lookup_fingerbank_with_params()`, `FingerbankQueryParams` |
 | Fingerprint building | `scanner.rs` | `build_fingerprint()` function |
 | Data models | `models.rs` | `PortInfo`, `DeviceFingerprint` structs |

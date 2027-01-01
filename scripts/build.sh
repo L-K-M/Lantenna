@@ -17,11 +17,11 @@
 # the host bundles under src-tauri/target/release/bundle/ and the
 # distributables (.dmg / .deb / .AppImage) are copied to dist/.
 #
-# Requirements: Node (CI pins 20), npm, and a stable Rust toolchain. Linux
+# Requirements: Node 22 (what CI pins), npm, and a stable Rust toolchain. Linux
 # additionally needs the Tauri v2 system packages listed in README.md
 # (libwebkit2gtk-4.1-dev et al.). Without cargo, or on Linux without those
 # packages, the Rust checks and the app build are skipped on a plain run and
-# fail when --install/--run was requested.
+# fail when --install/--run/--flatpak was requested.
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "$0")" && pwd)"
@@ -49,6 +49,12 @@ for argument in "$@"; do
     *) echo "!! unknown argument: $argument (try --help)" >&2; exit 2 ;;
   esac
 done
+
+# Refuse before the long build, not after it.
+if ((flatpak)) && [[ "$HOST" != Linux ]]; then
+  echo "!! --flatpak builds a Linux package, and this computer runs $HOST (try --help)" >&2
+  exit 2
+fi
 
 shopt -s nullglob
 
@@ -80,8 +86,8 @@ elif [[ "$HOST" == "Linux" ]] && ! pkg-config --exists webkit2gtk-4.1 2>/dev/nul
 fi
 
 if ((!can_build_app)); then
-  if ((install || run)); then
-    echo "!! --install/--run need the app build: $reason" >&2
+  if ((install || run || flatpak)); then
+    echo "!! --install/--run/--flatpak need the app build: $reason" >&2
     exit 1
   fi
   echo ".. skipping Rust checks and the app build: $reason"
@@ -147,11 +153,7 @@ fi
 
 if ((flatpak)); then
   echo "==> flatpak bundle"
-  if [[ "$HOST" == Linux ]]; then
-    ./scripts/build-flatpak.sh "$DIST_DIR"/*.deb
-  else
-    echo "!! --flatpak builds Linux packages; skipping on $HOST" >&2
-  fi
+  ./scripts/build-flatpak.sh "$DIST_DIR"/*.deb
 fi
 
 install_app() {

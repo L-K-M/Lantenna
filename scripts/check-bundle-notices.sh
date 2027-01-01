@@ -1,23 +1,34 @@
 #!/usr/bin/env bash
 # Assert that the license notices are inside the built packages. ci.yml and
 # release.yml run the same checks so they cannot drift: a green CI bundles job
-# must mean the release check would pass too.
+# must mean the release check would pass too. A failure names the file:
+# "exit code 1" alone does not say which notice is missing from which package.
 #
 #   scripts/check-bundle-notices.sh macos <dir containing Lantenna.app>
 #   scripts/check-bundle-notices.sh linux <path/to.deb> <path/to.AppImage>
 set -euo pipefail
+
+# The file must exist and not be empty.
+require() {
+  [[ -s "$1" ]] || { echo "check-bundle-notices: missing or empty: $1" >&2; exit 1; }
+}
+
+# A line of the file must match the pattern.
+contains() {
+  grep -q -- "$2" "$1" || { echo "check-bundle-notices: $1 has no line '$2'" >&2; exit 1; }
+}
 
 mode="${1:-}"
 case "$mode" in
   macos)
     res="${2:?usage: $0 macos <dir containing Lantenna.app>}/Lantenna.app/Contents/Resources"
     for f in Third-Party-Notices.txt Rust-Licenses.html; do
-      test -s "$res/$f"
+      require "$res/$f"
     done
-    grep -q '^tauri ' "$res/Third-Party-Notices.txt"
-    grep -q '^svelte ' "$res/Third-Party-Notices.txt"
-    grep -q '^objc2 ' "$res/Third-Party-Notices.txt"
-    grep -q 'Copyright notices for The Rust Standard Library' "$res/Rust-Licenses.html"
+    contains "$res/Third-Party-Notices.txt" '^tauri '
+    contains "$res/Third-Party-Notices.txt" '^svelte '
+    contains "$res/Third-Party-Notices.txt" '^objc2 '
+    contains "$res/Rust-Licenses.html" 'Copyright notices for The Rust Standard Library'
     ;;
   linux)
     # The callers glob *.deb: more than one match would shift the AppImage
@@ -33,19 +44,19 @@ case "$mode" in
     (cd "$tmp" && "$appimage" --appimage-extract 'usr/share/*' >/dev/null)
     for root in "$tmp/deb" "$tmp/squashfs-root"; do
       for f in copyright Third-Party-Notices.txt Rust-Licenses.html; do
-        test -s "$root/$doc/$f"
+        require "$root/$doc/$f"
       done
-      grep -q '^Files: usr/bin/lantenna$' "$root/$doc/copyright"
-      grep -q '^tauri ' "$root/$doc/Third-Party-Notices.txt"
-      grep -q '^gtk ' "$root/$doc/Third-Party-Notices.txt"
-      grep -q '^option-ext ' "$root/$doc/Third-Party-Notices.txt"
-      grep -q '^osmium-ui ' "$root/$doc/Third-Party-Notices.txt"
+      contains "$root/$doc/copyright" '^Files: usr/bin/lantenna$'
+      contains "$root/$doc/Third-Party-Notices.txt" '^tauri '
+      contains "$root/$doc/Third-Party-Notices.txt" '^gtk '
+      contains "$root/$doc/Third-Party-Notices.txt" '^option-ext '
+      contains "$root/$doc/Third-Party-Notices.txt" '^osmium-ui '
     done
     # The AppImage also carries its Ubuntu libraries' and runtime's notices.
-    test -s "$tmp/squashfs-root/$doc/SOURCES.txt"
-    test -s "$tmp/squashfs-root/usr/share/doc/libglib2.0-0/copyright"
-    grep -q 'Bundled system libraries' "$tmp/squashfs-root/$doc/Third-Party-Notices.txt"
-    grep -q 'type2-runtime' "$tmp/squashfs-root/$doc/Third-Party-Notices.txt"
+    require "$tmp/squashfs-root/$doc/SOURCES.txt"
+    require "$tmp/squashfs-root/usr/share/doc/libglib2.0-0/copyright"
+    contains "$tmp/squashfs-root/$doc/Third-Party-Notices.txt" 'Bundled system libraries'
+    contains "$tmp/squashfs-root/$doc/Third-Party-Notices.txt" 'type2-runtime'
     ;;
   *)
     echo "usage: $0 macos <dir containing Lantenna.app> | linux <deb> <AppImage>" >&2

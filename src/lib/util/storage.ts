@@ -16,23 +16,25 @@ function localStore(): Storage | null {
 }
 
 /** The stored string for `key`, or null when absent or unreadable. */
-export function readString(key: string): string | null {
+export function readString(key: string, onError: string | null = null): string | null {
   try {
     return localStore()?.getItem(key) ?? null;
   } catch (error) {
     console.warn(`Lantenna couldn’t read ${key}:`, error);
-    return null;
+    return onError;
   }
 }
 
 /** Store `value` under `key`; null removes the key. */
-export function writeString(key: string, value: string | null): void {
+export function writeString(key: string, value: string | null): boolean {
   try {
     const store = localStore();
     if (value === null) store?.removeItem(key);
     else store?.setItem(key, value);
+    return store !== null;
   } catch (error) {
     console.warn(`Lantenna couldn’t save ${key}:`, error);
+    return false;
   }
 }
 

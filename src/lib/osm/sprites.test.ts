@@ -28,7 +28,8 @@ const SIZES: Readonly<Record<string, readonly [number, number]>> = {
   'lan-star-off': [11, 11],
   'lan-star-on': [11, 11],
   'lan-star-header': [11, 11],
-  'lan-star-badge': [9, 9]
+  'lan-star-badge': [9, 9],
+  'lan-caution': [11, 11]
 };
 const FOLLOWING = ['lan-star-on', 'lan-star-badge'];
 

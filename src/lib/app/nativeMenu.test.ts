@@ -242,6 +242,7 @@ it('builds the Mac OS 8 menu bar of 4.2 and sets it as the app menu', async () =
       'About Lantenna…',
       '-',
       'Check for Updates…',
+      'Check for Updates Automatically ✓',
       '-',
       '<Services>',
       '-',
@@ -251,7 +252,7 @@ it('builds the Mac OS 8 menu bar of 4.2 and sets it as the app menu', async () =
       '-',
       '<Quit Lantenna>'
     ],
-    File: ['Close Window CmdOrCtrl+W'],
+    File: ['Close Window CmdOrCtrl+W', '-', 'Save Network Survey… CmdOrCtrl+S'],
     Edit: [
       '<Undo>',
       '<Redo>',
@@ -266,6 +267,10 @@ it('builds the Mac OS 8 menu bar of 4.2 and sets it as the app menu', async () =
       'Copy Detected Name',
       'Copy MAC Address',
       'Copy Host List',
+      'Copy Host List as CSV',
+      'Copy Host List as JSON',
+      '-',
+      '[Clear Host History…]',
       '-',
       'Find CmdOrCtrl+F'
     ],
@@ -277,7 +282,12 @@ it('builds the Mac OS 8 menu bar of 4.2 and sets it as the app menu', async () =
       '-',
       'Fast',
       'Balanced ✓',
-      'Thorough'
+      'Thorough',
+      '-',
+      'Custom Scan…',
+      '-',
+      'Look Up Makers Online ✓',
+      'Sound Effects'
     ],
     Host: [
       'Open CmdOrCtrl+O',
@@ -294,6 +304,7 @@ it('builds the Mac OS 8 menu bar of 4.2 and sets it as the app menu', async () =
     View: [
       'as List ✓',
       'as Icons',
+      'as Map',
       '-',
       'All Hosts ✓',
       'Favorite Hosts',
@@ -310,6 +321,7 @@ it('builds the Mac OS 8 menu bar of 4.2 and sets it as the app menu', async () =
   });
   // Check marks are CheckMenuItems; everything else plain.
   expect(item('Scan', 'Fast')).toBeInstanceOf(tauri.CheckMenuItem);
+  expect(item('Scan', 'Sound Effects')).toBeInstanceOf(tauri.CheckMenuItem);
   expect(item('View', 'Show Hidden Hosts')).toBeInstanceOf(tauri.CheckMenuItem);
   expect(item('Scan', 'Scan Network')).not.toBeInstanceOf(tauri.CheckMenuItem);
 });
@@ -329,7 +341,8 @@ it('patches only what changed, once per frame', async () => {
       'enabled en0 (192.168.1.0/24) -> false',
       'enabled Fast -> false',
       'enabled Balanced -> false',
-      'enabled Thorough -> false'
+      'enabled Thorough -> false',
+      'enabled Custom Scan… -> false'
     ].sort()
   );
 
