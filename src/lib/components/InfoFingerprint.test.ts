@@ -71,10 +71,23 @@ describe('the panel', () => {
     expect(meter.getAttribute('aria-valuetext')).toBe('High');
     expect(meter.style.getPropertyValue('--osm-value')).toBe('0.87');
     expect(value('Confidence')).toBe('High');
+    expect(screen.queryByText('87%')).toBeNull();
 
     const notes = notesView();
     expect(notes.readOnly).toBe(true);
     expect(notes.value).toBe(notesText(fingerprint()));
+  });
+
+  it.each([
+    [Number.NaN, '0', 'Low'],
+    [-1, '0', 'Low'],
+    [140, '100', 'High']
+  ] as const)('keeps the spoken and visible labels in sync for score %s', (confidence, score, label) => {
+    render(InfoFingerprint, { props: { row: hostRow(host({ fingerprint: fingerprint({ confidence }) })) } });
+    const meter = screen.getByRole('meter', { name: 'Confidence' });
+    expect(meter.getAttribute('aria-valuenow')).toBe(score);
+    expect(meter.getAttribute('aria-valuetext')).toBe(label);
+    expect(value('Confidence')).toBe(label);
   });
 
   it('shows Medium and Low for mid and weak scores', async () => {
