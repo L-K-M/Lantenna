@@ -337,7 +337,11 @@ pub(crate) fn parse_mdns_response(data: &[u8]) -> Option<Vec<DiscoveredService>>
         .saturating_add(additional_count);
 
     let mut offset = 12usize;
-    for _ in 0..question_count.min(MAX_MDNS_RECORDS) {
+    // Truncating the question section would parse its tail as answers.
+    if question_count > MAX_MDNS_RECORDS {
+        return None;
+    }
+    for _ in 0..question_count {
         let (_, next) = parse_dns_name(data, offset)?;
         offset = next;
         if offset + 4 > data.len() {
@@ -1524,6 +1528,19 @@ mod tests {
         out.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
         out.extend_from_slice(rdata);
         out
+    }
+
+    #[test]
+    fn rejects_an_oversized_question_section_before_reading_answers() {
+        let mut packet = header(MAX_MDNS_RECORDS as u16 + 1, 1, 0);
+        for _ in 0..=MAX_MDNS_RECORDS {
+            encode_name(&mut packet, "_ipp._tcp.local");
+            packet.extend_from_slice(&[0, 12, 0, 1]);
+        }
+        let mut ptr = Vec::new();
+        encode_name(&mut ptr, "Office._ipp._tcp.local");
+        packet.extend_from_slice(&record("_ipp._tcp.local", 12, &ptr));
+        assert!(parse_mdns_response(&packet).is_none());
     }
 
     #[test]

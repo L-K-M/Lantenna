@@ -37,6 +37,10 @@ pub struct Storage {
     data: Mutex<StoredData>,
 }
 
+fn staging_path(path: &std::path::Path) -> PathBuf {
+    path.with_extension(format!("json.{}.tmp", std::process::id()))
+}
+
 impl Storage {
     pub fn new() -> Result<Self> {
         let app_support = dirs::data_dir()
@@ -75,8 +79,8 @@ impl Storage {
             return Ok(());
         };
 
-        // One save at a time across instances, so two concurrent writers can
-        // never rename an older snapshot over a newer one.
+        // Serialize snapshots within this process. Other processes use their
+        // own staging files, so the last rename always publishes a complete file.
         static SAVE_LOCK: Mutex<()> = Mutex::new(());
         let _write_guard = SAVE_LOCK.lock().unwrap_or_else(|poisoned| {
             log::warn!("Storage save lock poisoned; continuing with inner value");
@@ -89,7 +93,7 @@ impl Storage {
             serde_json::to_vec(&*data).context("Failed to serialize scan data")?
         };
 
-        let temp_path = file_path.with_extension("json.tmp");
+        let temp_path = staging_path(file_path);
         if let Err(error) = write_atomic(file_path, &temp_path, &json) {
             // A partial temp file must not linger next to the real one.
             let _ = fs::remove_file(&temp_path);
@@ -427,7 +431,7 @@ mod tests {
 
         let text = fs::read_to_string(&path).expect("reads saved file");
         assert!(!text.contains('\n'), "saved data is compact JSON");
-        assert!(!path.with_extension("json.tmp").exists());
+        assert!(!staging_path(&path).exists());
 
         let loaded = Storage {
             file_path: Some(path.clone()),
@@ -443,6 +447,22 @@ mod tests {
     }
 
     #[test]
+    fn saving_does_not_replace_another_writers_staged_file() {
+        let path = temp_path("concurrent");
+        let other = path.with_extension("json.tmp");
+        fs::write(&other, b"other writer").unwrap();
+        let storage = Storage {
+            file_path: Some(path.clone()),
+            ..Storage::in_memory()
+        };
+        storage.save().unwrap();
+        let staged = fs::read(&other);
+        let _ = fs::remove_file(&other);
+        let _ = fs::remove_file(path);
+        assert_eq!(staged.unwrap(), b"other writer");
+    }
+
+    #[test]
     fn a_failed_save_keeps_the_previous_file_and_cleans_the_temp_file() {
         let path = temp_path("atomic");
         let storage = Storage {
@@ -452,7 +472,7 @@ mod tests {
         save_scan(&storage, scan_result("en0")).expect("initial save");
 
         // A directory where the temp file belongs makes creating it fail.
-        let temp = path.with_extension("json.tmp");
+        let temp = staging_path(&path);
         fs::create_dir(&temp).expect("blocks the temp file");
         let error = save_scan(&storage, scan_result("eth0"));
         assert!(error.is_err());

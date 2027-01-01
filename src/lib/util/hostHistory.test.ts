@@ -174,6 +174,25 @@ describe('host history', () => {
     }
   });
 
+  it('retires a shared MAC even if an address entry already exists', () => {
+    const first = host('192.168.1.31', '02:11:22:33:44:55');
+    const second = host('192.168.1.32', '02:11:22:33:44:55');
+    const byAddress = recordHosts(empty(), [host(first.ip)], '2026-09-26T13:00:00Z', 'standard');
+    const single = recordHosts(byAddress, [first], '2026-09-27T13:00:00Z', 'standard');
+    const shared = recordHosts(single, [first, second], '2026-09-28T13:00:00Z', 'standard');
+    expect(shared.hosts[historyIdentity(first)]).toBeUndefined();
+    expect(shared.hosts['ip:192.168.1.31']?.seenCount).toBe(2);
+  });
+
+  it('applies the history limit when loading an oversized document', () => {
+    const entry = recordHosts(empty(), [host('10.0.0.1')], '2026-09-27T13:00:00Z', 'standard');
+    const hosts = Object.fromEntries(Array.from({ length: 501 }, (_, i) => {
+      const lastIp = `10.0.${Math.floor(i / 256)}.${i % 256}`;
+      return [`ip:${lastIp}`, { ...entry.hosts['ip:10.0.0.1'], lastIp }];
+    }));
+    expect(Object.keys(parseHistoryDocument({ ...entry, hosts }).hosts)).toHaveLength(500);
+  });
+
   it('labels address-only entries as addresses, not devices', () => {
     const anonymous = host('192.168.1.10', null, [80]);
     const withMac = host('192.168.1.20', 'AA:BB:CC:DD:EE:20', [80]);

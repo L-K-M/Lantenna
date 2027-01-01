@@ -32,6 +32,14 @@ function host(ip: string, mac: string | null = null): Host {
 const target = new Set(['192.168.1.10', '192.168.1.11', '192.168.1.12']);
 
 describe('keepCustomScanHosts', () => {
+  it.each(['00:00:00:00:00:00', 'FF:FF:FF:FF:FF:FF', '01:00:5E:00:00:01'])(
+    'does not treat %s as a moved device', (mac) => {
+      const previous = [host('192.168.1.57', mac)];
+      const scanned = [host('192.168.1.12', mac)];
+      expect(keepCustomScanHosts(previous, scanned, target, new Set())).toEqual(previous);
+    }
+  );
+
   it('drops a kept host whose normalised MAC moved to an address this scan found', () => {
     const previous = [host('192.168.1.57', 'aa-bb-cc-dd-ee-ff')];
     const scanned = [host('192.168.1.12', 'AA:BB:CC:DD:EE:FF')];

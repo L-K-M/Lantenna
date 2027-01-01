@@ -191,7 +191,7 @@ export function getHostIcon(host: Host, customName: string): IconInfo {
   // device type give no hint, unless the device is clearly a TV box.
   const mobileOs = includesAnyHint(os, ['ios', 'ipados', 'android']);
   const tvLike =
-    includesAnyHint(nameHints, [
+    includesAnyHint(allHints, [
       'apple tv',
       'android tv',
       'google tv',
@@ -200,8 +200,7 @@ export function getHostIcon(host: Host, customName: string): IconInfo {
       'fire tv'
     ]) || includesAnyHint(deviceType, ['tv', 'media']);
   if (
-    (mobileOs && !tvLike) ||
-    includesAnyHint(allHints, [
+    !tvLike && (mobileOs || includesAnyHint(allHints, [
       'phone',
       'mobile',
       'tablet',
@@ -211,7 +210,7 @@ export function getHostIcon(host: Host, customName: string): IconInfo {
       'pixel',
       'galaxy',
       'android'
-    ])
+    ]))
   ) {
     return { src: mobileIcon, label: 'Mobile device', kind: 'mobile' };
   }

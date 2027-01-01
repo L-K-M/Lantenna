@@ -90,11 +90,9 @@ pub fn parse_port_option(input: Option<&str>) -> Result<Option<Vec<u16>>> {
 }
 
 fn host_mac(host: &Host) -> Option<String> {
-    host.fingerprint
-        .as_ref()?
-        .mac_address
-        .as_deref()
-        .and_then(normalize_mac)
+    let mac = normalize_mac(host.fingerprint.as_ref()?.mac_address.as_deref()?)?;
+    let first = u8::from_str_radix(&mac[..2], 16).ok()?;
+    (first & 1 == 0 && mac != "00:00:00:00:00:00").then_some(mac)
 }
 
 /// The hosts to store after a scan: the newly found hosts plus the hosts
@@ -667,6 +665,20 @@ mod tests {
             last_updated: String::new(),
         });
         host
+    }
+
+    #[test]
+    fn placeholder_macs_do_not_identify_a_moved_device() {
+        for mac in [
+            "00:00:00:00:00:00",
+            "FF:FF:FF:FF:FF:FF",
+            "01:00:5E:00:00:01",
+        ] {
+            let previous = scan_result(vec![host_with_mac("192.168.1.57", "old", mac)]);
+            let scanned = [host_with_mac("192.168.1.12", "new", mac)];
+            let hosts = merge_hosts_with_previous_scan(&scanned, Some(&previous), &[]);
+            assert_eq!(hosts.len(), 2, "{mac}");
+        }
     }
 
     #[test]

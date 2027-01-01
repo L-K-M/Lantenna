@@ -179,7 +179,7 @@ commands are also in its contextual menu.
 
 - **Lantenna** (on Linux the antenna at the left): About Lantenna…, and Check
   for Updates…, which asks GitHub for the latest release now. Check for
-  Updates Automatically does that at every start.
+  Updates Automatically checks at startup, at most once a day.
 - **File**: Close Window (⌘W), and Save Network Survey… (⌘S), which asks
   where to save the printable page.
 - **Edit**: Undo, Cut, Copy, Paste and Select All in text fields. With the

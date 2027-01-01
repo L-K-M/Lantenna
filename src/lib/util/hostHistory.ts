@@ -147,19 +147,19 @@ export function parseHistoryDocument(value: unknown): HostHistoryDocument {
     }
   }
 
-  const sharedMacs: string[] = [];
+  const sharedMacs = new Set<string>();
   if (Array.isArray(value.sharedMacs)) {
     for (const id of value.sharedMacs) {
-      if (isIdentityKey(id) && id.startsWith('mac:') && !sharedMacs.includes(id)) sharedMacs.push(id);
+      if (isIdentityKey(id) && id.startsWith('mac:')) sharedMacs.add(id);
+      if (sharedMacs.size >= MAX_SHARED_MACS) break;
     }
   }
-  sharedMacs.sort();
 
   return {
     version: 1,
     lastScanAt: typeof value.lastScanAt === 'string' ? value.lastScanAt : null,
-    sharedMacs: sharedMacs.slice(-MAX_SHARED_MACS),
-    hosts
+    sharedMacs: [...sharedMacs].sort(),
+    hosts: pruneHosts(hosts)
   };
 }
 
@@ -213,10 +213,8 @@ export function recordHosts(
     const entry = nextHosts[macId];
     if (entry) {
       const ipKey = ipIdentity(entry.lastIp);
-      if (!(ipKey in nextHosts)) {
-        nextHosts[ipKey] = entry;
-        delete nextHosts[macId];
-      }
+      if (!(ipKey in nextHosts)) nextHosts[ipKey] = entry;
+      delete nextHosts[macId];
     }
   }
 

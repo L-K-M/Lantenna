@@ -64,7 +64,8 @@ Banners are stored in `PortInfo.banner` field and used for OS fingerprinting.
 #### mDNS/Bonjour Service Discovery
 During a scan a background listener starts before the port phase and sends a
 DNS-SD multicast query (transaction id 0, PTR questions, RFC 6762 section 18.1)
-to `224.0.0.251:5353` at 0, 1 and 3 s, bound to the interface address whose
+to `224.0.0.251:5353` immediately and again at 1 and 3 seconds if still
+listening. It binds to the interface address whose
 subnet holds the scanned hosts with `IP_MULTICAST_IF` (falling back to the
 system default for routed networks), and groups each reply by the address that
 sent it. It listens until the port phase ends (at least 1.3 s, the time an SSDP answer may take) and remembers at most 1,024 senders. Without a matching

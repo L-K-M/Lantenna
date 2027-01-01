@@ -5,19 +5,9 @@
 // at two or more addresses (one device with several addresses).
 
 import type { Host } from '#lib/types.ts';
+import { normalizeMac } from './deviceIdentity';
 
-/** Uppercase colon-separated MAC with two digits per octet, or null. */
-export function normalizeMac(mac: string | null | undefined): string | null {
-  if (!mac) return null;
-  const parts = mac.trim().replaceAll('-', ':').toUpperCase().split(':');
-  if (parts.length !== 6) return null;
-  const out: string[] = [];
-  for (const part of parts) {
-    if (part.length < 1 || part.length > 2 || !/^[0-9A-F]+$/.test(part)) return null;
-    out.push(part.padStart(2, '0'));
-  }
-  return out.join(':');
-}
+export { normalizeMac };
 
 function macOf(host: Host): string | null {
   return normalizeMac(host.fingerprint?.mac_address);

@@ -14,6 +14,10 @@ function kindOf(over: Partial<Host>, customName = ''): string {
 }
 
 describe('device icons', () => {
+  it.each(['Android TV', 'Google TV', 'Chromecast'])('shows %s running Android as media', (name) => {
+    expect(kindOf({ name, fingerprint: makeFingerprint({ os_guess: 'Android' }) })).toBe('media');
+  });
+
   it('keeps the ordinary device kinds', () => {
     expect(kindOf({ name: 'Driveway-Camera', open_ports: makePorts(554) })).toBe('camera');
     expect(kindOf({ name: 'pikvm', open_ports: makePorts(5900) })).toBe('kvm');
