@@ -83,6 +83,13 @@ from `src-tauri/` or pass `--manifest-path src-tauri/Cargo.toml`.
 secrets; `FINGERPRINTING.md` documents the host-fingerprint data;
 `ANALYSIS.md` collects design notes.
 
+## Mac checks on GitHub
+
+CI runs Mac checks automatically for app, dependency, build and workflow
+changes. For documentation or Linux packaging alone, start them with
+`gh workflow run ci.yml --ref <branch>` if needed. Release builds always
+include macOS.
+
 <!-- shared-rules:start -->
 
 ## Working practices

@@ -17,13 +17,20 @@ CI lints and tests on both runners to exercise both real targets.
 ## Workflows
 | Workflow | Trigger | Purpose |
 | --- | --- | --- |
-| `.github/workflows/ci.yml` | PRs + pushes to `main` | Type-check, test and build the SvelteKit frontend, then run `cargo fmt`/`clippy`/`test` on macOS and Ubuntu; build the macOS app, the Linux `.deb`/`.AppImage`/`.rpm` and the Flatpak, and check that the license notices are inside them. |
+| `.github/workflows/ci.yml` | PRs, pushes to `main` and manual runs | Type-check, test and build the SvelteKit frontend, then run `cargo fmt`/`clippy`/`test` on macOS and Ubuntu; build the macOS app, the Linux `.deb`/`.AppImage`/`.rpm` and the Flatpak, and check that the license notices are inside them. |
 | `.github/workflows/release.yml` | Pushing a `v*.*.*` tag | Build the macOS Tauri `.dmg` bundles (Apple Silicon + Intel) and the Linux `.deb`/`.AppImage` bundles (x86_64), repack the `.deb` as an `.rpm` (`scripts/build-rpm.sh`) and a `.flatpak` bundle (`scripts/build-flatpak.sh`), and attach them to a GitHub Release. |
 | `.github/workflows/zai-code-review.yml` | Pull requests from branches of this repository, once they are not drafts | Ask the review service for a first review of the change and post its findings as comments on the pull request; say so on the pull request when the review did not finish. |
 
 ## Continuous integration (`ci.yml`)
 
-The CI workflow has four parallel jobs:
+The platform selection job compares the PR merge tree with its base or
+the pushed tree with the previous tip. It skips the Mac jobs only when
+every change is a root Markdown file, a file under `flatpak/` or `rpm/`,
+or a build or test script for those packages. Ubuntu always runs. Missing
+history and manual runs include both platforms. To request both, run
+`gh workflow run ci.yml --ref <branch>`.
+
+Four jobs build and check the app.
 
 - **Frontend (check & build)** — runs on Ubuntu. Installs npm dependencies with
   `npm ci`, runs `npm run check` (`svelte-kit sync` + `svelte-check`), then
