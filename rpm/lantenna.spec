@@ -20,6 +20,9 @@ mkdir -p %{buildroot}
 cp -a %{payload}/. %{buildroot}/
 
 %files
+%dir /usr/lib/Lantenna
+%dir /usr/lib/Lantenna/gstreamer-1.0
+/usr/lib/Lantenna/gstreamer-1.0/libgsttauriasset.so
 %{_bindir}/lantenna
 %{_datadir}/applications/Lantenna.desktop
 %{_datadir}/icons/hicolor/*/apps/lantenna.png
