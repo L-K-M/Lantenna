@@ -6,7 +6,7 @@
 Lantenna is a Tauri-based program for macOS and Linux that scans the local LAN and displays discovered hosts, host names, and open ports.
 It looks and works like a Mac OS 8.5 utility, drawn with [Osmium UI](https://github.com/L-K-M/osmium-ui).
 
-**Latest release:** v<!-- version -->1.1.1<!-- /version --> · [Download](https://github.com/L-K-M/Lantenna/releases/latest)
+**Latest release:** v<!-- version -->1.2.0<!-- /version --> · [Download](https://github.com/L-K-M/Lantenna/releases/latest)
 
 ![Screenshot of Lantenna in its Mac OS 8 window: a list of discovered hosts with their IP addresses, kinds, vendors and open ports, and the Host Information pane for a printer](./media-sources/screenshot.png)
 
