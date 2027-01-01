@@ -98,6 +98,26 @@ it('leaves a key a view already handled', () => {
   expect(run).not.toHaveBeenCalled();
 });
 
+it('clears the Find query with Escape in the list and the icon grid', () => {
+  for (const view of ['lan-list', 'lan-icons']) {
+    const e = press(place(view), { key: 'Escape' });
+    expect(e.defaultPrevented, view).toBe(true);
+  }
+  expect(vi.mocked(run).mock.calls.map(([ref]) => ref.id)).toEqual([
+    'edit.clearQuery',
+    'edit.clearQuery'
+  ]);
+
+  // In a text field Escape is the field's, and elsewhere it is not ours.
+  const field = document.createElement('input');
+  place('lan-list').append(field);
+  const outside = document.createElement('button');
+  document.body.append(outside);
+  expect(press(field, { key: 'Escape' }).defaultPrevented).toBe(false);
+  expect(press(outside, { key: 'Escape' }).defaultPrevented).toBe(false);
+  expect(vi.mocked(run).mock.calls).toHaveLength(2);
+});
+
 it('stops listening once disposed', () => {
   dispose();
   press(place('lan-list'), { key: 'Backspace', ctrlKey: true });

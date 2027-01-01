@@ -19,3 +19,6 @@ export const FRAME_W = 13;
 /** List row pitch (18px row + white rule), scroll bar width. */
 export const LIST_ROW_H = 19;
 export const SCROLLBAR_W = 15;
+
+/** Window widths at or below this show the narrow 252px inspector. */
+export const NARROW_WINDOW_QUERY = '(max-width: 1000px)';

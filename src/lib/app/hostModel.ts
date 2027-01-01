@@ -22,12 +22,13 @@ import { readable, type Readable } from 'svelte/store';
 import type { ListViewSort } from 'osmium-ui';
 import { SMALL_ICON, type HostIconKind } from '#lib/osm/sprites.ts';
 import type { Host } from '#lib/types.ts';
-import { EMPTY_VALUE, formatCount, normalizeDisplayText, shortVendorName } from '#lib/util/format.ts';
+import { EMPTY_VALUE, formatCount } from '#lib/util/format.ts';
 import { getHostIcon } from '#lib/util/hostIcons.ts';
+import { hostKindLabel, hostVendorFullLabel, hostVendorLabel } from '#lib/util/hostLabels.ts';
 import { hostMatchesQuery } from '#lib/util/hostSearch.ts';
-import { isPrivateMac } from '#lib/util/mac.ts';
+import { hostCautions, type HostCaution } from '#lib/util/hostSecurity.ts';
 import { getPortTarget, primaryPortTarget, type PortTarget } from '#lib/util/portTargets.ts';
-import { scanStore, type ScanStoreState } from '#lib/util/scanStore.ts';
+import { findInterfaceByKey, scanStore, type ScanStoreState } from '#lib/util/scanStore.ts';
 import { customNameFor, iconName, listName } from './hostNames';
 import { ipOrder, sortRows } from './hostSort';
 import { ui, type ShowScope } from './ui';
@@ -83,6 +84,8 @@ export interface HostRow {
   /** Not yet confirmed by the running scan. */
   readonly pending: boolean;
   readonly isNew: boolean;
+  /** Services worth a look, in port order; empty when there are none. */
+  readonly cautions: readonly HostCaution[];
   /** Every port's target, in port order, one per URL. */
   readonly targets: readonly PortTarget[];
   /** What opening the host opens (HTTP, HTTPS, SMB, SSH, VNC first). */
@@ -105,6 +108,9 @@ export interface HostModel {
   /** Whether the views show loadingText rather than emptyText while
    * they have no rows. */
   readonly loading: boolean;
+  /** First launch with a usable interface and no scan yet: the page
+   * shows its welcome panel instead of an empty-list placeholder. */
+  readonly welcome: boolean;
   readonly loadingText: string;
   readonly emptyText: string;
 }
@@ -116,6 +122,7 @@ const SCANNING_TEXT = 'Scanning…';
 const NO_FAVORITES_TEXT = 'No favorite hosts. To add one, click the star next to a host.';
 const NO_NEW_TEXT = 'No new hosts since the previous scan.';
 const NO_HOSTS_TEXT = 'No hosts yet. Click Scan to search your network.';
+const NO_HOSTS_FOUND_TEXT = 'No hosts were found. Click Scan to search again.';
 const ONLY_HOST_HIDDEN_TEXT = 'The only host is hidden. To see it, check “Show hidden hosts”.';
 
 function noMatchText(query: string): string {
@@ -148,27 +155,6 @@ function rowStatus(s: RowState): RowStatus {
   if (s.stale) return 'Not seen';
   if (s.hidden) return 'Hidden';
   return '';
-}
-
-function kindText(host: Host): string {
-  const fp = host.fingerprint;
-  if (!fp) return EMPTY_VALUE;
-  return normalizeDisplayText(fp.device_type || fp.os_guess || fp.model_guess || '') || 'Unknown';
-}
-
-function vendorText(host: Host): string {
-  const fp = host.fingerprint;
-  if (!fp) return EMPTY_VALUE;
-
-  const raw = fp.vendor || fp.manufacturer;
-  const short = raw ? shortVendorName(normalizeDisplayText(raw)) : '';
-  if (short) return short;
-  return isPrivateMac(fp.mac_address) ? 'Private address' : 'Unknown';
-}
-
-function vendorFullText(host: Host): string {
-  const fp = host.fingerprint;
-  return fp?.vendor || fp?.manufacturer || (isPrivateMac(fp?.mac_address) ? 'Private address' : 'Unknown');
 }
 
 function portsText(host: Host): string {
@@ -221,9 +207,9 @@ function hostRow(host: Host, s: RowState): HostRow {
     listName: listName(host, s.customName),
     iconName: iconName(host, s.customName),
     icon: Object.freeze({ kind: icon.kind, label: icon.label, small: SMALL_ICON[icon.kind], large: icon.src }),
-    kind: kindText(host),
-    vendor: vendorText(host),
-    vendorFull: vendorFullText(host),
+    kind: hostKindLabel(host),
+    vendor: hostVendorLabel(host),
+    vendorFull: hostVendorFullLabel(host),
     portsText: portsText(host),
     portCount: host.open_ports.length,
     lastSeenMs: timeOf(host.last_seen),
@@ -233,6 +219,7 @@ function hostRow(host: Host, s: RowState): HostRow {
     stale: s.stale,
     pending: s.pending,
     isNew: s.isNew,
+    cautions: Object.freeze(hostCautions(host)),
     targets: Object.freeze(portTargets(host)),
     primaryTarget: primaryPortTarget(host)
   });
@@ -251,7 +238,23 @@ function emptyTextFor(state: ScanStoreState, scope: ShowScope, hidden: ReadonlyS
 
   const allHidden = !state.showHiddenEntries && hosts.length > 0 && hosts.every((h) => hidden.has(h.ip));
   if (allHidden) return hosts.length === 1 ? ONLY_HOST_HIDDEN_TEXT : allHiddenText(hosts.length);
-  return NO_HOSTS_TEXT;
+  return state.lastScanAt !== null ? NO_HOSTS_FOUND_TEXT : NO_HOSTS_TEXT;
+}
+
+/** First launch: no scan yet, no hosts, no filters, an interface chosen
+ * and no failure or scan in progress. */
+function isWelcome(state: ScanStoreState, scope: ShowScope): boolean {
+  return (
+    scope === 'all' &&
+    state.query.trim() === '' &&
+    state.hosts.length === 0 &&
+    state.lastScanAt === null &&
+    !state.loading &&
+    !state.scanning &&
+    !state.stopping &&
+    state.error === null &&
+    findInterfaceByKey(state.interfaces, state.selectedInterface) !== null
+  );
 }
 
 /** The model for a store state, a Show scope and a sort. Pure but for
@@ -287,6 +290,8 @@ export function buildHostModel(state: ScanStoreState, scope: ShowScope, sort: Li
   const selectedHost =
     state.selectedHostIp === null ? undefined : underHiddenRule.find((h) => h.ip === state.selectedHostIp);
 
+  const welcome = isWelcome(state, scope);
+
   return {
     rows: sortRows(listed.map(rowFor), sort),
     universe: underHiddenRule.length,
@@ -297,7 +302,8 @@ export function buildHostModel(state: ScanStoreState, scope: ShowScope, sort: Li
     // the filters hide get the more specific empty texts.
     loading: state.loading || (state.scanning && state.hosts.length === 0),
     loadingText: state.loading ? READING_TEXT : SCANNING_TEXT,
-    emptyText: emptyTextFor(state, scope, hidden)
+    welcome,
+    emptyText: welcome ? '' : emptyTextFor(state, scope, hidden)
   };
 }
 
@@ -309,6 +315,7 @@ const EMPTY_MODEL: HostModel = {
   selected: null,
   loading: false,
   loadingText: SCANNING_TEXT,
+  welcome: false,
   emptyText: NO_HOSTS_TEXT
 };
 

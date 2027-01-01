@@ -23,6 +23,7 @@
 // window has it; a queued task reads the window's size when it runs.
 
 import {
+  availableMonitors,
   currentMonitor,
   getCurrentWindow,
   LogicalPosition,
@@ -39,6 +40,7 @@ import { isMac } from '#lib/app/platform.ts';
 import { ui } from '#lib/app/ui.ts';
 import { activeView } from '#lib/app/views.ts';
 import { idealSize, zoomTarget, type Frame, type Size } from '#lib/app/zoom.ts';
+import { placeFrame, readWindowFrame, writeWindowFrame } from '#lib/app/windowFrame.ts';
 
 // Must match ACTIVITY_CHANGED in src-tauri/src/window_activity.rs; nothing
 // checks this at build time.
@@ -55,6 +57,9 @@ const UNFOLD_WAIT_MS = 1000;
 /** How long zoom waits for a smaller size to reach the window before it
  * moves the window anyway. */
 const RESIZE_WAIT_MS = 500;
+
+/** How long a move or resize settles before the frame is saved. */
+const FRAME_SAVE_DELAY_MS = 150;
 
 /** PointerEvent.button for the main (left) button. */
 const MAIN_BUTTON = 0;
@@ -201,6 +206,10 @@ export class WindowManager {
   private endGrow: (() => void) | null = null;
   /** Stops waiting for a press lost to a native move or resize. */
   private stopPressRecovery: (() => void) | null = null;
+  /** Pending debounced save of the window's frame. */
+  private frameTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The frame save failure was already reported this launch. */
+  private frameWarningLogged = false;
 
   /**
    * The Tauri window, looked up on first use rather than at construction,
@@ -311,6 +320,120 @@ export class WindowManager {
       this.growPress = null;
       this.endGrow?.();
     };
+  }
+
+  /**
+   * Restore the remembered frame, show the window and start remembering
+   * changes. The window starts hidden (tauri.conf.json `visible: false`)
+   * so it can be placed before it appears. Returns the disposer.
+   */
+  startWindow(): () => void {
+    let disposed = false;
+    let stopWatch: (() => void) | null = null;
+
+    void (async () => {
+      try {
+        await this.restoreFrame();
+      } catch (error) {
+        console.error('Failed to restore the window frame:', error);
+      }
+      if (disposed) return;
+
+      const win = this.appWindow;
+      await win.show().catch(reportFailure('show the window'));
+      // Showing usually keys the window; ask explicitly in case a window
+      // manager leaves the focus elsewhere. A refusal is not fatal.
+      await win.setFocus().catch(() => {});
+      if (disposed) return;
+      stopWatch = this.watchFrame();
+    })();
+
+    return () => {
+      disposed = true;
+      stopWatch?.();
+      stopWatch = null;
+      this.clearFrameTimer();
+    };
+  }
+
+  private async restoreFrame(): Promise<void> {
+    const saved = readWindowFrame();
+    if (saved === null) return;
+
+    const monitors = await availableMonitors();
+    const areas = monitors.map((monitor) => {
+      const area = logicalWorkArea(monitor, window.screen);
+      return { x: area.x, y: area.y, w: area.w, h: area.h };
+    });
+    const target = placeFrame(saved, areas, { w: MIN_W, h: MIN_H });
+    if (target === null) return;
+
+    const win = this.appWindow;
+    await win.setSize(new LogicalSize(target.w, target.h));
+    // Wayland refuses to place windows; leave the position to the
+    // compositor there and keep the restored size.
+    await win.setPosition(new LogicalPosition(target.x, target.y)).catch(() => {});
+  }
+
+  /** Save the frame after moves and resizes settle; returns the disposer. */
+  private watchFrame(): () => void {
+    let disposed = false;
+    const stops: (() => void)[] = [];
+    const changed = () => {
+      if (!this.folded) this.scheduleFrameSave();
+    };
+
+    const bind = async () => {
+      const win = this.appWindow;
+      const [stopMove, stopResize] = await Promise.all([win.onMoved(changed), win.onResized(changed)]);
+      if (disposed) {
+        stopMove();
+        stopResize();
+        return;
+      }
+      stops.push(stopMove, stopResize);
+    };
+    void bind().catch(reportFailure('track the window frame'));
+
+    return () => {
+      disposed = true;
+      for (const stop of stops.splice(0)) stop();
+      this.clearFrameTimer();
+    };
+  }
+
+  private scheduleFrameSave(): void {
+    if (this.frameTimer !== null) clearTimeout(this.frameTimer);
+    this.frameTimer = setTimeout(() => {
+      this.frameTimer = null;
+      void this.captureFrame();
+    }, FRAME_SAVE_DELAY_MS);
+  }
+
+  private clearFrameTimer(): void {
+    if (this.frameTimer !== null) {
+      clearTimeout(this.frameTimer);
+      this.frameTimer = null;
+    }
+  }
+
+  private async captureFrame(): Promise<void> {
+    if (this.folded || window.innerHeight <= SHADED_MAX_H) return;
+
+    try {
+      const win = this.appWindow;
+      const [scale, outer] = await Promise.all([win.scaleFactor(), win.outerPosition()]);
+      if (!Number.isFinite(scale) || scale <= 0) return;
+      if (this.folded || window.innerHeight <= SHADED_MAX_H) return;
+
+      const { w, h } = viewportSize();
+      writeWindowFrame({ x: Math.round(outer.x / scale), y: Math.round(outer.y / scale), w, h });
+    } catch (error) {
+      if (!this.frameWarningLogged) {
+        this.frameWarningLogged = true;
+        console.warn('Lantenna couldn’t remember the window frame:', error);
+      }
+    }
   }
 
   /**

@@ -248,6 +248,10 @@ export interface NetworkHost {
   readonly ip: string;
   /** Reverse DNS or mDNS name. */
   readonly name: string | null;
+  /** Source of the name, when the backend knows it. */
+  readonly nameSource?: string | null;
+  /** Reverse DNS name when an announced name wins. */
+  readonly dnsName?: string | null;
   /** Every open port the device has; a scan finds those its profile
    * probes. */
   readonly ports: readonly PortSpec[];
@@ -396,6 +400,7 @@ export const HOME_HOSTS: readonly NetworkHost[] = [
   {
     ip: '192.168.1.40',
     name: 'Mac-Studio.local',
+    dnsName: 'studio-mac.home.arpa',
     ports: [p(22, 'SSH-2.0-OpenSSH_9.8'), p(88), p(445), p(7000)],
     fingerprint: fp(
       'F0:2F:4B:0C:88:13',
@@ -906,17 +911,40 @@ export function openPorts(host: NetworkHost, ports: readonly number[] | null): P
   return host.ports.filter((spec) => probed === null || probed.has(spec.port)).map(portInfo);
 }
 
+function discoveryEvidenceFor(host: NetworkHost, ports: readonly number[]): Host['discovered_via'] {
+  const answeredOpenPort = host.ports.find((spec) => ports.includes(spec.port))?.port;
+  if (answeredOpenPort !== undefined) return { method: 'tcp', port: answeredOpenPort };
+  if (host.via === 'sweep') return { method: 'tcp' };
+  return { method: host.via };
+}
+
 /** `host` as the backend reports it at `stage` of a scan with `profile`,
  * seen at `seenAt` (ISO). */
+export function nameSourceOf(host: NetworkHost): string | null {
+  if (!host.name) return null;
+  if (host.nameSource !== undefined) return host.nameSource;
+  if (host.fingerprint.sources.includes('mdns')) return 'mdns';
+  if (host.fingerprint.sources.includes('reverse-dns')) return 'reverse-dns';
+  return null;
+}
+
 export function reportedHost(host: NetworkHost, profile: PortProfile, stage: HostStage, seenAt: string): Host {
   const ports = stage === 'discovery' ? DISCOVERY_PORTS : portsForProfile(profile);
   return {
     ip: host.ip,
     name: host.name,
+    name_source: nameSourceOf(host),
+    dns_name:
+      host.dnsName !== undefined
+        ? host.dnsName
+        : nameSourceOf(host) === 'reverse-dns'
+          ? host.name
+          : null,
     reachable: true,
     open_ports: openPorts(host, ports),
     last_seen: seenAt,
-    fingerprint: stage === 'complete' ? fingerprintOf(host.fingerprint, seenAt) : null
+    fingerprint: stage === 'complete' ? fingerprintOf(host.fingerprint, seenAt) : null,
+    discovered_via: discoveryEvidenceFor(host, ports)
   };
 }
 
@@ -926,10 +954,18 @@ export function snapshotOf(host: NetworkHost, now: number): Host {
   return {
     ip: host.ip,
     name: host.name,
+    name_source: nameSourceOf(host),
+    dns_name:
+      host.dnsName !== undefined
+        ? host.dnsName
+        : nameSourceOf(host) === 'reverse-dns'
+          ? host.name
+          : null,
     reachable: true,
     open_ports: openPorts(host, portsForProfile('standard')),
     last_seen: seenAt,
-    fingerprint: fingerprintOf(host.fingerprint, seenAt)
+    fingerprint: fingerprintOf(host.fingerprint, seenAt),
+    discovered_via: discoveryEvidenceFor(host, portsForProfile('standard'))
   };
 }
 

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { get, writable } from 'svelte/store';
 import { balloonHelp, setBalloonHelp, showAlert, type HostedWindow } from 'osmium-ui';
 import type { ScanProgressState, ScanStoreState } from '#lib/util/scanStore.ts';
-import { commandContext, osmiumMenuEntries, run, viewMenuSpec, type CommandRef } from './commands';
+import { commandContext, describe, osmiumMenuEntries, run, viewMenuSpec, type CommandRef } from './commands';
 import { EMPTY_MODEL, IDLE_STORE, host, row } from './commands.fixture';
 import type { HostModel } from './hostModel';
 import { hostedWindow } from './views';
@@ -27,13 +27,15 @@ vi.mock('#lib/util/scanStore.ts', async (importOriginal) => {
       subscribe: fake.store.subscribe,
       startScan: vi.fn(async () => {}),
       cancelScan: vi.fn(async () => {}),
+      cancelDeepScan: vi.fn(async () => {}),
       setInterface: vi.fn(),
       setScanApproach: vi.fn(),
       setCustomName: vi.fn(),
       toggleHidden: vi.fn(),
       toggleFavorite: vi.fn(),
       setShowHiddenEntries: vi.fn(),
-      setSelectedHost: vi.fn()
+      setSelectedHost: vi.fn(),
+      setQuery: vi.fn()
     }
   };
 });
@@ -54,6 +56,9 @@ vi.mock('./actions', () => {
     deepScan: vi.fn(async () => {}),
     copyValue: vi.fn(async () => {}),
     copyHostList: vi.fn(async () => {}),
+    copyHostListCsv: vi.fn(async () => {}),
+    copyHostListJson: vi.fn(async () => {}),
+    saveNetworkSurvey: vi.fn(async () => {}),
     showInfo: vi.fn(),
     beginRename: vi.fn(),
     revealHost: vi.fn()
@@ -164,6 +169,12 @@ it('runs the host commands on the selected host', () => {
   }
   go('edit.copyHostList');
   expect(actions.copyHostList).toHaveBeenCalledOnce();
+  go('edit.copyHostListCsv');
+  expect(actions.copyHostListCsv).toHaveBeenCalledOnce();
+  go('edit.copyHostListJson');
+  expect(actions.copyHostListJson).toHaveBeenCalledOnce();
+  go('file.saveReport');
+  expect(actions.saveNetworkSurvey).toHaveBeenCalledOnce();
 });
 
 it('shows the pane, renames and reveals in an expanded window', () => {
@@ -195,6 +206,28 @@ it('starts a scan when idle and stops it while scanning', () => {
   go('scan.toggle');
   expect(scanStore.cancelScan).toHaveBeenCalledOnce();
   expect(scanStore.startScan).toHaveBeenCalledOnce();
+});
+
+it('stops a running deep scan with the scan toggle', async () => {
+  const { scanProgress } = await import('#lib/util/scanStore.ts');
+  scanProgress.set({
+    progress: null,
+    hostScanProgress: {
+      phase: 'ports',
+      scanned: 12,
+      total: 2087,
+      found: 1,
+      running: true,
+      current_ip: '192.168.1.31'
+    }
+  });
+  try {
+    go('scan.toggle');
+    expect(scanStore.cancelDeepScan).toHaveBeenCalledOnce();
+    expect(scanStore.startScan).not.toHaveBeenCalled();
+  } finally {
+    scanProgress.set({ progress: null, hostScanProgress: null });
+  }
 });
 
 it('chooses an interface and a depth only while idle', () => {
@@ -260,6 +293,17 @@ it('opens Lantenna Help, checks for updates, shows About', async () => {
   });
 });
 
+it('clears the Find query only when there is one', () => {
+  fake.store.set({ ...IDLE_STORE, query: 'printer' });
+  go('edit.clearQuery');
+  expect(scanStore.setQuery).toHaveBeenCalledExactlyOnceWith('');
+
+  vi.mocked(scanStore.setQuery).mockClear();
+  fake.store.set({ ...IDLE_STORE, query: '' });
+  go('edit.clearQuery');
+  expect(scanStore.setQuery).not.toHaveBeenCalled();
+});
+
 it('focuses Find and selects its text', () => {
   const field = document.createElement('input');
   field.id = 'lan-find';
@@ -269,6 +313,14 @@ it('focuses Find and selects its text', () => {
   go('edit.find');
   expect(document.activeElement).toBe(field);
   expect([field.selectionStart, field.selectionEnd]).toEqual([0, 7]);
+});
+
+it('toggles sound effects', () => {
+  ui.setSound(false);
+  go('scan.sound');
+  expect(get(ui).sound).toBe(true);
+  go('scan.sound');
+  expect(get(ui).sound).toBe(false);
 });
 
 /** A text field with the keyboard and all its text selected. */
@@ -394,4 +446,81 @@ it('does nothing for an Osmium menu item chosen after its meaning changed', () =
   fake.store.set({ ...IDLE_STORE, scanning: true });
   stop.action();
   expect(scanStore.cancelScan).toHaveBeenCalledOnce();
+});
+
+it('puts whether host history exists into the command context', async () => {
+  const { hostHistory } = await import('#lib/util/hostHistory.ts');
+  const snapshot = get(hostHistory);
+  const entry = {
+    firstSeen: '2026-09-27T13:00:00Z',
+    lastSeen: '2026-09-27T13:00:00Z',
+    lastIp: '192.168.1.31',
+    seenCount: 1,
+    lastPortsByProfile: { standard: [80] },
+    openedPorts: [],
+    noLongerFoundPorts: []
+  };
+  try {
+    hostHistory.set({ version: 1, lastScanAt: null, sharedMacs: [], hosts: { 'ip:192.168.1.31': entry } });
+    const withHistory = get(commandContext);
+    expect(withHistory.hasHostHistory).toBe(true);
+    expect(describe({ id: 'edit.clearHistory' }, withHistory).enabled).toBe(true);
+    expect(describe({ id: 'edit.clearHistory' }, { ...withHistory, hasHostHistory: false }).enabled).toBe(false);
+
+    hostHistory.set({ version: 1, lastScanAt: null, sharedMacs: [], hosts: {} });
+    expect(get(commandContext).hasHostHistory).toBe(false);
+    expect(describe({ id: 'edit.clearHistory' }, get(commandContext)).enabled).toBe(false);
+  } finally {
+    hostHistory.set(snapshot);
+  }
+});
+
+it('clears host history only after confirmation', async () => {
+  const { hostHistory } = await import('#lib/util/hostHistory.ts');
+  const snapshot = get(hostHistory);
+  hostHistory.set({
+    version: 1,
+    lastScanAt: null,
+    sharedMacs: [],
+    hosts: {
+      'ip:192.168.1.31': {
+        firstSeen: '2026-09-27T13:00:00Z',
+        lastSeen: '2026-09-27T13:00:00Z',
+        lastIp: '192.168.1.31',
+        seenCount: 1,
+        lastPortsByProfile: { standard: [80] },
+        openedPorts: [],
+        noLongerFoundPorts: []
+      }
+    }
+  });
+  try {
+    vi.mocked(feedback.noteAlert).mockResolvedValueOnce('cancel');
+    go('edit.clearHistory');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(Object.keys(get(hostHistory).hosts)).toHaveLength(1);
+
+    vi.mocked(feedback.noteAlert).mockResolvedValueOnce('ok');
+    go('edit.clearHistory');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(get(hostHistory).hosts).toEqual({});
+  } finally {
+    hostHistory.set(snapshot);
+  }
+});
+
+it('toggles the two privacy choices', async () => {
+  const { checkUpdatesAutomatically, lookUpMakersOnline, setCheckUpdatesAutomatically, setLookUpMakersOnline } =
+    await import('#lib/util/privacySettings.ts');
+  setLookUpMakersOnline(true);
+  setCheckUpdatesAutomatically(true);
+
+  go('scan.lookUpMakers');
+  expect(get(lookUpMakersOnline)).toBe(false);
+  go('scan.lookUpMakers');
+  expect(get(lookUpMakersOnline)).toBe(true);
+  go('app.checkUpdatesAutomatically');
+  expect(get(checkUpdatesAutomatically)).toBe(false);
+  go('app.checkUpdatesAutomatically');
+  expect(get(checkUpdatesAutomatically)).toBe(true);
 });
