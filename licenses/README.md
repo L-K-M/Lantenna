@@ -26,3 +26,18 @@ verbatim from the upstream reference below (fetched 2026-10-26).
 The AppImage runtime texts match type2-runtime `75849dc` (libfuse 3.15.0,
 squashfuse 0.5.2, zstd 1.5.6, zlib 1.3.2); `scripts/appimage-notices.py`
 names the runtime and the versions each build actually embeds.
+
+## Linux media plugin
+
+Tauri CLI 2.13.1 ships the [prebuilt GStreamer plugin](https://github.com/tauri-apps/tauri/tree/tauri-cli-v2.13.1/crates/tauri-bundler/src/bundle/linux/gst-plugin)
+in the Debian package. RPM and Flatpak reuse it. The bundle check pins the
+x86_64 binary so an upgrade prompts a new license check.
+
+The files in `linux/gst-plugin-tauri/` come from
+[gst-plugin-tauri 0.0.2](https://github.com/tauri-apps/tauri-gstreamer-plugin/tree/17eb91d8402ed0286ed0be6a086acad8e10e6c15).
+We selected MIT. `LICENSE-MIT` is the upstream text. For `Rust-Crates.txt`,
+run `scripts/rust-notices.py` against that tag's manifest and lockfile for
+`x86_64-unknown-linux-gnu`. First correct only the workspace package version
+in its lockfile from 0.0.1 to 0.0.2. Keep the 32 crate entries and their
+MIT and copyright texts, omit alternative Apache and Unlicense texts and
+number identical texts once.

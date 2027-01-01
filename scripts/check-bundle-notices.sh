@@ -41,6 +41,13 @@ case "$mode" in
     trap 'rm -rf "$tmp"' EXIT
     tmp="$(mktemp -d)"
     dpkg-deb -x "$deb" "$tmp/deb"
+    # The CLI embeds the plugin outside our Cargo graph. Recheck its
+    # upstream version and notices whenever the shipped binary changes.
+    plugin=usr/lib/Lantenna/gstreamer-1.0/libgsttauriasset.so
+    require "$tmp/deb/$plugin"
+    printf '%s  %s\n' 7e94585bd146e20022df4fee574f10967840bae9ded3b5099a13b182cdb0d2f8 "$tmp/deb/$plugin" | sha256sum -c -
+    contains "$tmp/deb/$doc/copyright" "^Files: $plugin$"
+    contains "$tmp/deb/$doc/Third-Party-Notices.txt" '^gst-plugin-tauri 0.0.2$'
     (cd "$tmp" && "$appimage" --appimage-extract 'usr/share/*' >/dev/null)
     for root in "$tmp/deb" "$tmp/squashfs-root"; do
       for f in copyright Third-Party-Notices.txt Rust-Licenses.html; do

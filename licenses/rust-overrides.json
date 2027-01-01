@@ -41,5 +41,16 @@
       "files": ["rust/objc2-LICENSE-MIT.txt"],
       "reason": "Same repository as objc2; Zlib OR Apache-2.0 OR MIT, MIT chosen; macOS only"
     }
+  ],
+  "extra": [
+    {
+      "name": "gst-plugin-tauri",
+      "version": "0.0.2",
+      "targets": ["x86_64-unknown-linux-gnu"],
+      "license": "MIT",
+      "source_url": "https://github.com/tauri-apps/tauri-gstreamer-plugin/tree/17eb91d8402ed0286ed0be6a086acad8e10e6c15",
+      "files": ["linux/gst-plugin-tauri/LICENSE-MIT", "linux/gst-plugin-tauri/Rust-Crates.txt"],
+      "reason": "Tauri CLI embeds this prebuilt library in the Debian payload outside the application Cargo graph. MIT selected from MIT OR Apache-2.0."
+    }
   ]
 }
