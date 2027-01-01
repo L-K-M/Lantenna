@@ -310,6 +310,7 @@
     if (NAV_KEYS.has(e.key)) {
       if (!rows.length) return;
       e.preventDefault();
+      typed = '';
       const at = selectedIndex();
       const last = rows.length - 1;
       const cols = columnCount();
@@ -335,29 +336,26 @@
       return;
     }
 
-    if (e.key === ' ') {
-      // Space on its own is not a name's start (it would scroll the
-      // grid): it toggles the selected host's star, as in the list.
-      if (!typing()) {
-        e.preventDefault();
-        const ip = get(scanStore).selectedHostIp;
-        if (!e.repeat && ip !== null && rows.some((row) => row.ip === ip)) {
-          scanStore.toggleFavorite(ip);
-        }
-        return;
-      }
-    }
-
     if (e.key.length !== 1) return;
     e.preventDefault();
 
-    typed = (typing() ? typed : '') + e.key.toLowerCase();
+    // Space belongs to a name only while type-select is in progress.
+    const continuing = typing();
+    if (e.key === ' ' && !continuing) {
+      if (e.repeat) return;
+      const ip = rows[selectedIndex()]?.ip;
+      if (ip) scanStore.toggleFavorite(ip);
+      return;
+    }
+
+    typed = (continuing ? typed : '') + e.key.toLowerCase();
     typedAt = Date.now();
     const match = rows.find((row) => row.iconName.toLowerCase().startsWith(typed));
     if (match) selectAndFocus(match.ip);
   }
 
   function onPointerdown(e: PointerEvent): void {
+    typed = '';
     // A right-click or Control-click's contextmenu is not the key's.
     keyMenu.pressed();
 
